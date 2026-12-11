@@ -80,7 +80,7 @@ jobs:
         run: pnpm run build
 
       - name: Upload dashboard
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/dist
