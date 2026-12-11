@@ -39,7 +39,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
 
 # Runtime stage. ca-certificates and tzdata are required for outbound TLS and
 # for time.LoadLocation() when a website uses a non-UTC IANA timezone.
-FROM alpine:3.22
+FROM alpine:3.25
 
 # hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates tzdata \
