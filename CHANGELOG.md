@@ -6,32 +6,25 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
-### Security
-
-- Read the forwarding header from the trusted end of the chain, so a
-  client-supplied `X-Forwarded-For` prefix can no longer spoof the client
-  address, bypass the login throttle, or poison visitor identity and GeoIP
-  data.
-- Bound failed logins globally in addition to the per-IP lockout, so rotating
-  addresses cannot brute-force the dashboard indefinitely.
-- Throttle the public collection endpoints per IP, cap concurrent collection
-  requests, and log rejected batch items once per request instead of once per
-  item.
-- Neutralise spreadsheet formula injection in CSV exports.
-- Send `Content-Security-Policy`, `X-Frame-Options`, `Referrer-Policy` and
-  `Permissions-Policy` headers, plus HSTS when the cookie is marked Secure;
-  this also blocks clickjacking the dashboard.
-- Require `TRICKLE_SECRET` to be at least 32 bytes and keep the database file
-  private (`0600`).
-- Report only the database file name from the unauthenticated `/healthz`.
-- Require Go 1.26.12 for its standard-library security fixes and scan for known
-  vulnerabilities in CI.
+## [0.1.0] - 2026-12-11
 
 ### Added
 
+- Single Go binary that embeds the Vue dashboard and the Umami v3.5.1 tracker.
+- SQLite-backed event ingestion with a bounded queue, batching, and graceful
+  shutdown.
+- Login, session cookies, CSRF protection, login rate limiting, and password
+  changes.
+- Website management with optional domain-based resolution, so
+  `data-website-id` can be omitted.
+- Overview, realtime, events, sessions, and settings views with filters, CSV
+  export, and a dark theme.
+- Docker images for `linux/amd64` and `linux/arm64`, published to Docker Hub and
+  GitHub Container Registry, plus a Compose example.
 - Linux and Windows release archives (`amd64` and `arm64`) with the dashboard,
   tracker, migrations, and API embedded, published to GitHub Releases together
   with a `SHA256SUMS` file.
+- English and Chinese release documentation.
 
 ### Changed
 
@@ -54,19 +47,23 @@ All notable changes to Trickle are documented here. The format follows
   dashboard now repaints in a single frame, so the dark-mode dropdown triggers,
   buttons and inputs go straight from light to dark instead of flashing grey.
 
-## [0.1.0] - 2026-12-11
+### Security
 
-### Added
-
-- Single Go binary that embeds the Vue dashboard and the Umami v3.5.1 tracker.
-- SQLite-backed event ingestion with a bounded queue, batching, and graceful
-  shutdown.
-- Login, session cookies, CSRF protection, login rate limiting, and password
-  changes.
-- Website management with optional domain-based resolution, so
-  `data-website-id` can be omitted.
-- Overview, realtime, events, sessions, and settings views with filters, CSV
-  export, and a dark theme.
-- Docker images for `linux/amd64` and `linux/arm64`, published to Docker Hub and
-  GitHub Container Registry, plus a Compose example.
-- English and Chinese release documentation.
+- Read the forwarding header from the trusted end of the chain, so a
+  client-supplied `X-Forwarded-For` prefix can no longer spoof the client
+  address, bypass the login throttle, or poison visitor identity and GeoIP
+  data.
+- Bound failed logins globally in addition to the per-IP lockout, so rotating
+  addresses cannot brute-force the dashboard indefinitely.
+- Throttle the public collection endpoints per IP, cap concurrent collection
+  requests, and log rejected batch items once per request instead of once per
+  item.
+- Neutralise spreadsheet formula injection in CSV exports.
+- Send `Content-Security-Policy`, `X-Frame-Options`, `Referrer-Policy` and
+  `Permissions-Policy` headers, plus HSTS when the cookie is marked Secure;
+  this also blocks clickjacking the dashboard.
+- Require `TRICKLE_SECRET` to be at least 32 bytes and keep the database file
+  private (`0600`).
+- Report only the database file name from the unauthenticated `/healthz`.
+- Require Go 1.26.12 for its standard-library security fixes and scan for known
+  vulnerabilities in CI.
