@@ -6,6 +6,42 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
+### Added
+
+- Visitor map on the overview page: every country is colored by visitor volume,
+  hovering shows visitors/pageviews, and clicking a country filters the
+  dashboard. Countries are labelled with the browser's `Intl.DisplayNames` data.
+- A country-level GeoIP database (DB-IP Lite, CC BY 4.0) is now embedded in the
+  binary, so country data and the map work without mounting `TRICKLE_GEOIP_DB`.
+  Set `TRICKLE_GEOIP_EMBEDDED=false` to opt out; refresh the copy with
+  `node scripts/fetch-geoip.mjs`.
+- Account page (`#/account`), reachable from the user menu, for renaming the
+  signed-in user and changing the password. `PATCH /api/auth/me` backs the
+  rename; like a password change, it invalidates other sessions.
+- New-site dialog is one click away from every page through a "新建站点" button
+  in the top bar.
+
+### Changed
+
+- Access logging is quieter: successful requests are logged at `debug` only,
+  while failures, server errors and requests slower than one second remain at
+  `warn`/`error`. `TRICKLE_LOG_LEVEL=debug` still prints every request.
+- Access log lines record the resolved client IP (`ip`) instead of the raw TCP
+  peer, and add `peer` only when it differs, so a reverse proxy that does not
+  forward the client address is visible instead of silently replacing it.
+- Scrollbars use a themed, rounded thumb, and the root reserves the scrollbar
+  gutter so navigating between short and long pages no longer shifts the layout.
+- The top-right user area is a menu with "账户设置" and "退出登录".
+
+### Documentation
+
+- Reverse-proxy guidance for the common "every visitor is 172.18.0.1" case,
+  including how to read `ip`/`peer` from a debug log.
+- GeoIP, logging and API references updated for the embedded database, the new
+  log policy and `PATCH /api/auth/me`.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
