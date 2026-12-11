@@ -130,11 +130,7 @@ func run() error {
 		return err
 	}
 
-	geo, err := collect.OpenGeo(cfg.GeoIPDB)
-	if err != nil {
-		logger.Warn("geoip disabled", "err", err)
-		geo = nil
-	}
+	geo := openGeo(logger, cfg)
 	defer func() {
 		if err := geo.Close(); err != nil {
 			logger.Warn("close geoip", "err", err)
@@ -228,6 +224,30 @@ func run() error {
 // only thing standing between an attacker and a forged administrator session,
 // so a short value must fail loudly instead of silently weakening every token.
 const minSecretBytes = 32
+
+// openGeo prefers an explicitly configured MaxMind file and falls back to the
+// country database compiled into the binary. Geolocation is optional: a broken
+// database is logged and collection continues without it.
+func openGeo(logger *slog.Logger, cfg config.Config) *collect.Geo {
+	if cfg.GeoIPDB != "" {
+		geo, err := collect.OpenGeo(cfg.GeoIPDB)
+		if err == nil {
+			logger.Info("geoip enabled", "source", "file", "path", cfg.GeoIPDB)
+			return geo
+		}
+		logger.Warn("geoip database unusable; trying the embedded copy", "path", cfg.GeoIPDB, "err", err)
+	}
+	if !cfg.GeoIPEmbedded {
+		return nil
+	}
+	geo, err := collect.OpenEmbeddedGeo()
+	if err != nil {
+		logger.Warn("embedded geoip unusable", "err", err)
+		return nil
+	}
+	logger.Info("geoip enabled", "source", "embedded", "scope", "country")
+	return geo
+}
 
 // resolveSecret returns the HMAC key, generating and persisting one on first
 // start so session IDs survive restarts and deploys.

@@ -9,6 +9,7 @@ export type RouteName =
   | 'events'
   | 'sessions'
   | 'settings'
+  | 'account'
   | 'not-found'
 
 export interface RouteLocation {
@@ -32,6 +33,7 @@ function readPath(): string {
 function matchPath(path: string): RouteLocation {
   if (path === '/login') return { name: 'login', path, params: {} }
   if (path === '/') return { name: 'websites', path, params: {} }
+  if (path === '/account') return { name: 'account', path, params: {} }
 
   const sectionMatch = /^\/websites\/([^/]+)\/([a-z-]+)$/.exec(path)
   if (sectionMatch) {

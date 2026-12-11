@@ -238,6 +238,74 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type updateUsernameRequest struct {
+	Username string `json:"username"`
+}
+
+// maxUsernameBytes mirrors the limit enforced by store.CreateUser.
+const maxUsernameBytes = 255
+
+// handleUpdateUsername renames the signed-in account. A rename changes the
+// session token, because the token embeds the username: the response carries a
+// fresh cookie so this browser stays signed in while every other session is
+// invalidated.
+func (s *Server) handleUpdateUsername(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	var req updateUsernameRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		writeError(w, http.StatusBadRequest, "username is required")
+		return
+	}
+	if len(username) > maxUsernameBytes {
+		writeError(w, http.StatusBadRequest, "username is too long")
+		return
+	}
+	if username == user.Username {
+		writeJSON(w, http.StatusOK, user)
+		return
+	}
+
+	if err := s.st.UpdateUsername(r.Context(), user.ID, username); err != nil {
+		switch {
+		case errors.Is(err, store.ErrConflict):
+			writeError(w, http.StatusConflict, "username already taken")
+		case errors.Is(err, store.ErrInvalid):
+			writeError(w, http.StatusBadRequest, "invalid username")
+		default:
+			s.log.Error("update username", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+		}
+		return
+	}
+
+	updated, err := s.st.GetUserByID(r.Context(), user.ID)
+	if err != nil {
+		s.log.Error("update username: reload user", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	token, expires, err := s.auth.Issue(updated)
+	if err != nil {
+		s.log.Error("update username: issue token", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	s.setSessionCookie(w, token, expires)
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,

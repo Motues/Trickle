@@ -1,16 +1,33 @@
 package collect
 
 import (
+	"bytes"
+	"compress/gzip"
+	_ "embed"
 	"fmt"
+	"io"
 	"net/netip"
 
 	"github.com/oschwald/maxminddb-golang/v2"
 )
 
-// Geo resolves country/region/city from an optional MaxMind-format database
-// (DB-IP Lite or GeoLite2). A nil *Geo is valid and returns empty values.
+// embeddedCountryDB is the gzipped DB-IP Lite country database compiled into
+// every binary. Shipping it means a fresh install already has country data for
+// the dashboard map instead of silently recording an empty country for every
+// visitor until the operator mounts a GeoIP file.
+//
+// The database is CC BY 4.0; see NOTICE.md. Refresh it with
+// `node scripts/fetch-geoip.mjs`.
+//
+//go:embed data/dbip-country-lite.mmdb.gz
+var embeddedCountryDB []byte
+
+// Geo resolves country/region/city from a MaxMind-format database (DB-IP Lite
+// or GeoLite2). A nil *Geo is valid and returns empty values.
 type Geo struct {
 	db *maxminddb.Reader
+	// embedded is true for the compiled-in database. It is informational only.
+	embedded bool
 }
 
 type geoRecord struct {
@@ -25,8 +42,8 @@ type geoRecord struct {
 	} `maxminddb:"subdivisions"`
 }
 
-// OpenGeo opens a MaxMind database. DB-IP Lite City is a drop-in alternative
-// to GeoLite2.
+// OpenGeo opens a MaxMind database from disk. DB-IP Lite City is a drop-in
+// alternative to GeoLite2. An empty path disables geolocation (nil, nil).
 func OpenGeo(path string) (*Geo, error) {
 	if path == "" {
 		return nil, nil
@@ -37,6 +54,30 @@ func OpenGeo(path string) (*Geo, error) {
 	}
 	return &Geo{db: db}, nil
 }
+
+// OpenEmbeddedGeo opens the country database compiled into the binary. Country
+// lookups work; region and city are empty because the embedded database is
+// country-level only. Use OpenGeo with a city-level file to get all three.
+func OpenEmbeddedGeo() (*Geo, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(embeddedCountryDB))
+	if err != nil {
+		return nil, fmt.Errorf("collect: open embedded geoip: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	data, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, fmt.Errorf("collect: unpack embedded geoip: %w", err)
+	}
+	db, err := maxminddb.OpenBytes(data)
+	if err != nil {
+		return nil, fmt.Errorf("collect: read embedded geoip: %w", err)
+	}
+	return &Geo{db: db, embedded: true}, nil
+}
+
+// Embedded reports whether this Geo uses the compiled-in database.
+func (g *Geo) Embedded() bool { return g != nil && g.embedded }
 
 // Close releases the database.
 func (g *Geo) Close() error {

@@ -38,3 +38,21 @@ SOFTWARE.
 
 `tracker/` vendors the Umami tracker script (v3.5.1) and is covered by the same
 MIT license above.
+
+## GeoIP database
+
+`internal/collect/data/dbip-country-lite.mmdb.gz` is a copy of the DB-IP Lite
+country database, embedded in the binary at build time.
+
+> IP Geolocation by DB-IP (<https://db-ip.com>)
+
+DB-IP Lite is licensed under the Creative Commons Attribution 4.0 International
+License (CC BY 4.0): <https://creativecommons.org/licenses/by/4.0/>. The copy is
+refreshed with `scripts/fetch-geoip.mjs`; see `docs/en/configuration.md`.
+
+## World map geometry
+
+`web/src/assets/world-map.ts` is generated from Natural Earth
+`ne_110m_admin_0_countries` by `scripts/build-world-map.mjs`, projected and
+simplified for the dashboard. Natural Earth data is in the public domain:
+<https://www.naturalearthdata.com/about/terms-of-use/>.

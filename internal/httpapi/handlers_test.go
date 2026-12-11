@@ -54,6 +54,13 @@ func newTestServer(t *testing.T) *testServer {
 // configuration (used to exercise the collection throttles with small limits).
 func newTestServerConfig(t *testing.T, mutate func(*config.Config)) *testServer {
 	t.Helper()
+	return newTestServerLogging(t, mutate, nil)
+}
+
+// newTestServerLogging is newTestServerConfig with a custom logger, so tests can
+// assert on the lines the server emits.
+func newTestServerLogging(t *testing.T, mutate func(*config.Config), log *slog.Logger) *testServer {
+	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "api.db")
 	st, err := store.Open(dbPath, store.DefaultOptions())
@@ -67,7 +74,9 @@ func newTestServerConfig(t *testing.T, mutate func(*config.Config)) *testServer 
 		t.Fatalf("CreateWebsite: %v", err)
 	}
 
-	log := quietLogger()
+	if log == nil {
+		log = quietLogger()
+	}
 	ing := ingest.New(st, ingest.Options{QueueSize: 256, BatchSize: 32, FlushInterval: 5 * time.Millisecond, Logger: log})
 	ing.Start()
 
@@ -411,6 +420,54 @@ func TestHealth(t *testing.T) {
 	if strings.ContainsAny(health.Database, `/\`) {
 		t.Fatalf("health exposes a database path: %q", health.Database)
 	}
+}
+
+func TestAccessLogPolicy(t *testing.T) {
+	t.Run("debug logs the resolved client address", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		s := newTestServerLogging(t, nil, logger)
+
+		status, _, _ := doJSON(t, http.MethodGet, s.ts.URL+"/api/auth/status", nil,
+			map[string]string{"X-Forwarded-For": "203.0.113.9"})
+		if status != http.StatusOK {
+			t.Fatalf("status = %d", status)
+		}
+
+		logs := buf.String()
+		if !strings.Contains(logs, "level=DEBUG") {
+			t.Errorf("successful request is not logged at debug: %s", logs)
+		}
+		// The reverse proxy address is 127.0.0.1 in tests; the log must show the
+		// forwarded client instead of the peer.
+		if !strings.Contains(logs, "ip=203.0.113.9") {
+			t.Errorf("resolved client IP missing from log: %s", logs)
+		}
+		if strings.Contains(logs, "remote=") {
+			t.Errorf("log still contains the raw remote address: %s", logs)
+		}
+	})
+
+	t.Run("info drops 2xx but keeps 4xx", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		s := newTestServerLogging(t, nil, logger)
+
+		if status, _, _ := doJSON(t, http.MethodGet, s.ts.URL+"/api/auth/status", nil, nil); status != http.StatusOK {
+			t.Fatalf("status = %d", status)
+		}
+		if strings.Contains(buf.String(), "msg=http") {
+			t.Errorf("successful request was logged at info: %s", buf.String())
+		}
+
+		if status, _, _ := doJSON(t, http.MethodGet, s.ts.URL+"/api/websites/missing", nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated status = %d", status)
+		}
+		logs := buf.String()
+		if !strings.Contains(logs, "msg=http") || !strings.Contains(logs, "status=401") {
+			t.Errorf("failed request is missing from info log: %s", logs)
+		}
+	})
 }
 
 func TestSendRejectsGET(t *testing.T) {

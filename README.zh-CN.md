@@ -40,8 +40,10 @@
   `/api/send` 和 `/api/batch`。
 - **站点 ID 可省略。** 站点配置了域名后，可以不写 `data-website-id`，由服务端按
   页面 hostname 识别站点。
-- **够用的仪表盘。** 概览 KPI、趋势图、实时访客、页面/来源/渠道/国家/设备、事件、
-  会话、筛选、CSV 导出和深色主题。
+- **够用的仪表盘。** 概览 KPI、趋势图、全球访客地图、实时访客、页面/来源/渠道/国家/设备、事件、
+  会话、筛选、CSV 导出、账户设置和深色主题。
+- **自带国家数据。** 国家级 GeoIP 数据库（DB-IP Lite，CC BY 4.0）编译进二进制，地图开箱
+  可用；需要地区/城市时把 `TRICKLE_GEOIP_DB` 指向城市库即可。
 - **部署省心。** 多架构 Docker 镜像、Compose 示例、启动时自动迁移、退出时优雅
   停机并排空写入队列。
 
@@ -125,7 +127,7 @@ Expand-Archive .\trickle_0.1.0_windows_amd64.zip -DestinationPath .
 ### 第一次使用
 
 1. 打开仪表盘并登录。
-2. 在「站点」或「设置」中新建站点。
+2. 用顶部栏的「新建站点」按钮新建站点，或在「网站」页面新建。
 3. 填写域名（例如 `example.com`），或者复制站点 ID。
 4. 在要统计的网站中加入 tracker：
 
@@ -154,7 +156,8 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_COOKIE_SECURE` | `false` | HTTPS 部署时设为 `true` |
 | `TRICKLE_SECRET` | 自动生成并保存 | 会话与缓存令牌的 HMAC 密钥 |
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供真实客户端 IP 的反向代理 |
-| `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式 GeoIP 数据库 |
+| `TRICKLE_GEOIP_DB` | 空 | 可选的城市级 MaxMind 数据库，用于地区/城市 |
+| `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 
 完整参数（包括队列调优和数据生命周期说明）见[配置文档](docs/zh-CN/configuration.md)，

@@ -25,6 +25,7 @@ Umami 兼容采集 API 的公开契约。
 | POST | `/api/auth/login` | 否 | 登录，成功返回 `204` 并设置 Cookie |
 | POST | `/api/auth/logout` | 否 | 清除 Cookie，总是返回 `204` |
 | GET | `/api/auth/me` | 是 | 当前用户 |
+| PATCH | `/api/auth/me` | 是 | 修改当前用户名 |
 | POST | `/api/auth/password` | 是 | 修改当前密码 |
 
 ### `GET /api/auth/status`
@@ -74,6 +75,21 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
 ### `GET /api/auth/me`
 
 返回 `User` 对象，密码哈希永不返回。未登录返回 `401`。
+
+### `PATCH /api/auth/me`
+
+```http
+PATCH /api/auth/me
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"username":"new-name"}
+```
+
+- `200`，返回更新后的 `User`。会话 token 内含用户名，因此响应会为当前浏览器重新下发
+  `trickle_session`，同一账号的其他会话立即失效。
+- `400` 用户名为空或超过 255 字节。
+- `409` 用户名已被其他账号占用。
 
 ### `POST /api/auth/password`
 

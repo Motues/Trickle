@@ -6,6 +6,7 @@ import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import {
   formatDateTime,
@@ -133,7 +134,9 @@ function clientLabel(row: SessionRow): string {
 }
 
 function locationLabel(row: SessionRow): string {
-  return [row.city, row.region, row.country].filter(Boolean).join(', ') || '—'
+  return [row.city, row.region, row.country ? countryLabel(row.country) : '']
+    .filter(Boolean)
+    .join(', ') || '—'
 }
 
 function prettyProps(raw: string | undefined): string {
@@ -182,7 +185,10 @@ const sessionMeta = computed(() => {
     { label: '语言', value: session.language || '—' },
     {
       label: '地区',
-      value: [session.city, session.region, session.country].filter(Boolean).join(', ') || '—',
+      value:
+        [session.city, session.region, session.country ? countryLabel(session.country) : '']
+          .filter(Boolean)
+          .join(', ') || '—',
     },
     { label: '标识 ID', value: session.distinctId || '—' },
     { label: '创建时间', value: formatDateTime(session.createdAt * 1000, timezone.value) },

@@ -176,6 +176,55 @@ pre,
   outline-offset: 2px;
 }
 
+/* ------------------------------- scrollbars ------------------------------ */
+
+/* The dashboard alternates between short pages (a single settings form) and
+   long ones (tables, session lists). Reserving the scrollbar track on the root
+   keeps the centered layout from shifting sideways when the track appears or
+   disappears. Pages without a scrollbar get the same reserved gutter, so
+   switching views never moves the content. */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* Fallback for browsers without scrollbar-gutter (Safari < 18.2): always show
+   the track instead of letting the layout jump. */
+@supports not (scrollbar-gutter: stable) {
+  html {
+    overflow-y: scroll;
+  }
+}
+
+/* Firefox. Applies to every scroll container, not just the page: the site
+   switcher, drawers, code blocks and tables all scroll. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--base300) transparent;
+}
+
+/* Chromium and WebKit. The transparent border plus background-clip insets the
+   thumb so it reads as a rounded pill instead of a full-width bar. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: var(--base300);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--base400);
+}
+
 /* ------------------------------- utilities ------------------------------ */
 
 .sr-only {
@@ -525,20 +574,38 @@ select.input {
   color: var(--primary);
 }
 
-.select-pop-enter-active,
-.select-pop-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
+/* A CSS entry animation instead of a Vue <Transition>: the popover is teleported
+   to <body>, and leaving it mounted through a transition could survive a route
+   change and float over the next page. Closing is instant, opening still eases
+   in. */
+.select-popover {
+  animation: select-pop-in 0.12s ease-out;
 }
 
-.select-pop-enter-from,
-.select-pop-leave-to {
-  opacity: 0;
-  transform: translateY(-3px) scale(0.985);
+.select-popover[data-placement='top'] {
+  animation-name: select-pop-in-top;
 }
 
-.select-popover[data-placement='top'].select-pop-enter-from,
-.select-popover[data-placement='top'].select-pop-leave-to {
-  transform: translateY(3px) scale(0.985);
+@keyframes select-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes select-pop-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* -------------------------------- fields -------------------------------- */
@@ -681,37 +748,139 @@ select.input {
   font-weight: 600;
 }
 
+/* Creating a site used to require opening the site switcher and choosing "all
+   websites" first; this keeps the action one click away from any page. */
+.topnav-new {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.topnav-new svg {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.topnav-new:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
 .user-menu {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
   padding-left: 12px;
   margin-left: 4px;
   border-left: 1px solid var(--border);
 }
 
-.user-name {
-  max-width: 120px;
-  overflow: hidden;
-  color: var(--text-muted);
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 200px;
+  height: 34px;
+  padding: 0 8px 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
   font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.user-trigger:hover,
+.user-trigger[aria-expanded='true'] {
+  background: var(--base100);
+}
+
+.user-trigger:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.user-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.topnav-logout {
-  padding: 4px 6px;
+.user-chevron {
+  flex: 0 0 auto;
+  color: var(--text-subtle);
+}
+
+.user-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  min-width: 148px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.user-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 9px;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text);
+  font: inherit;
   font-size: 13px;
+  text-align: left;
   cursor: pointer;
 }
 
-.topnav-logout:hover {
+.user-item:hover:not(:disabled) {
   background: var(--base100);
-  color: var(--text);
+}
+
+.user-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.menu-pop-enter-active,
+.menu-pop-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.menu-pop-enter-from,
+.menu-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .app-main {
@@ -1137,6 +1306,142 @@ select.input {
 
 .legend-session {
   background: var(--chart-sessions);
+}
+
+/* ---------------------------------- map --------------------------------- */
+
+.map-section {
+  padding: 4px 0 24px;
+}
+
+.world-map {
+  position: relative;
+  max-width: 940px;
+  margin: 0 auto;
+}
+
+.world-map-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  transition: opacity 0.15s ease;
+}
+
+/* Keep the previous map visible (dimmed) while a new range or filter loads. */
+.world-map.is-loading .world-map-svg {
+  opacity: 0.5;
+}
+
+.world-map.is-loading .world-map-country {
+  pointer-events: none;
+}
+
+.world-map-country {
+  fill: var(--base200);
+  stroke: var(--surface);
+  stroke-width: 0.5;
+  vector-effect: non-scaling-stroke;
+  transition: fill-opacity 0.15s ease;
+}
+
+.world-map-country.has-data {
+  fill: var(--primary);
+  cursor: pointer;
+}
+
+.world-map-country.has-data:hover {
+  fill-opacity: 1;
+}
+
+.world-map-country:focus-visible {
+  outline: none;
+  stroke: var(--text);
+  stroke-width: 1.2;
+}
+
+.world-map-skeleton {
+  width: 100%;
+  height: clamp(240px, 40vw, 420px);
+  border-radius: var(--radius);
+}
+
+.world-map-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.world-map-tooltip {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 132px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 12px));
+}
+
+.world-map-tooltip-name {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.world-map-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.world-map-tooltip-row .num {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.world-map-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+}
+
+.world-map-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.world-map-scale {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.world-map-scale i {
+  display: block;
+  width: 14px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+
+.world-map-note {
+  margin-left: auto;
+  text-align: right;
 }
 
 /* -------------------------------- metrics ------------------------------- */
@@ -2637,6 +2942,14 @@ select.input {
     max-width: 140px;
   }
 
+  .topnav-new {
+    padding: 0 8px;
+  }
+
+  .topnav-new-label {
+    display: none;
+  }
+
   .user-menu {
     padding-left: 0;
     border-left: 0;
@@ -2669,6 +2982,15 @@ select.input {
 
   .site-tabs {
     gap: 18px;
+  }
+
+  .world-map-footer {
+    align-items: flex-start;
+  }
+
+  .world-map-note {
+    margin-left: 0;
+    text-align: left;
   }
 
   .page {

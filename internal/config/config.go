@@ -33,7 +33,13 @@ type Config struct {
 	// default so local testing works.
 	IgnoreLocalhost bool
 	// GeoIPDB is an optional MaxMind-format database (DB-IP Lite, GeoLite2).
+	// Empty means use the compiled-in country database instead, unless
+	// GeoIPEmbedded is false.
 	GeoIPDB string
+	// GeoIPEmbedded enables the country database compiled into the binary. It
+	// is used when GeoIPDB is empty and as a fallback when GeoIPDB cannot be
+	// opened. Country lookups only: no region or city.
+	GeoIPEmbedded bool
 	// AdminPassword seeds the first-run admin. When empty a random password is
 	// generated and logged once. It is ignored once a user exists.
 	AdminPassword string
@@ -85,6 +91,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if c.DisableBotCheck, err = envBool("TRICKLE_DISABLE_BOT_CHECK", false); err != nil {
+		return Config{}, err
+	}
+	if c.GeoIPEmbedded, err = envBool("TRICKLE_GEOIP_EMBEDDED", true); err != nil {
 		return Config{}, err
 	}
 	if c.IgnoreLocalhost, err = envBool("TRICKLE_IGNORE_LOCALHOST", false); err != nil {

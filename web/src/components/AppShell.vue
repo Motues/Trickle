@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { errorMessage } from '../lib/errors'
 import { SITE_NAV, usesDateRange } from '../lib/nav'
 import { toast } from '../lib/toast'
@@ -7,12 +7,16 @@ import { navigate, useRoute } from '../router'
 import { auth } from '../stores/auth'
 import { websites } from '../stores/websites'
 import BrandMark from './BrandMark.vue'
+import CreateSiteDialog from './CreateSiteDialog.vue'
 import DateRangePicker from './DateRangePicker.vue'
 import SelectMenu from './SelectMenu.vue'
 import ThemeToggle from './ThemeToggle.vue'
 
 const route = useRoute()
 const loggingOut = ref(false)
+const createOpen = ref(false)
+const userMenuOpen = ref(false)
+const userMenu = ref<HTMLElement | null>(null)
 
 const currentId = computed(() => route.value.params.id ?? '')
 const currentSite = computed(() =>
@@ -20,6 +24,7 @@ const currentSite = computed(() =>
 )
 const showRange = computed(() => usesDateRange(route.value.name) && currentId.value !== '')
 const username = computed(() => auth.state.user?.username ?? '管理员')
+const initial = computed(() => (username.value.trim().charAt(0) || 'T').toUpperCase())
 const siteInList = computed(() =>
   websites.state.items.some((site) => site.id === currentId.value),
 )
@@ -45,12 +50,44 @@ function switchSite(value: string): void {
   navigate(value ? `/websites/${value}` : '/')
 }
 
+function openAccount(): void {
+  userMenuOpen.value = false
+  navigate('/account')
+}
+
+/** Closes the account menu when a pointer lands outside of it. */
+function onPointerDown(event: PointerEvent): void {
+  if (!userMenuOpen.value) return
+  const target = event.target
+  if (target instanceof Node && userMenu.value?.contains(target)) return
+  userMenuOpen.value = false
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') userMenuOpen.value = false
+}
+
+watch(
+  () => route.value.path,
+  () => {
+    userMenuOpen.value = false
+  },
+)
+
 onMounted(() => {
   void websites.load()
+  document.addEventListener('pointerdown', onPointerDown)
+  document.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onPointerDown)
+  document.removeEventListener('keydown', onKeydown)
 })
 
 async function handleLogout(): Promise<void> {
   if (loggingOut.value) return
+  userMenuOpen.value = false
   loggingOut.value = true
   try {
     await auth.logout()
@@ -74,7 +111,7 @@ async function handleLogout(): Promise<void> {
       </a>
 
       <nav class="topnav-links" aria-label="主导航">
-        <a href="#/" class="selected">网站</a>
+        <a href="#/" :class="{ selected: route.name !== 'account' }">网站</a>
       </nav>
 
       <div class="topnav-actions">
@@ -87,17 +124,68 @@ async function handleLogout(): Promise<void> {
           aria-label="切换站点"
           @update:model-value="switchSite"
         />
-        <ThemeToggle />
-        <div class="user-menu">
-          <span class="user-name" :title="username">{{ username }}</span>
-          <button
-            class="topnav-logout"
-            type="button"
-            :disabled="loggingOut"
-            @click="handleLogout"
+        <button
+          class="btn btn-sm topnav-new"
+          type="button"
+          title="新建站点"
+          @click="createOpen = true"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            aria-hidden="true"
           >
-            {{ loggingOut ? '退出中…' : '退出' }}
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span class="topnav-new-label">新建站点</span>
+        </button>
+        <ThemeToggle />
+        <div ref="userMenu" class="user-menu">
+          <button
+            class="user-trigger"
+            type="button"
+            aria-haspopup="menu"
+            :aria-expanded="userMenuOpen"
+            @click="userMenuOpen = !userMenuOpen"
+          >
+            <span class="user-avatar" aria-hidden="true">{{ initial }}</span>
+            <span class="user-name" :title="username">{{ username }}</span>
+            <svg
+              class="user-chevron"
+              viewBox="0 0 24 24"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
           </button>
+          <Transition name="menu-pop">
+            <div v-if="userMenuOpen" class="user-popover" role="menu" aria-label="账户">
+              <button class="user-item" type="button" role="menuitem" @click="openAccount">
+                账户设置
+              </button>
+              <button
+                class="user-item"
+                type="button"
+                role="menuitem"
+                :disabled="loggingOut"
+                @click="handleLogout"
+              >
+                {{ loggingOut ? '退出中…' : '退出登录' }}
+              </button>
+            </div>
+          </Transition>
         </div>
       </div>
     </header>
@@ -129,5 +217,7 @@ async function handleLogout(): Promise<void> {
         <slot />
       </div>
     </main>
+
+    <CreateSiteDialog :open="createOpen" @close="createOpen = false" />
   </div>
 </template>

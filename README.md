@@ -41,9 +41,12 @@ Trickle is built for personal sites and small teams that want useful traffic ana
   implements its `/api/send` and `/api/batch` protocols.
 - **Optional website IDs.** `data-website-id` can be omitted when the site has a
   domain configured; Trickle resolves the website from the page hostname.
-- **Practical dashboard.** Overview KPIs, trend chart, realtime visitors,
-  pages/referrers/channels/countries/devices, events, sessions, filters, CSV
-  export, and a dark theme.
+- **Practical dashboard.** Overview KPIs, trend chart, a visitor world map,
+  realtime visitors, pages/referrers/channels/countries/devices, events,
+  sessions, filters, CSV export, account settings, and a dark theme.
+- **Country data included.** A country-level GeoIP database (DB-IP Lite, CC BY
+  4.0) is compiled into the binary, so the map works without mounting anything;
+  point `TRICKLE_GEOIP_DB` at a city database for region and city detail.
 - **Boring deployment.** Multi-arch Docker images, a Compose example, automatic
   migrations on startup, and graceful shutdown with queue draining.
 
@@ -131,7 +134,8 @@ On Linux, run the binary from a directory writable by its user; `-db` and the
 ### First steps
 
 1. Open the dashboard and log in.
-2. Create a website under **Websites** or **Settings**.
+2. Create a website from the **新建站点** button in the top bar, or from the
+   Websites page.
 3. Set its domain (for example `example.com`), or copy its website ID.
 4. Add the tracker to the site you want to measure:
 
@@ -161,7 +165,8 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `TRICKLE_SECRET` | generated and stored | HMAC secret for sessions and cache tokens |
 | `TRICKLE_TRUSTED_PROXIES` | loopback + private CIDRs | Proxies allowed to supply the client IP header |
-| `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format GeoIP database |
+| `TRICKLE_GEOIP_DB` | empty | Optional city-level MaxMind database for region/city |
+| `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 
 The complete reference, including queue tuning and data lifecycle notes, is in

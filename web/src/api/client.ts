@@ -175,6 +175,15 @@ export const api = {
   me(): Promise<User> {
     return request<User>('/api/auth/me')
   },
+  updateUsername(username: string): Promise<User> {
+    return request<User>('/api/auth/me', { method: 'PATCH', body: { username } })
+  },
+  changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    return request<void>('/api/auth/password', {
+      method: 'POST',
+      body: { currentPassword, newPassword },
+    })
+  },
 
   // -- websites -----------------------------------------------------------
   async listWebsites(): Promise<WebsiteWithStats[]> {

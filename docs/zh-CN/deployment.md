@@ -13,7 +13,7 @@ Docker Hub 的 `motues/trickle` 和 GitHub Container Registry 的
 - 64 位 Linux 主机（macOS/Windows 的 Docker Desktop 可用于试用）
 - Docker Engine 24+ 与 Compose v2，或直接运行原生二进制
 - 本地磁盘存放 SQLite 数据库
-- 可选：HTTPS 反向代理、MaxMind 格式的 GeoIP 数据库
+- 可选：HTTPS 反向代理、用于地区/城市的 MaxMind 格式 GeoIP **城市**数据库（国家数据已内置）
 
 容器以 uid/gid `10001` 运行。如果使用 bind mount 而不是命名卷，请确保目录对
 `10001` 可写：
@@ -147,6 +147,43 @@ server {
 如果代理在另一台主机或另一个 Docker 网络，请把它的地址/CIDR 加入
 `TRICKLE_TRUSTED_PROXIES`，否则 Trickle 会忽略转发 IP，记录代理地址。
 
+### 反向代理后的真实 IP
+
+Trickle 只会在 TCP 对端属于 `TRICKLE_TRUSTED_PROXIES` 时，采用
+`TRICKLE_CLIENT_IP_HEADER`（默认 `X-Forwarded-For`）解析出的客户端地址。代理解析不到
+真实地址时，所有访客都会塌缩成代理自己：常见的是 `172.18.0.1`（Docker 网桥网关）、
+`172.17.0.1`，或同机代理的 `127.0.0.1`。表现是所有流量都来自同一个国家、所有访客
+共用同一个身份，日志里每条请求也是同一个 IP。
+
+Nginx 必须设置转发头并保留原始 `Host`：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+`$proxy_add_x_forwarded_for` 会追加连接到 nginx 的那个地址，这正是 Trickle 期望的
+形式：它从右往左读取该头并跳过受信代理，因此客户端自己伪造的
+`X-Forwarded-For` 前缀无法冒充真实地址。
+
+验证方式：设置 `TRICKLE_LOG_LEVEL=debug` 后访问一次面板。成功请求只在 debug 级别
+输出，且每行同时带两个地址：
+
+```text
+level=DEBUG msg=http method=GET path=/api/auth/status status=200 ip=203.0.113.9 peer=172.18.0.1
+```
+
+`ip` 是 Trickle 实际使用的地址；`peer` 是 TCP 对端，仅在两者不同时输出。如果 `ip`
+仍然是代理地址，说明转发头缺失或代理不在受信列表中。概览页的访客地图是最直观的
+检查：来自各地的流量却只点亮同一个国家，就说明地址没有传进来。
+
+私有地址（`10/8`、`172.16/12`、`192.168/16`、环回）永远不会解析出国家。只在局域网
+内访问的面板，国家列会为空，这是预期行为。
+
 ## 备份与恢复
 
 数据库是 `/data` 卷中的单个 SQLite 文件。复制前请先停止容器，确保 WAL 已完成
@@ -276,7 +313,11 @@ docker run --rm ghcr.io/motues/trickle:0.1.0 -version
 
 ## GeoIP
 
-下载 MaxMind 格式数据库（DB-IP Lite 或 GeoLite2），放到主机目录并只读挂载：
+Trickle 把一份国家级数据库编译进二进制（DB-IP Lite，CC BY 4.0），开箱即可用，
+无需挂载或配置。内置库只提供国家，地区与城市为空。
+
+需要地区与城市时，下载 MaxMind 格式的城市库（DB-IP Lite City 或 GeoLite2），放到
+主机目录并只读挂载：
 
 ```yaml
 services:
@@ -285,11 +326,15 @@ services:
       - trickle-data:/data
       - ./geoip:/geoip:ro
     environment:
-      TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+      TRICKLE_GEOIP_DB: /geoip/GeoLite2-City.mmdb
 ```
 
-该文件是可选的。文件缺失或格式错误时，Trickle 会记录警告并继续运行，只是不做
-地理信息富化。分发数据库前请确认其许可。
+配置的文件优先；文件缺失或格式错误时，Trickle 会记录警告并回退到内置国家库，而不是
+在缺少地理信息的情况下启动。
+
+内置库在编译时嵌入。更新方式：`node scripts/fetch-geoip.mjs` 后重新编译；详见
+[配置](configuration.md)。设置 `TRICKLE_GEOIP_EMBEDDED=false` 可完全移除内置库。
+分发数据库前请确认其许可。
 
 ## 健康检查、日志与资源
 
@@ -327,7 +372,7 @@ services:
 |---|---|
 | 打开 `/data/data.db` 报 `permission denied` | bind mount 所有者；进程 uid 为 10001。 |
 | 登录成功后会话立即失效 | 使用 HTTP 却设置了 `TRICKLE_COOKIE_SECURE=true`，或代理丢弃了 `Set-Cookie`。 |
-| 所有访客都显示代理 IP | 代理没有设置 `X-Forwarded-For`，或代理地址不在 `TRICKLE_TRUSTED_PROXIES`。 |
+| 所有访客都显示代理 IP | 代理没有设置 `X-Forwarded-For`，或代理地址不在 `TRICKLE_TRUSTED_PROXIES`。见[反向代理后的真实 IP](#反向代理后的真实-ip)。 |
 | tracker 请求返回 `website not found` | 站点没有匹配的域名，也没有传 `data-website-id`。 |
 | 仪表盘提示静态资源未构建 | 构建 Go 二进制时没有 `web/dist`；使用 `make release`，或在 `docker build` 前先执行 `make web-build`。 |
 | 恢复后容器不健康 | 残留 `data.db-wal` / `data.db-shm`、文件所有者错误，或备份损坏。 |

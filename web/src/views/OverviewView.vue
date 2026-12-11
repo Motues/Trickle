@@ -7,6 +7,7 @@ import type {
   PageviewsResponse,
   StatsResponse,
 } from '../api/types'
+import { isCountryCode, countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import type { Delta } from '../lib/format'
 import { computeDelta, formatDuration, formatNumber, formatRatio } from '../lib/format'
@@ -20,6 +21,7 @@ import FilterChips from '../components/FilterChips.vue'
 import KpiCard from '../components/KpiCard.vue'
 import MetricList from '../components/MetricList.vue'
 import TrendChart from '../components/TrendChart.vue'
+import WorldMap from '../components/WorldMap.vue'
 
 interface Loadable<T> {
   loading: boolean
@@ -44,6 +46,8 @@ const { id, website, timezone, detailError } = useSite()
 
 const statsState = reactive<Loadable<StatsResponse>>({ loading: true, error: null, data: null })
 const seriesState = reactive<Loadable<PageviewsResponse>>({ loading: true, error: null, data: null })
+/** Every country, not just the ten shown in the ranking card, so the map is complete. */
+const mapState = reactive<MetricState>({ loading: true, error: null, values: [] })
 const metricStates = reactive<Record<string, MetricState>>({})
 for (const metric of OVERVIEW_METRICS) {
   metricStates[metric.type] = { loading: true, error: null, values: [] }
@@ -67,6 +71,8 @@ async function load(): Promise<void> {
   statsState.error = null
   seriesState.loading = true
   seriesState.error = null
+  mapState.loading = true
+  mapState.error = null
   for (const metric of OVERVIEW_METRICS) {
     const state = metricStates[metric.type]
     state.loading = true
@@ -75,6 +81,20 @@ async function load(): Promise<void> {
 
   const statsPromise = api.stats(siteId, { ...args, compare: true })
   const seriesPromise = api.pageviews(siteId, args)
+  const mapPromise = (async () => {
+    try {
+      // The metrics endpoint caps a single page at 100 rows, which covers every
+      // country a personal site realistically sees.
+      const response = await api.metrics(siteId, 'country', { ...args, limit: 100 })
+      if (current !== requestId) return
+      mapState.values = response.values
+    } catch (error) {
+      if (current !== requestId) return
+      mapState.error = errorMessage(error, '地图数据加载失败')
+    } finally {
+      if (current === requestId) mapState.loading = false
+    }
+  })()
   const metricPromises = OVERVIEW_METRICS.map(async (metric) => {
     const state = metricStates[metric.type]
     try {
@@ -105,7 +125,7 @@ async function load(): Promise<void> {
     if (current === requestId) seriesState.loading = false
   }
 
-  await Promise.all(metricPromises)
+  await Promise.all([...metricPromises, mapPromise])
 }
 
 const kpis = computed<KpiItem[]>(() => {
@@ -161,6 +181,21 @@ const kpiLoading = computed(() => statsState.loading && !statsState.data)
 const showEmptyHint = computed(
   () => statsState.data !== null && statsState.data.pageviews === 0 && filters.value.length === 0,
 )
+
+const countryMetric = OVERVIEW_METRICS.find((metric) => metric.type === 'country')
+const mapCountries = computed(
+  () => mapState.values.filter((value) => isCountryCode(value.value.trim())).length,
+)
+const mapMeta = computed(() => {
+  if (mapState.loading && mapState.values.length === 0) return '加载中…'
+  if (mapState.error && mapState.values.length === 0) return '加载失败'
+  if (mapCountries.value === 0) return '暂无国家/地区数据'
+  return `${mapCountries.value} 个国家/地区 · 点击可筛选`
+})
+
+function onMapSelect(value: string): void {
+  if (countryMetric) onMetricSelect(countryMetric, value)
+}
 
 function onMetricSelect(metric: OverviewMetric, value: string): void {
   const exists = filters.value.some(
@@ -263,6 +298,20 @@ onBeforeUnmount(() => {
         />
       </section>
 
+      <section class="map-section">
+        <div class="section-head">
+          <h2 class="section-title">访客分布</h2>
+          <span class="section-meta">{{ mapMeta }}</span>
+        </div>
+        <WorldMap
+          :values="mapState.values"
+          :loading="mapState.loading"
+          :error="mapState.error"
+          @select="onMapSelect"
+          @retry="load"
+        />
+      </section>
+
       <section class="metric-grid" aria-label="维度明细">
         <MetricList
           v-for="metric in OVERVIEW_METRICS"
@@ -271,6 +320,7 @@ onBeforeUnmount(() => {
           :values="metricStates[metric.type].values"
           :loading="metricStates[metric.type].loading"
           :error="metricStates[metric.type].error"
+          :value-label="metric.type === 'country' ? countryLabel : undefined"
           @select="onMetricSelect(metric, $event)"
           @retry="load"
         />

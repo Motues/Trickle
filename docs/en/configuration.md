@@ -20,7 +20,8 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_TRUSTED_PROXIES` | loopback and private CIDRs | Comma-separated CIDRs allowed to supply the client IP header. |
 | `TRICKLE_DISABLE_BOT_CHECK` | `false` | Disable user-agent bot filtering. |
 | `TRICKLE_IGNORE_LOCALHOST` | `false` | Drop events from loopback and private source addresses. |
-| `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format GeoIP database (`.mmdb`). |
+| `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format database (`.mmdb`) for region/city data. |
+| `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary. |
 | `TRICKLE_QUEUE_SIZE` | `8192` | Maximum number of events waiting for the writer. |
 | `TRICKLE_BATCH_SIZE` | `512` | Maximum events per SQLite transaction. Must not exceed the queue size. |
 | `TRICKLE_FLUSH_INTERVAL` | `250ms` | Maximum time before a partial batch is committed. |
@@ -96,23 +97,41 @@ the real address) is therefore ignored, whether the proxy overwrites or appends
 the header. Keep `TRICKLE_TRUSTED_PROXIES` narrow: any address listed there is
 also skipped while scanning the header.
 
-### `TRICKLE_GEOIP_DB`
+### `TRICKLE_GEOIP_DB` and `TRICKLE_GEOIP_EMBEDDED`
 
-Point this at a MaxMind-format database. Country, region, and city fields are
-filled in when the database contains them. DB-IP Lite (CC BY 4.0) and GeoLite2
-are both suitable. The file is opened read-only; mount it into the container and
-set the path, for example:
+Trickle compiles a country-level database into the binary, so country data works
+without mounting anything. It is DB-IP Lite (CC BY 4.0) and answers country only:
+the region and city columns stay empty.
+
+Point `TRICKLE_GEOIP_DB` at a MaxMind-format city database (DB-IP Lite City or
+GeoLite2 City) to fill region and city too. The file is opened read-only; mount
+it into the container and set the path:
 
 ```yaml
 volumes:
   - ./geoip:/geoip:ro
 environment:
-  TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+  TRICKLE_GEOIP_DB: /geoip/GeoLite2-City.mmdb
 ```
 
-If the file cannot be opened, Trickle logs a warning and continues without
-GeoIP rather than failing to start. Follow the database's attribution
-requirements when redistributing or publishing derived data.
+If the configured file cannot be opened, Trickle logs a warning and falls back to
+the embedded database instead of failing to start.
+
+Set `TRICKLE_GEOIP_EMBEDDED=false` to drop the built-in copy. Country attribution
+then comes only from `TRICKLE_GEOIP_DB`, and is empty when that is unset. The
+embedded database adds roughly 4 MiB to the binary and about 8 MiB of resident
+memory while running.
+
+Refresh the embedded copy when DB-IP publishes a new month:
+
+```bash
+node scripts/fetch-geoip.mjs   # current UTC month, or --month 2026-11
+make build                     # rebuild so //go:embed picks it up
+```
+
+DB-IP Lite is licensed CC BY 4.0. Its attribution is recorded in `NOTICE.md`,
+which ships with the container and release archives; follow the same requirement
+if you redistribute the data.
 
 ### `TRICKLE_QUEUE_SIZE`, `TRICKLE_BATCH_SIZE`, `TRICKLE_FLUSH_INTERVAL`
 
@@ -193,14 +212,19 @@ docker compose exec trickle trickle -version
 
 ## Logging
 
-Logs go to stderr as structured `key=value` text. The default level is `info`.
-The first-run generated password is logged at `warn` so it is easy to find; it is
-never logged again.
+Logs go to stderr as structured `key=value` text. The default level is `info`
+and stays deliberately quiet, so an operator only sees what needs attention:
+
+- startup and shutdown, the first-run generated password, and every warning or
+  error;
+- a request that fails (`4xx`/`5xx`) or takes longer than one second, with
+  method, path, status, duration and the resolved client IP;
+- successful requests, at `debug` only.
 
 ```bash
 docker compose logs -f trickle
 ```
 
 Use `TRICKLE_LOG_LEVEL=debug` temporarily when diagnosing collection or database
-problems. Debug logs can include request metadata; avoid leaving them enabled on
-a busy public instance.
+problems; it also prints one line per request. Debug logs can include request
+metadata, so avoid leaving them enabled on a busy public instance.

@@ -208,6 +208,73 @@ func TestPasswordChangeInvalidatesOtherSessions(t *testing.T) {
 	}
 }
 
+func TestUsernameChange(t *testing.T) {
+	s := newTestServer(t)
+	first := s.login(t)
+	second := s.login(t)
+
+	// Renaming is a mutating call and requires the dashboard client header.
+	status, _, _ := doClientJSON(t, first, http.MethodPatch, s.ts.URL+"/api/auth/me",
+		map[string]string{"username": "renamed"}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("rename without client header = %d, want 403", status)
+	}
+
+	status, _, _ = doClientJSON(t, first, http.MethodPatch, s.ts.URL+"/api/auth/me",
+		map[string]string{"username": "   "}, csrf())
+	if status != http.StatusBadRequest {
+		t.Fatalf("blank username = %d, want 400", status)
+	}
+
+	status, _, body := doClientJSON(t, first, http.MethodPatch, s.ts.URL+"/api/auth/me",
+		map[string]string{"username": "  renamed  "}, csrf())
+	if status != http.StatusOK {
+		t.Fatalf("rename = %d, body = %s", status, body)
+	}
+	var renamed store.User
+	if err := json.Unmarshal(body, &renamed); err != nil {
+		t.Fatalf("decode renamed user: %v", err)
+	}
+	if renamed.Username != "renamed" {
+		t.Fatalf("username = %q, want %q", renamed.Username, "renamed")
+	}
+
+	// The token embeds the username, so the browser that renamed itself gets a
+	// fresh cookie while the other session is invalidated.
+	status, _, _ = doClientJSON(t, first, http.MethodGet, s.ts.URL+"/api/auth/me", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("current session after rename = %d, want 200", status)
+	}
+	status, _, _ = doClientJSON(t, second, http.MethodGet, s.ts.URL+"/api/auth/me", nil, nil)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("other session after rename = %d, want 401", status)
+	}
+
+	// The new name signs in; the old one does not.
+	status, _, _ = doJSON(t, http.MethodPost, s.ts.URL+"/api/auth/login", map[string]string{
+		"username": "admin", "password": testPassword,
+	}, csrf())
+	if status != http.StatusUnauthorized {
+		t.Fatalf("old username login = %d, want 401", status)
+	}
+	status, _, _ = doJSON(t, http.MethodPost, s.ts.URL+"/api/auth/login", map[string]string{
+		"username": "renamed", "password": testPassword,
+	}, csrf())
+	if status != http.StatusNoContent {
+		t.Fatalf("new username login = %d, want 204", status)
+	}
+
+	// A second account cannot be renamed onto a name that is already taken.
+	if _, err := s.st.CreateUser(context.Background(), "taken", testPasswordHash, "admin"); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	status, _, _ = doClientJSON(t, first, http.MethodPatch, s.ts.URL+"/api/auth/me",
+		map[string]string{"username": "taken"}, csrf())
+	if status != http.StatusConflict {
+		t.Fatalf("duplicate username = %d, want 409", status)
+	}
+}
+
 func TestWebsiteCRUD(t *testing.T) {
 	s := newTestServer(t)
 	client := s.login(t)

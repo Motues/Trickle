@@ -5,6 +5,7 @@ import type { RealtimeResponse } from '../api/types'
 import ErrorState from '../components/ErrorState.vue'
 import MetricList from '../components/MetricList.vue'
 import TrendChart from '../components/TrendChart.vue'
+import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import { formatNumber, formatTime } from '../lib/format'
 import { useSite } from '../lib/useSite'
@@ -177,6 +178,7 @@ onBeforeUnmount(() => {
           :values="data?.countries ?? []"
           :loading="loading && !data"
           :filterable="false"
+          :value-label="countryLabel"
         />
       </section>
     </template>

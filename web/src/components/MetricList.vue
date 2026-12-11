@@ -12,8 +12,10 @@ const props = withDefaults(
     error?: string | null
     /** When false, rows are not clickable (e.g. the realtime page). */
     filterable?: boolean
+    /** Optional human-readable rendering of a raw metric value (e.g. country codes). */
+    valueLabel?: (value: string) => string
   }>(),
-  { loading: false, error: null, filterable: true },
+  { loading: false, error: null, filterable: true, valueLabel: undefined },
 )
 
 const emit = defineEmits<{
@@ -42,6 +44,10 @@ function barWidth(item: MetricValue): string {
 
 function canSelect(value: string): boolean {
   return props.filterable && isFilterableValue(value)
+}
+
+function displayValue(value: string): string {
+  return props.valueLabel ? props.valueLabel(value) : value
 }
 
 function select(value: string): void {
@@ -81,15 +87,15 @@ function select(value: string): void {
           :class="{ 'is-static': !canSelect(item.value) }"
           :title="
             canSelect(item.value)
-              ? `按此值筛选：${item.value}（数量 ${item.count}，访客 ${item.visitors}）`
-              : `${item.value}（数量 ${item.count}，访客 ${item.visitors}）`
+              ? `按此值筛选：${displayValue(item.value)}（数量 ${item.count}，访客 ${item.visitors}）`
+              : `${displayValue(item.value)}（数量 ${item.count}，访客 ${item.visitors}）`
           "
           @click="select(item.value)"
         >
           <span class="metric-bar" aria-hidden="true">
             <span class="metric-bar-fill" :style="{ width: barWidth(item) }" />
           </span>
-          <span class="metric-value">{{ item.value }}</span>
+          <span class="metric-value">{{ displayValue(item.value) }}</span>
           <span class="metric-count num">{{ formatNumber(metricValue(item)) }}</span>
           <span class="metric-percent num">{{ percentValue(item) }}%</span>
         </button>

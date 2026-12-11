@@ -5,7 +5,7 @@ IMAGE   ?= motues/trickle
 PNPM    ?= pnpm
 VERSION ?= dev
 
-.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e bench web-install web-build dashboard typecheck docker clean
+.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e bench web-install web-build dashboard typecheck docker geoip world-map clean
 
 all: vet test build
 
@@ -80,6 +80,14 @@ typecheck:
 ## docker: build the container image as $(IMAGE):dev (builds web/dist first)
 docker: dashboard
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):dev .
+
+## geoip: refresh the country database embedded in the binary (needs network)
+geoip:
+	node scripts/fetch-geoip.mjs
+
+## world-map: regenerate web/src/assets/world-map.ts from Natural Earth data
+world-map:
+	node scripts/build-world-map.mjs
 
 clean:
 	$(GO) clean

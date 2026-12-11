@@ -264,6 +264,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updatePosition)
   window.removeEventListener('scroll', updatePosition, true)
   if (typeTimer) clearTimeout(typeTimer)
+  // The popover is teleported to <body>; drop it explicitly if the page is torn
+  // down while it is still open.
+  popover.value?.remove()
 })
 </script>
 
@@ -308,60 +311,58 @@ onBeforeUnmount(() => {
     </button>
 
     <Teleport to="body">
-      <Transition name="select-pop">
-        <div
-          v-if="open"
-          :id="menuId"
-          ref="popover"
-          class="select-popover"
-          :data-placement="placement"
-          :style="popoverStyle"
-          role="listbox"
-          :aria-label="ariaLabel"
-          tabindex="-1"
-        >
-          <ul class="select-options" role="presentation">
-            <li
-              v-for="(option, index) in options"
-              :id="optionId(index)"
-              :key="String(option.value)"
-              class="select-option"
-              :class="{
-                'is-active': index === activeIndex,
-                'is-selected': index === selectedIndex,
-                'is-disabled': option.disabled,
-              }"
-              role="option"
-              :aria-selected="index === selectedIndex"
-              :aria-disabled="option.disabled || undefined"
-              @click="choose(index)"
-              @pointermove="onOptionHover(index)"
-            >
-              <span class="select-option-text">
-                <span class="select-option-label">{{ option.label }}</span>
-                <span v-if="option.description" class="select-option-description">
-                  {{ option.description }}
-                </span>
+      <div
+        v-if="open"
+        :id="menuId"
+        ref="popover"
+        class="select-popover"
+        :data-placement="placement"
+        :style="popoverStyle"
+        role="listbox"
+        :aria-label="ariaLabel"
+        tabindex="-1"
+      >
+        <ul class="select-options" role="presentation">
+          <li
+            v-for="(option, index) in options"
+            :id="optionId(index)"
+            :key="String(option.value)"
+            class="select-option"
+            :class="{
+              'is-active': index === activeIndex,
+              'is-selected': index === selectedIndex,
+              'is-disabled': option.disabled,
+            }"
+            role="option"
+            :aria-selected="index === selectedIndex"
+            :aria-disabled="option.disabled || undefined"
+            @click="choose(index)"
+            @pointermove="onOptionHover(index)"
+          >
+            <span class="select-option-text">
+              <span class="select-option-label">{{ option.label }}</span>
+              <span v-if="option.description" class="select-option-description">
+                {{ option.description }}
               </span>
-              <svg
-                v-if="index === selectedIndex"
-                class="select-check"
-                viewBox="0 0 24 24"
-                width="15"
-                height="15"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M20 6L9 17l-5-5" />
-              </svg>
-            </li>
-          </ul>
-        </div>
-      </Transition>
+            </span>
+            <svg
+              v-if="index === selectedIndex"
+              class="select-check"
+              viewBox="0 0 24 24"
+              width="15"
+              height="15"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 6L9 17l-5-5" />
+            </svg>
+          </li>
+        </ul>
+      </div>
     </Teleport>
   </div>
 </template>

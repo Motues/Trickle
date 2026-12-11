@@ -30,6 +30,7 @@ Umami-compatible collection API.
 | POST | `/api/auth/login` | no | Log in; returns `204` and sets the cookie |
 | POST | `/api/auth/logout` | no | Clear the cookie; always `204` |
 | GET | `/api/auth/me` | yes | Current user |
+| PATCH | `/api/auth/me` | yes | Rename the current user |
 | POST | `/api/auth/password` | yes | Change the current password |
 
 ### `GET /api/auth/status`
@@ -81,6 +82,22 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
 
 Returns the `User` object. Password hashes are never returned. `401` when not
 authenticated.
+
+### `PATCH /api/auth/me`
+
+```http
+PATCH /api/auth/me
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"username":"new-name"}
+```
+
+- `200` with the updated `User`. The session token embeds the username, so the
+  response sets a fresh `trickle_session` cookie for this browser; every other
+  session of the same account is invalidated.
+- `400` for a blank username or one longer than 255 bytes.
+- `409` when another account already uses the name.
 
 ### `POST /api/auth/password`
 

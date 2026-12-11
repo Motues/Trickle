@@ -61,10 +61,16 @@ async function logout(): Promise<void> {
   }
 }
 
+/** Replaces the cached user after a profile change (e.g. a rename). */
+function setUser(user: User): void {
+  state.user = user
+}
+
 export const auth = {
   state,
   init,
   login,
   logout,
   reset,
+  setUser,
 }

@@ -95,6 +95,34 @@ func (s *Store) UpdateUserPassword(ctx context.Context, id, passwordHash string)
 	return nil
 }
 
+// UpdateUsername renames an account and bumps updated_at. Usernames are unique;
+// a clash returns ErrConflict. The session token embeds the username, so callers
+// must reissue the current session after a successful rename.
+func (s *Store) UpdateUsername(ctx context.Context, id, username string) error {
+	username = strings.TrimSpace(username)
+	if username == "" || len(username) > 255 {
+		return fmt.Errorf("%w: invalid username", ErrInvalid)
+	}
+	res, err := s.w.ExecContext(ctx,
+		`UPDATE app_user SET username = ?, updated_at = ? WHERE id = ?`,
+		username, nowUnix(), id,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: username %q already exists", ErrConflict, username)
+		}
+		return fmt.Errorf("store: update username: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: update username: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: user %s", ErrNotFound, id)
+	}
+	return nil
+}
+
 // CountUsers reports how many accounts exist. The first-run bootstrap uses it
 // to decide whether to create the initial admin.
 func (s *Store) CountUsers(ctx context.Context) (int64, error) {

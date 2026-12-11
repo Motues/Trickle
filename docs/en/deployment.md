@@ -13,7 +13,8 @@ archives to GitHub Releases; see [Native binary](#native-binary).
 - A 64-bit Linux host (or Docker Desktop on macOS/Windows for evaluation)
 - Docker Engine 24+ with Compose v2, or a native binary
 - A local disk for the SQLite database
-- Optional: a reverse proxy for HTTPS, and a MaxMind-format GeoIP database
+- Optional: a reverse proxy for HTTPS, and a MaxMind-format GeoIP **city**
+  database for region/city detail (country data is built in)
 
 The container runs as uid/gid `10001`. If you use a bind mount instead of a named
 volume, make sure that directory is writable by `10001`:
@@ -158,6 +159,49 @@ If the proxy is on another host or in a different Docker network, add its
 address/CIDR to `TRICKLE_TRUSTED_PROXIES`. Otherwise Trickle ignores the
 forwarded IP and records the proxy's address.
 
+### Behind a reverse proxy
+
+Trickle attributes every stored request to the address it resolves from
+`TRICKLE_CLIENT_IP_HEADER` (`X-Forwarded-For` by default), but only when the TCP
+peer is listed in `TRICKLE_TRUSTED_PROXIES`. When the proxy does not forward the
+header, every visitor collapses onto the proxy itself: often `172.18.0.1` (the
+Docker bridge gateway), `172.17.0.1`, or `127.0.0.1` for a proxy on the same host.
+Symptoms are one country for all traffic, identical visitor identities, and the
+same address on every logged request.
+
+Nginx must set the header and preserve `Host`:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+`$proxy_add_x_forwarded_for` appends the address that connected to nginx, which is
+what Trickle expects: it reads the header right to left and skips trusted
+proxies. A client-supplied `X-Forwarded-For` prefix therefore cannot spoof the
+address.
+
+To verify, set `TRICKLE_LOG_LEVEL=debug` and load the dashboard once. Successful
+requests are debug-only, and each line carries both addresses:
+
+```text
+level=DEBUG msg=http method=GET path=/api/auth/status status=200 ip=203.0.113.9 peer=172.18.0.1
+```
+
+`ip` is what Trickle stores; `peer` is the TCP peer and is printed only when it
+differs. If `ip` is still the proxy address, the forwarding header is missing or
+the proxy is not trusted. The visitor map on the overview page is the quick
+visual check: one uniformly colored country for traffic from everywhere means the
+addresses are not arriving.
+
+Private addresses (`10/8`, `172.16/12`, `192.168/16`, loopback) never resolve to a
+country. A dashboard only reachable from a LAN therefore leaves the country
+columns empty, which is expected.
+
 ## Backup and restore
 
 The database is a single SQLite file in the `/data` volume. Stop the container
@@ -298,8 +342,12 @@ docker run --rm ghcr.io/motues/trickle:0.1.0 -version
 
 ## GeoIP
 
-Download a MaxMind-format database (DB-IP Lite or GeoLite2), place it on the
-host, and mount it read-only:
+Trickle compiles a country database into the binary (DB-IP Lite, CC BY 4.0), so
+country data works out of the box: nothing to mount, nothing to configure. The
+built-in copy answers country only; region and city stay empty.
+
+To fill region and city, download a MaxMind-format city database (DB-IP Lite City
+or GeoLite2), place it on the host, and mount it read-only:
 
 ```yaml
 services:
@@ -308,12 +356,18 @@ services:
       - trickle-data:/data
       - ./geoip:/geoip:ro
     environment:
-      TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+      TRICKLE_GEOIP_DB: /geoip/GeoLite2-City.mmdb
 ```
 
-The file is optional. If it is missing or invalid, Trickle logs a warning and
-continues without geographic enrichment. Check the database vendor's license
-before redistributing it.
+A configured file takes precedence; if it is missing or invalid, Trickle logs a
+warning and uses the embedded country database instead of starting without
+geographic enrichment.
+
+The built-in database is embedded at build time. Refresh it with
+`node scripts/fetch-geoip.mjs` and rebuild; see
+[Configuration](configuration.md#trickle_geoip_db-and-trickle_geoip_embedded).
+Set `TRICKLE_GEOIP_EMBEDDED=false` to drop it entirely. Check the database
+vendor's license before redistributing it.
 
 ## Health, logs, and resources
 
@@ -352,7 +406,7 @@ If the ingest queue is consistently full (`queueDepth` near
 |---|---|
 | `permission denied` opening `/data/data.db` | Bind mount ownership; the process is uid 10001. |
 | Login succeeds but the session immediately expires | `TRICKLE_COOKIE_SECURE=true` while using plain HTTP, or a proxy that drops `Set-Cookie`. |
-| All visitors show the proxy IP | Proxy does not set `X-Forwarded-For`, or its address is not in `TRICKLE_TRUSTED_PROXIES`. |
+| All visitors show the proxy IP | Proxy does not set `X-Forwarded-For`, or its address is not in `TRICKLE_TRUSTED_PROXIES`. See [Behind a reverse proxy](#behind-a-reverse-proxy). |
 | `website not found` in tracker requests | The site has no matching domain and no `data-website-id`. |
 | Dashboard says assets are not built | You built the Go binary without `web/dist`; run `make release`, or `make web-build` before `docker build`. |
 | Container unhealthy after a restore | Stale `data.db-wal` / `data.db-shm`, wrong file ownership, or a corrupt backup. |

@@ -79,3 +79,40 @@ func TestUserNotFoundAndValidation(t *testing.T) {
 		t.Errorf("empty hash = %v, want ErrInvalid", err)
 	}
 }
+
+func TestUpdateUsername(t *testing.T) {
+	st := newTestStore(t, true)
+	ctx := context.Background()
+
+	first, err := st.CreateUser(ctx, "admin", "hash-1", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := st.CreateUser(ctx, "taken", "hash-2", "admin"); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	if err := st.UpdateUsername(ctx, first.ID, "  renamed  "); err != nil {
+		t.Fatalf("UpdateUsername: %v", err)
+	}
+	updated, err := st.GetUserByID(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if updated.Username != "renamed" {
+		t.Errorf("username = %q, want renamed", updated.Username)
+	}
+	if updated.UpdatedAt < first.UpdatedAt {
+		t.Errorf("updated_at went backwards: %d < %d", updated.UpdatedAt, first.UpdatedAt)
+	}
+
+	if err := st.UpdateUsername(ctx, first.ID, "taken"); !errors.Is(err, ErrConflict) {
+		t.Errorf("duplicate username = %v, want ErrConflict", err)
+	}
+	if err := st.UpdateUsername(ctx, first.ID, ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("empty username = %v, want ErrInvalid", err)
+	}
+	if err := st.UpdateUsername(ctx, "nobody", "other"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing user = %v, want ErrNotFound", err)
+	}
+}

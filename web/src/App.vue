@@ -6,6 +6,7 @@ import ToastHost from './components/ToastHost.vue'
 import { navigate, startRouter, useRoute } from './router'
 import { auth } from './stores/auth'
 import { websites } from './stores/websites'
+import AccountView from './views/AccountView.vue'
 import EventsView from './views/EventsView.vue'
 import LoginView from './views/LoginView.vue'
 import NotFoundView from './views/NotFoundView.vue'
@@ -33,6 +34,8 @@ const currentView = computed(() => {
       return SessionsView
     case 'settings':
       return SettingsView
+    case 'account':
+      return AccountView
     default:
       return NotFoundView
   }

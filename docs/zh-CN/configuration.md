@@ -19,7 +19,8 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供客户端 IP 头的 CIDR，逗号分隔。 |
 | `TRICKLE_DISABLE_BOT_CHECK` | `false` | 关闭基于 User-Agent 的机器人过滤。 |
 | `TRICKLE_IGNORE_LOCALHOST` | `false` | 丢弃来自环回/私有地址的事件。 |
-| `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式 GeoIP 数据库（`.mmdb`）。 |
+| `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式数据库（`.mmdb`），用于补充地区与城市。 |
+| `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库。 |
 | `TRICKLE_QUEUE_SIZE` | `8192` | 等待写入的事件队列上限。 |
 | `TRICKLE_BATCH_SIZE` | `512` | 单个 SQLite 事务最多写入的事件数，不能大于队列长度。 |
 | `TRICKLE_FLUSH_INTERVAL` | `250ms` | 未满批次最长等待多久后提交。 |
@@ -86,20 +87,36 @@ Trickle 才会信任该请求头。默认值：
 追加该头都安全。`TRICKLE_TRUSTED_PROXIES` 应尽量收窄：列表中的地址在扫描请求头
 时同样会被跳过。
 
-### `TRICKLE_GEOIP_DB`
+### `TRICKLE_GEOIP_DB` 与 `TRICKLE_GEOIP_EMBEDDED`
 
-指向 MaxMind 格式的数据库。数据库包含国家、地区、城市字段时会自动填充。DB-IP
-Lite（CC BY 4.0）和 GeoLite2 都可以使用。容器中需要只读挂载并设置路径：
+Trickle 把一份国家级数据库编译进二进制，因此无需挂载任何文件就有国家数据。数据库为
+DB-IP Lite（CC BY 4.0），只提供国家：地区与城市字段保持为空。
+
+把 `TRICKLE_GEOIP_DB` 指向 MaxMind 格式的城市库（DB-IP Lite City 或 GeoLite2
+City），即可同时填充地区与城市。数据库以只读方式打开；容器中挂载并设置路径：
 
 ```yaml
 volumes:
   - ./geoip:/geoip:ro
 environment:
-  TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+  TRICKLE_GEOIP_DB: /geoip/GeoLite2-City.mmdb
 ```
 
-文件无法打开时，Trickle 会记录警告并继续运行，而不是启动失败。分发数据库或
-衍生数据时请遵守其署名和许可要求。
+配置的文件无法打开时，Trickle 会记录警告并回退到内置数据库，而不是启动失败。
+
+设置 `TRICKLE_GEOIP_EMBEDDED=false` 可移除内置库。此时国家归属只来自
+`TRICKLE_GEOIP_DB`，未配置就为空。内置库会让二进制增大约 4 MiB，运行时占用约
+8 MiB 常驻内存。
+
+DB-IP 每月发布新库，需要更新内置副本时：
+
+```bash
+node scripts/fetch-geoip.mjs   # 当月，或 --month 2026-11
+make build                     # 重新编译，让 //go:embed 生效
+```
+
+DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发的 `NOTICE.md` 中；
+转发该数据时请遵守同样的署名要求。
 
 ### `TRICKLE_QUEUE_SIZE`、`TRICKLE_BATCH_SIZE`、`TRICKLE_FLUSH_INTERVAL`
 
@@ -171,12 +188,17 @@ docker compose exec trickle trickle -version
 
 ## 日志
 
-日志以结构化 `key=value` 文本输出到 stderr，默认级别 `info`。首次启动生成的密码
-以 `warn` 级别打印，方便查找；之后不会再次打印。
+日志以结构化 `key=value` 文本输出到 stderr，默认级别 `info`，刻意保持安静，只输出
+需要关注的内容：
+
+- 启动与关闭、首次启动生成的密码，以及所有 warning / error；
+- 失败的请求（`4xx`/`5xx`）或耗时超过 1 秒的请求，包含方法、路径、状态码、耗时和
+  解析后的客户端 IP；
+- 成功请求只在 `debug` 级别输出。
 
 ```bash
 docker compose logs -f trickle
 ```
 
-排查采集或数据库问题时可以临时设置 `TRICKLE_LOG_LEVEL=debug`。调试日志可能包含
-请求元数据，公共实例不要长期开启。
+排查采集或数据库问题时可以临时设置 `TRICKLE_LOG_LEVEL=debug`，此时会额外输出每个
+请求一行。调试日志可能包含请求元数据，公共实例不要长期开启。

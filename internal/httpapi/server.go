@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -113,6 +114,7 @@ func (s *Server) routes() http.Handler {
 			r.Use(s.requireAuth)
 
 			r.Get("/auth/me", s.handleMe)
+			r.Patch("/auth/me", s.handleUpdateUsername)
 			r.Post("/auth/password", s.handleChangePassword)
 
 			r.Get("/websites", s.handleListWebsites)
@@ -258,7 +260,6 @@ func (s *Server) allowIngest(w http.ResponseWriter, r *http.Request, cost float6
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
-	bytes  int
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
@@ -270,11 +271,36 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
-	n, err := r.ResponseWriter.Write(b)
-	r.bytes += n
-	return n, err
+	return r.ResponseWriter.Write(b)
 }
 
+// slowRequestThreshold promotes a completed request to a warning. The dashboard
+// is a small admin UI, so a request over a second means a slow query or a
+// struggling disk.
+const slowRequestThreshold = time.Second
+
+func isCollectionPath(path string) bool {
+	return path == "/api/send" || path == "/api/batch"
+}
+
+// peerHost returns the address part of a RemoteAddr value.
+func peerHost(remote string) string {
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		return host
+	}
+	return remote
+}
+
+// accessLog keeps the log focused on what an operator acts on. Successful
+// requests are logged at debug: the public collection endpoints can produce
+// thousands of lines per hour, which buries startup messages, warnings and
+// errors. Client errors on the dashboard API, server errors and slow requests
+// stay visible at their own level.
+//
+// The logged ip is the resolved client address (honouring the trusted-proxy
+// configuration), not the raw TCP peer. Behind a reverse proxy the peer is the
+// proxy itself — the 172.x address that used to fill the log — so the peer is
+// only printed when it differs from the resolved client.
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Health checks would otherwise dominate the log.
@@ -286,21 +312,36 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w}
 		start := time.Now()
 		next.ServeHTTP(rec, r)
+		elapsed := time.Since(start)
 
-		level := slog.LevelInfo
-		if rec.status >= 500 {
+		level := slog.LevelDebug
+		switch {
+		case rec.status >= 500:
 			level = slog.LevelError
-		} else if rec.status >= 400 && r.URL.Path != "/api/send" && r.URL.Path != "/api/auth/login" {
+		case rec.status >= 400 && !isCollectionPath(r.URL.Path):
+			// Malformed tracker payloads are not actionable; dashboard API
+			// client errors are.
+			level = slog.LevelWarn
+		case elapsed >= slowRequestThreshold:
 			level = slog.LevelWarn
 		}
+		if !s.log.Enabled(r.Context(), level) {
+			return
+		}
 
-		s.log.Log(r.Context(), level, "http",
+		ip := collect.ClientIP(r, s.cfg.ClientIPHeader, s.cfg.TrustedProxies)
+		attrs := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", rec.status,
-			"bytes", rec.bytes,
-			"duration_ms", time.Since(start).Milliseconds(),
-			"remote", r.RemoteAddr,
-		)
+			"duration_ms", elapsed.Milliseconds(),
+			"ip", ip,
+		}
+		// "ip=1.2.3.4 peer=172.18.0.1" is how a reverse proxy that does not
+		// forward the client address is recognised.
+		if peer := peerHost(r.RemoteAddr); peer != "" && peer != ip {
+			attrs = append(attrs, "peer", peer)
+		}
+		s.log.Log(r.Context(), level, "http", attrs...)
 	})
 }
