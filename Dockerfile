@@ -7,7 +7,7 @@
 # both the container image and the native release archives; locally, run
 # `make web-build` (or `pnpm --dir web run build`) before `docker build`.
 # Building it inside the image as well would duplicate that work.
-FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
 WORKDIR /src
 
 # Cache the module download separately from the source.
