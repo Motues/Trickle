@@ -1,0 +1,37 @@
+# build output
+/bin/
+/dist/
+
+# local database and its WAL side files
+*.db
+*.db-wal
+*.db-shm
+
+# backups
+/backups/
+
+# frontend: sources are committed, build output is not. The placeholder
+# keeps the go:embed directive valid in a fresh checkout before Vite runs.
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+
+# vendored tracker: node_modules and intermediate build dir are ignored,
+# dist/script.js is committed because Go embeds it.
+tracker/node_modules/
+tracker/.build/
+
+# internal design notes and build log: kept locally, not published
+/docs/plan.md
+/docs/worklog.md
+
+# local config
+.env
+.env.*
+
+# editor and OS noise
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

@@ -1,0 +1,90 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, watch, watchEffect } from 'vue'
+import { UNAUTHORIZED_EVENT } from './api/client'
+import AppShell from './components/AppShell.vue'
+import ToastHost from './components/ToastHost.vue'
+import { navigate, startRouter, useRoute } from './router'
+import { auth } from './stores/auth'
+import { websites } from './stores/websites'
+import EventsView from './views/EventsView.vue'
+import LoginView from './views/LoginView.vue'
+import NotFoundView from './views/NotFoundView.vue'
+import OverviewView from './views/OverviewView.vue'
+import RealtimeView from './views/RealtimeView.vue'
+import SessionsView from './views/SessionsView.vue'
+import SettingsView from './views/SettingsView.vue'
+import WebsitesView from './views/WebsitesView.vue'
+
+const route = useRoute()
+
+const isLogin = computed(() => route.value.name === 'login')
+
+const currentView = computed(() => {
+  switch (route.value.name) {
+    case 'websites':
+      return WebsitesView
+    case 'overview':
+      return OverviewView
+    case 'realtime':
+      return RealtimeView
+    case 'events':
+      return EventsView
+    case 'sessions':
+      return SessionsView
+    case 'settings':
+      return SettingsView
+    default:
+      return NotFoundView
+  }
+})
+
+function onUnauthorized(): void {
+  auth.reset()
+  websites.clear()
+  if (route.value.name !== 'login') navigate('/login', { replace: true })
+}
+
+watchEffect(() => {
+  if (!auth.state.ready) return
+  const name = route.value.name
+  if (!auth.state.authenticated && name !== 'login') {
+    navigate('/login', { replace: true })
+    return
+  }
+  if (auth.state.authenticated && name === 'login') {
+    navigate('/', { replace: true })
+  }
+})
+
+watch(
+  () => auth.state.authenticated,
+  (authenticated) => {
+    if (authenticated) void websites.load()
+  },
+)
+
+onMounted(() => {
+  startRouter()
+  window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  void auth.init()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+})
+</script>
+
+<template>
+  <div v-if="!auth.state.ready" class="boot-screen">
+    <span class="boot-mark" aria-hidden="true" />
+    <p>正在加载 Trickle…</p>
+  </div>
+
+  <LoginView v-else-if="isLogin || !auth.state.authenticated" />
+
+  <AppShell v-else>
+    <component :is="currentView" :key="route.path" />
+  </AppShell>
+
+  <ToastHost />
+</template>

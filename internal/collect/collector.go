@@ -1,0 +1,319 @@
+package collect
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Motues/trickle/internal/ingest"
+	"github.com/Motues/trickle/internal/store"
+)
+
+const (
+	// maxPropsBytes caps the JSON properties we store per event/session.
+	maxPropsBytes = 8 << 10
+	// historicalWindow is how far back a tracker may back-date an event.
+	historicalWindow = 7 * 24 * time.Hour
+)
+
+// Options configures a Collector.
+type Options struct {
+	// Secret is the HMAC key for session IDs and cache tokens.
+	Secret []byte
+	// SaltRotation is "month", "day" or "none".
+	SaltRotation string
+	// DisableBotCheck disables user-agent bot filtering.
+	DisableBotCheck bool
+	// IgnoreLocalhost drops requests from loopback/private addresses.
+	IgnoreLocalhost bool
+	// Now is injectable for tests.
+	Now func() time.Time
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
+}
+
+// Collector turns a tracker request into database work.
+type Collector struct {
+	opts   Options
+	now    func() time.Time
+	signer *signer
+	ident  *identity
+	sites  *SiteCache
+	ing    *ingest.Ingester
+	geo    *Geo
+	log    *slog.Logger
+}
+
+// New builds a collector. geo may be nil.
+func New(st *store.Store, ing *ingest.Ingester, geo *Geo, opts Options) *Collector {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	return &Collector{
+		opts:   opts,
+		now:    opts.Now,
+		signer: newSigner(opts.Secret),
+		ident:  newIdentity(opts.Secret, opts.SaltRotation),
+		sites:  NewSiteCache(st, opts.Logger),
+		ing:    ing,
+		geo:    geo,
+		log:    opts.Logger,
+	}
+}
+
+// InvalidateWebsite drops cached website metadata after a dashboard edit. The
+// hostname index is rebuilt lazily on the next collection request.
+func (c *Collector) InvalidateWebsite(id string) {
+	c.sites.Invalidate(id)
+}
+
+// Result describes what the HTTP layer should answer.
+type Result struct {
+	// Bot means the request was dropped as a bot; answer 200 with a beep.
+	Bot bool
+	// Noop means nothing was recorded (error reports) and the answer is {}.
+	Noop bool
+	// SessionID and VisitID are echoed for debugging and for the tracker's
+	// getSession() helper.
+	SessionID string
+	VisitID   string
+	// Cache is the new opaque token.
+	Cache string
+}
+
+// Handle validates, enriches and enqueues one collection request.
+func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*Result, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+
+	// We deliberately do not store JavaScript errors (M2 scope).
+	if req.Type == TypeError {
+		return &Result{Noop: true}, nil
+	}
+
+	now := c.now()
+	payload := &req.Payload
+
+	site, err := c.siteFor(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.opts.IgnoreLocalhost && client.IsLocal() {
+		return &Result{Bot: true}, nil
+	}
+	if !c.opts.DisableBotCheck && IsBotUA(client.UserAgent) {
+		return &Result{Bot: true}, nil
+	}
+
+	ua := ParseUserAgent(client.UserAgent)
+	if ua.Bot && !c.opts.DisableBotCheck {
+		return &Result{Bot: true}, nil
+	}
+
+	sessionID, visitID := c.resolveIdentity(site.ID, client, now)
+
+	props, err := req.Props(maxPropsBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	country, region, city := c.geo.Lookup(client.IP)
+
+	session := &store.Session{
+		ID:         sessionID,
+		WebsiteID:  site.ID,
+		Browser:    ua.Browser,
+		OS:         ua.OS,
+		Device:     ua.Device,
+		Screen:     trunc(payload.Screen, 11),
+		Language:   trunc(payload.Language, 35),
+		Country:    country,
+		Region:     trunc(region, 20),
+		City:       trunc(city, 50),
+		DistinctID: trunc(payload.ID, 50),
+		Props:      props,
+		CreatedAt:  now.Unix(),
+	}
+
+	var (
+		event    *store.Event
+		identify *ingest.Identify
+	)
+
+	switch req.Type {
+	case TypeEvent:
+		event, err = buildEvent(site.ID, sessionID, visitID, payload, props, store.EventTypePageView, now)
+		if err != nil {
+			return nil, err
+		}
+		if name := strings.TrimSpace(payload.Name); name != "" {
+			event.EventType = store.EventTypeCustom
+			event.EventName = trunc(name, 50)
+		}
+	case TypePerformance:
+		event, err = buildEvent(site.ID, sessionID, visitID, payload, "{}", store.EventTypePerformance, now)
+		if err != nil {
+			return nil, err
+		}
+		event.LCP = payload.LCP
+		event.INP = payload.INP
+		event.CLS = payload.CLS
+		event.FCP = payload.FCP
+		event.TTFB = payload.TTFB
+	case TypeIdentify:
+		session.DistinctID = trunc(payload.ID, 50)
+		identify = &ingest.Identify{
+			WebsiteID:  site.ID,
+			SessionID:  sessionID,
+			DistinctID: trunc(payload.ID, 50),
+			Props:      props,
+		}
+	}
+
+	item := ingest.Item{Session: session, Event: event, Identify: identify}
+	if err := c.ing.Submit(ctx, item); err != nil {
+		return nil, err
+	}
+
+	return &Result{
+		SessionID: sessionID,
+		VisitID:   visitID,
+		Cache: c.signer.sign(cachePayload{
+			Website:   site.ID,
+			SessionID: sessionID,
+			VisitID:   visitID,
+			IssuedAt:  now.Unix(),
+		}),
+	}, nil
+}
+
+// siteFor picks the website a request belongs to. The data-website-id value is
+// authoritative when present; otherwise the page hostname selects the site, so
+// a snippet can be installed without any per-site attribute.
+func (c *Collector) siteFor(ctx context.Context, payload *Payload) (*store.Website, error) {
+	if id := strings.TrimSpace(payload.Website); id != "" {
+		return c.sites.Get(ctx, id)
+	}
+
+	host := payloadHost(payload)
+	if host == "" {
+		return nil, fmt.Errorf("%w: missing website and hostname", ErrInvalidPayload)
+	}
+	return c.sites.GetByDomain(ctx, host)
+}
+
+// payloadHost returns the hostname the browser was on. The page URL is
+// preferred because the tracker derives it from location.href; hostname is the
+// fallback for clients that only send the shorter field.
+func payloadHost(payload *Payload) string {
+	if payload.URL != "" {
+		if page, err := url.Parse(payload.URL); err == nil && page.Hostname() != "" {
+			return page.Hostname()
+		}
+	}
+	return strings.TrimSpace(payload.Hostname)
+}
+
+// resolveIdentity reuses the visit from a valid cache token, otherwise derives
+// a fresh one. Identity is IP + user-agent + rotating salt; it is recomputed
+// on every request, so a stale token for another visitor can never be replayed.
+func (c *Collector) resolveIdentity(websiteID string, client Client, now time.Time) (sessionID, visitID string) {
+	derived := c.ident.session(websiteID, client.IP, client.UserAgent, now)
+
+	if cached, ok := c.signer.parse(client.CacheToken); ok &&
+		cached.Website == websiteID &&
+		cached.SessionID == derived {
+		if now.Sub(time.Unix(cached.IssuedAt, 0)) <= visitTTL {
+			return cached.SessionID, cached.VisitID
+		}
+	}
+
+	return derived, c.ident.visit(derived, now)
+}
+
+func buildEvent(websiteID, sessionID, visitID string, p *Payload, props string, eventType int, now time.Time) (*store.Event, error) {
+	page, err := url.Parse(p.URL)
+	if err != nil || page.Scheme == "" || page.Host == "" {
+		return nil, fmt.Errorf("%w: invalid url %q", ErrInvalidPayload, p.URL)
+	}
+
+	path := page.Path
+	if path == "" {
+		path = "/"
+	}
+	if page.Fragment != "" {
+		path += "#" + page.Fragment
+	}
+
+	event := &store.Event{
+		WebsiteID: websiteID,
+		SessionID: sessionID,
+		VisitID:   visitID,
+		CreatedAt: eventTime(p.Timestamp, now),
+		EventType: eventType,
+		URLPath:   trunc(path, 500),
+		URLQuery:  trunc(page.RawQuery, 500),
+		PageTitle: trunc(p.Title, 500),
+		Hostname:  trunc(firstNonEmpty(p.Hostname, page.Hostname()), 100),
+		Tag:       trunc(p.Tag, 50),
+		Props:     props,
+	}
+
+	query := page.Query()
+	event.UTMSource = trunc(query.Get("utm_source"), 255)
+	event.UTMMedium = trunc(query.Get("utm_medium"), 255)
+	event.UTMCampaign = trunc(query.Get("utm_campaign"), 255)
+	event.UTMContent = trunc(query.Get("utm_content"), 255)
+	event.UTMTerm = trunc(query.Get("utm_term"), 255)
+
+	event.ReferrerDomain, event.ReferrerPath = referrerOf(page, p.Referrer)
+
+	return event, nil
+}
+
+// referrerOf resolves the referrer and drops self-referrals, matching the
+// tracker's behaviour of stripping the origin for same-site navigation.
+func referrerOf(page *url.URL, raw string) (domain, path string) {
+	if raw == "" {
+		return "", ""
+	}
+	ref, err := url.Parse(raw)
+	if err != nil {
+		return "", ""
+	}
+	if !ref.IsAbs() {
+		ref = page.ResolveReference(ref)
+	}
+
+	host := strings.TrimPrefix(strings.ToLower(ref.Hostname()), "www.")
+	pageHost := strings.TrimPrefix(strings.ToLower(page.Hostname()), "www.")
+	if host == "" || host == pageHost {
+		return "", ""
+	}
+	return trunc(host, 500), trunc(ref.Path, 500)
+}
+
+func eventTime(timestamp int64, now time.Time) int64 {
+	nowUnix := now.Unix()
+	if timestamp > 0 && timestamp <= nowUnix+300 && timestamp >= nowUnix-int64(historicalWindow/time.Second) {
+		return timestamp
+	}
+	return nowUnix
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

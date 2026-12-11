@@ -1,0 +1,11 @@
+# Normalize line endings so the shell scripts CI runs behave the same on every
+# platform. Text files are stored and checked out with LF; Windows-only scripts
+# keep CRLF if any are added later.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary

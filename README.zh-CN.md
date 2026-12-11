@@ -1,0 +1,245 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Trickle logo" width="100">
+</p>
+
+<h1 align="center">Trickle</h1>
+
+<p align="center">
+  <i>一个 Go 单二进制的轻量自托管网站分析平台。隐私优先、采集不依赖 Cookie，兼容 Umami tracker，数据存于 SQLite——运行时不依赖 Node.js、PostgreSQL 或 Redis。</i>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Motues/Trickle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Motues/Trickle/ci.yml?branch=main" alt="CI"></a>
+  <a href="https://github.com/Motues/Trickle/releases"><img src="https://img.shields.io/github/v/release/Motues/Trickle" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Motues/Trickle" alt="MIT License"></a>
+  <a href="https://hub.docker.com/r/motues/trickle"><img src="https://img.shields.io/docker/pulls/motues/trickle" alt="Docker Pulls"></a>
+  <a href="https://github.com/Motues/Trickle/pkgs/container/trickle"><img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fmotues%2Ftrickle-2496ED" alt="GHCR"></a>
+</p>
+
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.md">English</a>
+</p>
+
+它面向个人站点和小团队：1–10 个站点、单管理员、每个数据库一个实例，不追求大型分析平台的复杂度。
+
+<p align="center">
+  <a href="#快速开始"><strong>快速开始</strong></a> ·
+  <a href="docs/README.md">文档索引</a> ·
+  <a href="docs/zh-CN/configuration.md">配置</a>
+</p>
+
+---
+
+## 为什么选择 Trickle
+
+- **一个二进制、一个文件。** 仪表盘、tracker、数据库迁移和 API 全部内嵌在可执行
+  文件中，分析数据保存在 `data.db`。
+- **资源占用小。** SQLite WAL + 单写协程 + 批量提交，没有常驻的额外服务；设计目标
+  是几十 MB 内存，实际占用取决于流量、缓存和数据库大小。
+- **兼容 Umami 采集协议。** 复用 vendored Umami v3.5.1 tracker，实现
+  `/api/send` 和 `/api/batch`。
+- **站点 ID 可省略。** 站点配置了域名后，可以不写 `data-website-id`，由服务端按
+  页面 hostname 识别站点。
+- **够用的仪表盘。** 概览 KPI、趋势图、实时访客、页面/来源/渠道/国家/设备、事件、
+  会话、筛选、CSV 导出和深色主题。
+- **部署省心。** 多架构 Docker 镜像、Compose 示例、启动时自动迁移、退出时优雅
+  停机并排空写入队列。
+
+## 界面预览
+
+![Trickle 概览](docs/screenshots/overview.jpg)
+
+[登录页](docs/screenshots/login.jpg) · [深色模式](docs/screenshots/overview-dark.jpg) · [自定义下拉菜单](docs/screenshots/select-menu.jpg)
+
+仪表盘界面目前为中文；HTTP API、配置和发布文档提供中英文两个版本。
+
+## 快速开始
+
+### Docker Compose（推荐）
+
+```bash
+git clone https://github.com/Motues/Trickle.git
+cd Trickle
+# 可选：首次启动前在 docker-compose.yml 中设置 TRICKLE_ADMIN_PASSWORD；
+# 留空则自动生成随机密码并在日志中打印一次。
+docker compose up -d
+```
+
+打开 <http://localhost:3000>，用户名 `admin`，密码使用 `docker-compose.yml`
+中设置的值；若该值为空，从日志中读取生成的密码：
+
+```bash
+docker compose logs trickle | grep password
+```
+
+该密码只在数据库还没有用户时使用。之后修改环境变量不会重置已有账号，请在
+仪表盘里修改密码。
+
+### Docker
+
+```bash
+docker run -d --name trickle \
+  --restart unless-stopped \
+  -p 3000:3000 \
+  -v trickle-data:/data \
+  -e TRICKLE_ADMIN_PASSWORD='change-me-please' \
+  motues/trickle:latest
+```
+
+镜像支持 `linux/amd64` 和 `linux/arm64`，同时发布到 Docker Hub 的
+`motues/trickle` 和 GitHub Container Registry 的 `ghcr.io/motues/trickle`。
+数据保存在 `/data` 卷中，进程以 uid/gid `10001` 运行。
+
+```bash
+# GitHub Container Registry 镜像
+docker pull ghcr.io/motues/trickle:latest
+```
+
+### 原生二进制（Linux 与 Windows）
+
+每个正式版本的 [GitHub Releases](https://github.com/Motues/Trickle/releases)
+都会附带自包含压缩包：仪表盘、tracker、数据库迁移和 API 全部内嵌在可执行文件
+里，运行时不需要 Node.js 或 Docker。
+
+| 文件 | 平台 |
+|---|---|
+| `trickle_<version>_linux_amd64.tar.gz` | Linux x86-64 |
+| `trickle_<version>_linux_arm64.tar.gz` | Linux ARM64 |
+| `trickle_<version>_windows_amd64.zip` | Windows x86-64 |
+| `trickle_<version>_windows_arm64.zip` | Windows ARM64 |
+
+```bash
+tar -xzf trickle_0.1.0_linux_amd64.tar.gz
+cd trickle_0.1.0_linux_amd64
+./trickle -db data.db
+```
+
+```powershell
+Expand-Archive .\trickle_0.1.0_windows_amd64.zip -DestinationPath .
+.\trickle_0.1.0_windows_amd64\trickle.exe -db data.db
+```
+
+下载后可用 `SHA256SUMS` 校验（`sha256sum --check SHA256SUMS`）。`-db` 参数和
+`TRICKLE_*` 环境变量与容器中的用法完全一致。
+
+### 第一次使用
+
+1. 打开仪表盘并登录。
+2. 在「站点」或「设置」中新建站点。
+3. 填写域名（例如 `example.com`），或者复制站点 ID。
+4. 在要统计的网站中加入 tracker：
+
+```html
+<!-- 按域名识别：站点里必须配置匹配的域名 -->
+<script defer src="https://analytics.example.com/script.js"></script>
+
+<!-- 或者显式指定站点 -->
+<script defer src="https://analytics.example.com/script.js"
+        data-website-id="00000000-0000-0000-0000-000000000000"></script>
+```
+
+5. 刷新网站，在仪表盘的「实时」页面确认收到数据。
+
+SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs/zh-CN/tracking.md)。
+
+## 配置
+
+所有配置都通过环境变量完成，最常用的几项：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `TRICKLE_ADDR` | `:3000` | HTTP 监听地址 |
+| `TRICKLE_DB` | `data.db` | SQLite 文件路径 |
+| `TRICKLE_ADMIN_PASSWORD` | 空 | 首次启动的管理员密码；为空时随机生成并打印一次 |
+| `TRICKLE_COOKIE_SECURE` | `false` | HTTPS 部署时设为 `true` |
+| `TRICKLE_SECRET` | 自动生成并保存 | 会话与缓存令牌的 HMAC 密钥 |
+| `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供真实客户端 IP 的反向代理 |
+| `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式 GeoIP 数据库 |
+| `TRICKLE_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+
+完整参数（包括队列调优和数据生命周期说明）见[配置文档](docs/zh-CN/configuration.md)，
+英文版见 [Configuration](docs/en/configuration.md)。
+
+## 部署注意
+
+- 暴露到公网前请放在 HTTPS 反向代理后面，并设置
+  `TRICKLE_COOKIE_SECURE=true`。
+- **一个数据库只跑一个实例。** SQLite 使用单写连接，不支持多个副本共享同一个
+  数据库。
+- 数据库必须放在本地磁盘。WAL 依赖共享内存，不要放在 NFS 或 SMB 上。
+- 容器监听 `3000` 端口；只发布到可信网络，或者放在反向代理后面。
+- 定期备份 `/data` 卷。备份、恢复、反向代理、GeoIP 和升级步骤见
+  [部署文档](docs/zh-CN/deployment.md)。
+
+## 从源码构建
+
+环境要求：
+
+- Go **1.26.12**（纯 Go SQLite 驱动要求）
+- Node.js **24** 和 pnpm **11**（构建仪表盘）；执行 `corepack enable` 会自动使用
+  `web/package.json` 中锁定的版本
+- 不需要 C 编译器（`CGO_ENABLED=0` 可构建）
+
+```bash
+pnpm --dir web install
+pnpm --dir web run build
+go build -trimpath -ldflags "-s -w -X main.version=v0.1.0" -o bin/trickle ./cmd/trickle
+./bin/trickle -db data.db
+```
+
+也可以直接运行 `make release`，它会先构建前端再生成单二进制。仓库保留了
+`web/dist/.gitkeep`，所以前端尚未构建时 Go 仍可编译；此时访问 `/` 会提示仪表盘
+尚未构建。`make dist` 会在 `./dist` 下生成 Linux 和 Windows 的发布压缩包。
+
+### 构建 Docker 镜像
+
+镜像直接嵌入 `web/dist`，不再在镜像内构建前端，所以需要先构建仪表盘；
+`make docker` 会自动完成这两步：
+
+```bash
+pnpm --dir web install
+pnpm --dir web run build
+docker build -t trickle:local .
+docker run --rm -p 3000:3000 -v trickle-data:/data \
+  -e TRICKLE_ADMIN_PASSWORD=change-me trickle:local
+```
+
+## 开发
+
+```bash
+node scripts/dev.mjs      # API :3000 + Vite 热更新 :5173
+make test                 # Go 单元 + 集成测试
+make race                 # go test -race
+make typecheck            # vue-tsc
+make e2e                  # 真实浏览器端到端测试（需要 Chrome/Edge）
+make bench                # 分析查询基准
+```
+
+开发脚本会构建临时二进制，并同时启动 API 与 Vite。测试矩阵和 PR 约定见
+[CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 文档
+
+| 文档 | English | 中文 |
+|---|---|---|
+| 文档索引 | [docs/README.md](docs/README.md) | [docs/README.md](docs/README.md) |
+| 部署与运维 | [Deployment](docs/en/deployment.md) | [部署](docs/zh-CN/deployment.md) |
+| 配置参考 | [Configuration](docs/en/configuration.md) | [配置](docs/zh-CN/configuration.md) |
+| Tracker 埋点 | [Tracking](docs/en/tracking.md) | [埋点](docs/zh-CN/tracking.md) |
+| HTTP API | [API](docs/en/api.md) | [API](docs/zh-CN/api.md) |
+
+## 项目状态
+
+Trickle 仍处于 1.0 之前。核心采集和仪表盘流程已经完成，并有单元测试、集成测试、
+浏览器测试和 Docker 冒烟测试覆盖。以下内容暂不在范围内：
+
+- 团队、角色和多用户权限
+- 漏斗、目标、热图、会话回放和错误监控
+- 自动数据保留策略和定时备份
+- 水平扩展，或多个副本共享同一个 SQLite 文件
+- 完整的多语言仪表盘界面
+
+## 许可证
+
+Trickle 使用 [MIT License](LICENSE)。vendored Umami tracker 和仪表盘设计参考的
+许可说明见 [NOTICE.md](NOTICE.md)。

@@ -1,0 +1,253 @@
+import type {
+  AnalyticsQuery,
+  AuthStatus,
+  EventsQuery,
+  EventsResponse,
+  MetricType,
+  MetricsQuery,
+  MetricsResponse,
+  PageviewsResponse,
+  RealtimeResponse,
+  SessionDetail,
+  SessionsQuery,
+  SessionsResponse,
+  StatsResponse,
+  User,
+  Website,
+  WebsiteInput,
+  WebsiteWithStats,
+} from './types'
+
+/**
+ * The backend requires this header on every mutating admin request (CSRF
+ * protection) and ignores it on reads. Sending it unconditionally keeps the
+ * fetch wrapper trivial.
+ */
+const CLIENT_HEADER = 'X-Trickle-Client'
+const CLIENT_VALUE = 'dashboard'
+
+/** Dispatched on every 401 so the app can drop its auth state and redirect. */
+export const UNAUTHORIZED_EVENT = 'trickle:unauthorized'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  /** Seconds from a 429 `Retry-After` header, when present. */
+  readonly retryAfter: number | null
+
+  constructor(message: string, status: number, code = '', retryAfter: number | null = null) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.retryAfter = retryAfter
+  }
+}
+
+type QueryPrimitive = string | number | boolean
+type QueryValue = QueryPrimitive | null | undefined | QueryPrimitive[]
+export type QueryParams = Record<string, QueryValue>
+
+/** Builds a query string, repeating keys for array values (e.g. `filter`). */
+function buildQuery(params: QueryParams): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item === undefined || item === null || item === '') continue
+        search.append(key, String(item))
+      }
+      continue
+    }
+    search.append(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  body?: unknown
+  query?: QueryParams
+}
+
+interface ParsedError {
+  message?: string
+  code?: string
+}
+
+/** Reads `{ error: { code, message } }` without trusting the payload shape. */
+function extractError(payload: unknown): ParsedError {
+  if (typeof payload !== 'object' || payload === null) return {}
+  const error = (payload as { error?: unknown }).error
+  if (typeof error === 'string') return { message: error }
+  if (typeof error !== 'object' || error === null) return {}
+  const record = error as { message?: unknown; code?: unknown }
+  return {
+    message: typeof record.message === 'string' ? record.message : undefined,
+    code: typeof record.code === 'string' ? record.code : undefined,
+  }
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  let message = `请求失败（HTTP ${response.status}）`
+  let code = String(response.status)
+  try {
+    const parsed = extractError(await response.json())
+    if (parsed.message) message = parsed.message
+    if (parsed.code) code = parsed.code
+  } catch {
+    // Non-JSON body (reverse proxy error page, empty 5xx); keep the HTTP text.
+  }
+  const retryAfterHeader = response.headers.get('Retry-After')
+  const retryAfter = retryAfterHeader === null ? Number.NaN : Number(retryAfterHeader)
+  return new ApiError(
+    message,
+    response.status,
+    code,
+    Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+  )
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    [CLIENT_HEADER]: CLIENT_VALUE,
+  }
+  const init: RequestInit = {
+    method: options.method ?? 'GET',
+    credentials: 'same-origin',
+    headers,
+  }
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(options.body)
+  }
+
+  let response: Response
+  try {
+    response = await fetch(path + buildQuery(options.query ?? {}), init)
+  } catch {
+    throw new ApiError('无法连接服务器，请确认 Trickle 服务正在运行。', 0, 'network')
+  }
+
+  if (response.status === 401) {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+  }
+  if (!response.ok) throw await toApiError(response)
+  if (response.status === 204) return undefined as T
+
+  const text = await response.text()
+  if (!text) return undefined as T
+  // Single trust boundary: docs/api.md is the frozen shape of every 2xx body.
+  return JSON.parse(text) as T
+}
+
+function sitePath(id: string, suffix = ''): string {
+  return `/api/websites/${encodeURIComponent(id)}${suffix}`
+}
+
+function analyticsQuery(query: AnalyticsQuery): QueryParams {
+  const filters = query.filters?.filter((filter) => filter.value !== '')
+  return {
+    startAt: query.startAt,
+    endAt: query.endAt,
+    unit: query.unit,
+    compare: query.compare ? 'prev' : undefined,
+    filter: filters?.length
+      ? filters.map((filter) => `${filter.field}:${filter.op}:${filter.value}`)
+      : undefined,
+  }
+}
+
+export const api = {
+  // -- auth ---------------------------------------------------------------
+  authStatus(): Promise<AuthStatus> {
+    return request<AuthStatus>('/api/auth/status')
+  },
+  login(username: string, password: string): Promise<void> {
+    return request<void>('/api/auth/login', { method: 'POST', body: { username, password } })
+  },
+  logout(): Promise<void> {
+    return request<void>('/api/auth/logout', { method: 'POST' })
+  },
+  me(): Promise<User> {
+    return request<User>('/api/auth/me')
+  },
+
+  // -- websites -----------------------------------------------------------
+  async listWebsites(): Promise<WebsiteWithStats[]> {
+    const response = await request<{ data: WebsiteWithStats[] }>('/api/websites')
+    return response.data ?? []
+  },
+  createWebsite(input: WebsiteInput): Promise<Website> {
+    return request<Website>('/api/websites', { method: 'POST', body: input })
+  },
+  getWebsite(id: string): Promise<Website> {
+    return request<Website>(sitePath(id))
+  },
+  updateWebsite(id: string, input: Partial<WebsiteInput>): Promise<Website> {
+    return request<Website>(sitePath(id), { method: 'PATCH', body: input })
+  },
+  deleteWebsite(id: string): Promise<void> {
+    return request<void>(sitePath(id), { method: 'DELETE' })
+  },
+  resetWebsite(id: string): Promise<void> {
+    return request<void>(sitePath(id, '/reset'), { method: 'POST' })
+  },
+
+  // -- analytics ----------------------------------------------------------
+  stats(id: string, query: AnalyticsQuery): Promise<StatsResponse> {
+    return request<StatsResponse>(sitePath(id, '/stats'), { query: analyticsQuery(query) })
+  },
+  pageviews(id: string, query: AnalyticsQuery): Promise<PageviewsResponse> {
+    return request<PageviewsResponse>(sitePath(id, '/pageviews'), { query: analyticsQuery(query) })
+  },
+  metrics(id: string, type: MetricType, query: MetricsQuery): Promise<MetricsResponse> {
+    return request<MetricsResponse>(sitePath(id, '/metrics'), {
+      query: {
+        ...analyticsQuery(query),
+        type,
+        limit: query.limit,
+        offset: query.offset,
+        search: query.search || undefined,
+      },
+    })
+  },
+  events(id: string, query: EventsQuery): Promise<EventsResponse> {
+    return request<EventsResponse>(sitePath(id, '/events'), {
+      query: {
+        ...analyticsQuery(query),
+        page: query.page,
+        pageSize: query.pageSize,
+        event: query.event || undefined,
+        search: query.search || undefined,
+      },
+    })
+  },
+  sessions(id: string, query: SessionsQuery): Promise<SessionsResponse> {
+    return request<SessionsResponse>(sitePath(id, '/sessions'), {
+      query: {
+        ...analyticsQuery(query),
+        page: query.page,
+        pageSize: query.pageSize,
+        search: query.search || undefined,
+      },
+    })
+  },
+  sessionDetail(id: string, sessionId: string): Promise<SessionDetail> {
+    return request<SessionDetail>(sitePath(id, `/sessions/${encodeURIComponent(sessionId)}`))
+  },
+  realtime(id: string, minutes = 5): Promise<RealtimeResponse> {
+    return request<RealtimeResponse>(sitePath(id, '/realtime'), { query: { minutes } })
+  },
+
+  /** Normal `<a href>` target for the CSV export (not a fetch). */
+  exportPath(id: string, query: AnalyticsQuery, type: 'all' | 'pageview' | 'custom' | 'performance' = 'all'): string {
+    return (
+      sitePath(id, '/export') +
+      buildQuery({ ...analyticsQuery(query), type })
+    )
+  },
+}

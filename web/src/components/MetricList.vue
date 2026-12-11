@@ -1,0 +1,99 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { MetricValue } from '../api/types'
+import { formatNumber } from '../lib/format'
+import { isFilterableValue } from '../lib/metrics'
+
+const props = withDefaults(
+  defineProps<{
+    title: string
+    values: MetricValue[]
+    loading?: boolean
+    error?: string | null
+    /** When false, rows are not clickable (e.g. the realtime page). */
+    filterable?: boolean
+  }>(),
+  { loading: false, error: null, filterable: true },
+)
+
+const emit = defineEmits<{
+  (e: 'select', value: string): void
+  (e: 'retry'): void
+}>()
+
+const totalVisitors = computed(() => props.values.reduce((sum, item) => sum + item.visitors, 0))
+const totalCount = computed(() => props.values.reduce((sum, item) => sum + item.count, 0))
+
+/** Visitors are the primary number, matching Umami's ranking tables. */
+function metricValue(item: MetricValue): number {
+  return totalVisitors.value > 0 ? item.visitors : item.count
+}
+
+const total = computed(() => (totalVisitors.value > 0 ? totalVisitors.value : totalCount.value))
+
+function percentValue(item: MetricValue): number {
+  if (total.value <= 0) return 0
+  return Math.round((metricValue(item) / total.value) * 100)
+}
+
+function barWidth(item: MetricValue): string {
+  return `${Math.max(1, percentValue(item))}%`
+}
+
+function canSelect(value: string): boolean {
+  return props.filterable && isFilterableValue(value)
+}
+
+function select(value: string): void {
+  if (canSelect(value)) emit('select', value)
+}
+</script>
+
+<template>
+  <section class="metric-card">
+    <header class="metric-header">
+      <h2 class="metric-title">{{ title }}</h2>
+      <span class="metric-unit">访客</span>
+    </header>
+
+    <div v-if="loading" class="metric-body">
+      <div v-for="index in 5" :key="index" class="metric-skeleton-row">
+        <span class="skeleton metric-skeleton-value" />
+        <span class="skeleton metric-skeleton-count" />
+        <span class="skeleton metric-skeleton-count" />
+      </div>
+    </div>
+
+    <div v-else-if="error" class="metric-body metric-error">
+      <p class="small">{{ error }}</p>
+      <button class="btn btn-sm" type="button" @click="emit('retry')">重试</button>
+    </div>
+
+    <div v-else-if="values.length === 0" class="metric-body metric-empty">
+      <p class="small">暂无数据</p>
+    </div>
+
+    <ul v-else class="metric-body metric-list">
+      <li v-for="item in values" :key="item.value">
+        <button
+          class="metric-row"
+          type="button"
+          :class="{ 'is-static': !canSelect(item.value) }"
+          :title="
+            canSelect(item.value)
+              ? `按此值筛选：${item.value}（数量 ${item.count}，访客 ${item.visitors}）`
+              : `${item.value}（数量 ${item.count}，访客 ${item.visitors}）`
+          "
+          @click="select(item.value)"
+        >
+          <span class="metric-bar" aria-hidden="true">
+            <span class="metric-bar-fill" :style="{ width: barWidth(item) }" />
+          </span>
+          <span class="metric-value">{{ item.value }}</span>
+          <span class="metric-count num">{{ formatNumber(metricValue(item)) }}</span>
+          <span class="metric-percent num">{{ percentValue(item) }}%</span>
+        </button>
+      </li>
+    </ul>
+  </section>
+</template>

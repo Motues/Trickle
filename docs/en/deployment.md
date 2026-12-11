@@ -1,0 +1,358 @@
+# Deployment and operations
+
+[简体中文](../zh-CN/deployment.md) · **English**
+
+Trickle is designed for a single host and a single process per database. Every
+tagged release is published to Docker Hub as `motues/trickle` and to GitHub
+Container Registry as `ghcr.io/motues/trickle`; both support `linux/amd64` and
+`linux/arm64`. The same release attaches self-contained Linux and Windows
+archives to GitHub Releases; see [Native binary](#native-binary).
+
+## Requirements
+
+- A 64-bit Linux host (or Docker Desktop on macOS/Windows for evaluation)
+- Docker Engine 24+ with Compose v2, or a native binary
+- A local disk for the SQLite database
+- Optional: a reverse proxy for HTTPS, and a MaxMind-format GeoIP database
+
+The container runs as uid/gid `10001`. If you use a bind mount instead of a named
+volume, make sure that directory is writable by `10001`:
+
+```bash
+sudo install -d -o 10001 -g 10001 /srv/trickle
+```
+
+## Docker Compose
+
+The repository includes a [docker-compose.yml](../../docker-compose.yml):
+
+```bash
+git clone https://github.com/Motues/Trickle.git
+cd Trickle
+# Optionally set TRICKLE_ADMIN_PASSWORD in docker-compose.yml before the first
+# start; leaving it empty generates a random password that is logged once.
+docker compose up -d
+docker compose logs -f trickle
+```
+
+Open <http://localhost:3000>. The first account is `admin`; its password is the
+value of `TRICKLE_ADMIN_PASSWORD` in `docker-compose.yml`, or the generated
+password from the startup log when that value is empty:
+
+```bash
+docker compose logs trickle | grep password
+```
+
+The generated password is printed once. After the first user exists,
+`TRICKLE_ADMIN_PASSWORD` is ignored.
+
+### Ports and exposure
+
+The example publishes port `3000` on all interfaces. When a reverse proxy runs
+on the same host, bind to loopback instead:
+
+```yaml
+ports:
+  - "127.0.0.1:3000:3000"
+```
+
+You can also remove the `ports` section and connect the proxy over a shared
+Docker network. Do not expose port 3000 directly to the public internet without
+TLS and a trusted proxy.
+
+### Environment
+
+All variables are documented in [Configuration](configuration.md). The Compose
+example leaves `TRICKLE_ADMIN_PASSWORD` empty (which generates a random password
+and logs it once) and sets `TRICKLE_COOKIE_SECURE`; add any other setting under
+`environment:`. Edit the Compose file directly; it does not require an `.env`
+file.
+
+## Native binary
+
+Each release attaches self-contained archives to
+[GitHub Releases](https://github.com/Motues/Trickle/releases): the dashboard,
+tracker, migrations, and API are embedded in the binary, so no Node.js,
+PostgreSQL, Redis, or Docker is needed at runtime. They are built for
+`linux/amd64`, `linux/arm64`, `windows/amd64`, and `windows/arm64`:
+
+```text
+trickle_<version>_linux_amd64.tar.gz
+trickle_<version>_linux_arm64.tar.gz
+trickle_<version>_windows_amd64.zip
+trickle_<version>_windows_arm64.zip
+SHA256SUMS
+```
+
+Download the archive for the target plus `SHA256SUMS`, verify it, and unpack it.
+The archives contain the `trickle` binary (`trickle.exe` on Windows), `LICENSE`,
+`NOTICE.md`, and `README.md`:
+
+```bash
+sha256sum --check SHA256SUMS
+tar -xzf trickle_0.1.0_linux_amd64.tar.gz
+./trickle_0.1.0_linux_amd64/trickle -db /var/lib/trickle/data.db
+```
+
+On Windows, extract the zip and run
+`trickle.exe -db C:\trickle\data.db`. The `-db` flag and the `TRICKLE_*`
+environment variables behave the same as in the container. The process needs
+write access to the directory holding the database and listens on `:3000` by
+default; tune it with `TRICKLE_ADDR` and the other settings above. A minimal
+systemd unit:
+
+```ini
+[Unit]
+Description=Trickle analytics
+After=network-online.target
+
+[Service]
+User=trickle
+WorkingDirectory=/var/lib/trickle
+ExecStart=/opt/trickle/trickle -db /var/lib/trickle/data.db
+Environment=TRICKLE_ADDR=127.0.0.1:3000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## HTTPS and reverse proxies
+
+Set `TRICKLE_COOKIE_SECURE=true` whenever the browser reaches the dashboard over
+HTTPS. The proxy must preserve the original `Host` header and set
+`X-Forwarded-For` (or the header configured in `TRICKLE_CLIENT_IP_HEADER`).
+
+### Caddy
+
+```caddyfile
+analytics.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+Caddy obtains and renews certificates automatically and sets the forwarding
+headers. Keep Trickle bound to `127.0.0.1:3000`.
+
+### Nginx
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name analytics.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/analytics.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/analytics.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+If the proxy is on another host or in a different Docker network, add its
+address/CIDR to `TRICKLE_TRUSTED_PROXIES`. Otherwise Trickle ignores the
+forwarded IP and records the proxy's address.
+
+## Backup and restore
+
+The database is a single SQLite file in the `/data` volume. Stop the container
+before copying it so WAL contents are checkpointed and the snapshot is
+consistent.
+
+```bash
+mkdir -p backups
+docker compose stop trickle
+docker compose cp trickle:/data/data.db "backups/data-$(date +%F-%H%M%S).db"
+docker compose start trickle
+```
+
+Keep backups outside the Docker volume and copy them off the host. A backup
+contains password hashes and analytics data; protect it accordingly.
+
+### Restore
+
+```bash
+docker compose stop trickle
+docker compose cp backups/data-2026-12-11-120000.db trickle:/data/data.db
+# The app runs as uid 10001; fix ownership if docker cp changed it.
+docker compose run --rm --user root --entrypoint chown trickle 10001:10001 /data/data.db
+# Remove stale WAL/SHM files from the previous database.
+docker compose run --rm --user root --entrypoint sh trickle -c \
+  'rm -f /data/data.db-wal /data/data.db-shm'
+docker compose start trickle
+```
+
+Verify with `curl -fsS http://127.0.0.1:3000/healthz` and by logging in.
+
+If you use a bind mount, back up the host directory the same way after stopping
+the container.
+
+## Upgrades
+
+```bash
+# Back up first.
+docker compose stop trickle
+docker compose cp trickle:/data/data.db "backups/pre-upgrade-$(date +%F).db"
+docker compose start trickle
+
+docker compose pull
+docker compose up -d
+docker compose logs -f trickle
+```
+
+Migrations run automatically at startup. They are forward-only in normal
+operation; rolling back the image is not enough if a migration changed the
+schema. To undo an upgrade, restore the database backup together with the old
+image.
+
+Pin a version in production instead of following `latest`:
+
+```yaml
+image: motues/trickle:0.1.0
+# Or: ghcr.io/motues/trickle:0.1.0
+```
+
+## Image tags
+
+Both registries receive the same tags:
+
+| Tag | Meaning |
+|---|---|
+| `latest` | Latest stable release. Updated only for non-prerelease `v*` tags. |
+| `0.1.0` | Exact release version (the `v` prefix is removed). |
+| `0.1` | Latest patch of the `0.1` line. |
+| `sha-<short>` | Manual workflow build; not a release. |
+
+Images are built for `linux/amd64` and `linux/arm64`. The release workflow also
+attaches SBOM and provenance attestations, and publishes the native archives
+described above.
+
+## Publishing a release
+
+The publish workflow is
+[.github/workflows/release.yml](../../.github/workflows/release.yml). It pushes
+the container images to both GHCR and Docker Hub, and attaches the native
+archives to a GitHub release:
+
+```text
+ghcr.io/motues/trickle
+motues/trickle
+```
+
+Docker Hub requires two repository secrets:
+
+| Secret | Value |
+|---|---|
+| `DOCKERHUB_USERNAME` | Docker Hub account that owns `motues/trickle` |
+| `DOCKERHUB_TOKEN` | Docker Hub access token with read/write permission |
+
+Add them under **Settings → Secrets and variables → Actions**. The `motues`
+namespace and the `trickle` repository must exist on Docker Hub; the first push
+can create the repository if the token has permission.
+
+GHCR authenticates with the workflow's `GITHUB_TOKEN` and the
+`packages: write` permission; no extra secret is required. After the first
+push, make the package public under **Package settings → Change visibility** if
+you want anonymous pulls. Private packages require `docker login ghcr.io`.
+
+Publish a stable release by pushing a semver tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow:
+
+1. builds the dashboard once and shares the result with both the container image
+   and the native archives;
+2. runs `gofmt`, `go vet`, and the Go test suite;
+3. logs in to GHCR with `GITHUB_TOKEN` and to Docker Hub with the two secrets;
+4. builds `linux/amd64` and `linux/arm64` in one buildx job, reusing the
+   dashboard build instead of compiling it again inside the image;
+5. packages Linux and Windows archives for `amd64` and `arm64`, plus
+   `SHA256SUMS`, and attaches them to the GitHub release;
+6. pushes `0.1.0`, `0.1`, and `latest` to both registries.
+
+Pre-release tags (for example `v0.2.0-rc.1`) publish the version and the binary
+archives but do **not** move `latest` or the minor tag, and the GitHub release is
+marked as a pre-release.
+
+For a manual build, run **Actions → Release → Run workflow**. Leave the version
+empty to publish `sha-<short>` and skip the GitHub release, or enter a version
+such as `0.1.1` to publish that version together with its binary archives.
+Enable "Also update the latest tag" only when you intend to promote that build.
+
+Verify both registries:
+
+```bash
+docker pull motues/trickle:0.1.0
+docker pull ghcr.io/motues/trickle:0.1.0
+docker run --rm ghcr.io/motues/trickle:0.1.0 -version
+```
+
+## GeoIP
+
+Download a MaxMind-format database (DB-IP Lite or GeoLite2), place it on the
+host, and mount it read-only:
+
+```yaml
+services:
+  trickle:
+    volumes:
+      - trickle-data:/data
+      - ./geoip:/geoip:ro
+    environment:
+      TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+```
+
+The file is optional. If it is missing or invalid, Trickle logs a warning and
+continues without geographic enrichment. Check the database vendor's license
+before redistributing it.
+
+## Health, logs, and resources
+
+```bash
+docker compose ps
+docker compose logs --tail=200 trickle
+curl -fsS http://127.0.0.1:3000/healthz
+```
+
+`/healthz` returns HTTP 200 only when SQLite responds:
+
+```json
+{"ok":true,"version":"v0.1.0","uptimeSeconds":42,"database":"/data/data.db",
+ "ingest":{"queueDepth":0,"enqueued":120,"written":120,"batches":2,"failed":0}}
+```
+
+The image includes a `HEALTHCHECK`; Compose reports the container as `healthy`
+after startup. A simple memory limit is usually enough:
+
+```yaml
+services:
+  trickle:
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+```
+
+If the ingest queue is consistently full (`queueDepth` near
+`TRICKLE_QUEUE_SIZE`) or `failed` grows, check disk I/O and increase
+`TRICKLE_QUEUE_SIZE` / `TRICKLE_BATCH_SIZE`.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `permission denied` opening `/data/data.db` | Bind mount ownership; the process is uid 10001. |
+| Login succeeds but the session immediately expires | `TRICKLE_COOKIE_SECURE=true` while using plain HTTP, or a proxy that drops `Set-Cookie`. |
+| All visitors show the proxy IP | Proxy does not set `X-Forwarded-For`, or its address is not in `TRICKLE_TRUSTED_PROXIES`. |
+| `website not found` in tracker requests | The site has no matching domain and no `data-website-id`. |
+| Dashboard says assets are not built | You built the Go binary without `web/dist`; run `make release`, or `make web-build` before `docker build`. |
+| Container unhealthy after a restore | Stale `data.db-wal` / `data.db-shm`, wrong file ownership, or a corrupt backup. |

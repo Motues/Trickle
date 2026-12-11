@@ -1,0 +1,358 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/Motues/trickle/internal/analytics"
+	"github.com/Motues/trickle/internal/store"
+)
+
+// analyticsQuery resolves the website, time range, bucket unit and filters
+// shared by most dashboard endpoints. It writes the error response itself and
+// reports false when the request is invalid.
+func (s *Server) analyticsQuery(w http.ResponseWriter, r *http.Request) (*store.Website, analytics.Query, bool) {
+	site, err := s.st.GetWebsite(r.Context(), chi.URLParam(r, "websiteID"))
+	if err != nil {
+		s.writeStoreError(w, err)
+		return nil, analytics.Query{}, false
+	}
+
+	loc, err := analytics.Location(site.Timezone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, analytics.Query{}, false
+	}
+
+	now := s.analytics.Now()
+	startAt, hasStart, err := parseMillis(r.URL.Query().Get("startAt"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "startAt must be unix milliseconds")
+		return nil, analytics.Query{}, false
+	}
+	endAt, hasEnd, err := parseMillis(r.URL.Query().Get("endAt"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "endAt must be unix milliseconds")
+		return nil, analytics.Query{}, false
+	}
+	if !hasEnd {
+		endAt = now.UnixMilli()
+	}
+	if !hasStart {
+		startAt = endAt - int64(24*time.Hour/time.Millisecond)
+	}
+	if endAt <= startAt {
+		writeError(w, http.StatusBadRequest, "endAt must be after startAt")
+		return nil, analytics.Query{}, false
+	}
+
+	var unit analytics.Unit
+	if raw := r.URL.Query().Get("unit"); raw != "" {
+		unit, err = analytics.ParseUnit(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "unit must be hour, day, week or month")
+			return nil, analytics.Query{}, false
+		}
+	}
+
+	filters, err := parseFilters(r.URL.Query()["filter"])
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, analytics.Query{}, false
+	}
+
+	q := analytics.Query{
+		WebsiteID: site.ID,
+		Start:     startAt / 1000,
+		End:       (endAt + 999) / 1000,
+		Unit:      unit,
+		Loc:       loc,
+		Filters:   filters,
+		Search:    strings.TrimSpace(r.URL.Query().Get("search")),
+	}
+	return site, q, true
+}
+
+func parseFilters(raw []string) ([]analytics.Filter, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 10 {
+		return nil, fmt.Errorf("too many filters (max 10)")
+	}
+	filters := make([]analytics.Filter, 0, len(raw))
+	for _, item := range raw {
+		f, err := analytics.ParseFilter(item)
+		if err != nil {
+			return nil, err
+		}
+		filters = append(filters, f)
+	}
+	return filters, nil
+}
+
+func parseMillis(raw string) (int64, bool, error) {
+	if raw == "" {
+		return 0, false, nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return 0, false, errors.New("invalid timestamp")
+	}
+	// Be forgiving: values below 1e12 are seconds, not milliseconds.
+	if value < 1_000_000_000_000 {
+		value *= 1000
+	}
+	return value, true, nil
+}
+
+func queryInt(r *http.Request, key string, fallback int) (int, error) {
+	raw := r.URL.Query().Get(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer", key)
+	}
+	return value, nil
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+	compare := r.URL.Query().Get("compare") == "prev"
+
+	stats, err := s.analytics.Stats(r.Context(), q, compare)
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	s.writeCachedJSON(w, r, stats)
+}
+
+func (s *Server) handlePageviews(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.analytics.Pageviews(r.Context(), q)
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	s.writeCachedJSON(w, r, result)
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+
+	typ := strings.TrimSpace(r.URL.Query().Get("type"))
+	if typ == "" {
+		writeError(w, http.StatusBadRequest, "type is required")
+		return
+	}
+	limit, err := queryInt(r, "limit", 20)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	offset, err := queryInt(r, "offset", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	values, err := s.analytics.Metrics(r.Context(), q, analytics.MetricsQuery{
+		Type:   typ,
+		Limit:  limit,
+		Offset: offset,
+		Search: strings.TrimSpace(r.URL.Query().Get("search")),
+	})
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	s.writeCachedJSON(w, r, map[string]any{"type": typ, "values": values})
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+
+	page, err := queryInt(r, "page", 1)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pageSize, err := queryInt(r, "pageSize", 50)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	result, err := s.analytics.Events(r.Context(), q, analytics.EventsQuery{
+		Page:     page,
+		PageSize: pageSize,
+		Event:    strings.TrimSpace(r.URL.Query().Get("event")),
+		Type:     strings.TrimSpace(r.URL.Query().Get("type")),
+		Search:   q.Search,
+	})
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+
+	page, err := queryInt(r, "page", 1)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pageSize, err := queryInt(r, "pageSize", 20)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	result, err := s.analytics.Sessions(r.Context(), q, analytics.SessionsQuery{
+		Page:     page,
+		PageSize: pageSize,
+		Search:   q.Search,
+	})
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	websiteID := chi.URLParam(r, "websiteID")
+	if _, err := s.st.GetWebsite(r.Context(), websiteID); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+
+	result, err := s.analytics.Session(r.Context(), websiteID, chi.URLParam(r, "sessionID"))
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {
+	site, err := s.st.GetWebsite(r.Context(), chi.URLParam(r, "websiteID"))
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	loc, err := analytics.Location(site.Timezone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	minutes, err := queryInt(r, "minutes", 5)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	result, err := s.analytics.Realtime(r.Context(), site.ID, loc, minutes)
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
+	site, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+
+	exportType := strings.TrimSpace(r.URL.Query().Get("type"))
+	switch exportType {
+	case "", "all", "pageview", "custom", "performance":
+	default:
+		writeError(w, http.StatusBadRequest, "type must be all, pageview, custom or performance")
+		return
+	}
+
+	filename := fmt.Sprintf("trickle-%s.csv", site.ID[:8])
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	if err := s.analytics.Export(r.Context(), q, analytics.ExportQuery{
+		Type:  exportType,
+		Event: strings.TrimSpace(r.URL.Query().Get("event")),
+	}, w); err != nil {
+		s.log.Error("export csv", "website", site.ID, "err", err)
+	}
+}
+
+func (s *Server) writeAnalyticsError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, analytics.ErrInvalid):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, analytics.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, context.Canceled):
+		writeError(w, http.StatusRequestTimeout, "request canceled")
+	default:
+		s.log.Error("analytics query failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+// writeCachedJSON serves stats/pageviews/metrics from the 30 s cache when
+// possible and stores a freshly built payload otherwise.
+func (s *Server) writeCachedJSON(w http.ResponseWriter, r *http.Request, payload any) {
+	key := r.URL.RequestURI()
+	if body, ok := s.cache.get(key); ok {
+		writeJSONBytes(w, body)
+		return
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		s.log.Error("encode analytics response", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	s.cache.set(key, body)
+	writeJSONBytes(w, body)
+}
+
+func writeJSONBytes(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}

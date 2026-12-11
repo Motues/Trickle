@@ -1,0 +1,39 @@
+# Build outputs. web/dist is kept: the Dockerfile embeds it, and it is built
+# once by `make web-build` / the release workflow rather than inside the image.
+/bin/
+/dist/
+tracker/.build/
+
+# Dependencies (not needed: the dashboard is built before `docker build`)
+web/node_modules/
+tracker/node_modules/
+
+# Dashboard sources: only web/dist and web/embed.go are copied into the image.
+web/src/
+web/public/
+web/index.html
+web/package.json
+web/pnpm-lock.yaml
+web/tsconfig.json
+web/vite.config.ts
+
+# Local state
+*.db
+*.db-wal
+*.db-shm
+/backups/
+.env
+.env.*
+
+# Documentation and test-only files
+/docs/
+/e2e/
+/README*
+/CONTRIBUTING.md
+/SECURITY.md
+/CHANGELOG.md
+/Makefile
+
+# VCS
+.git/
+.github/

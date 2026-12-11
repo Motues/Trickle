@@ -1,0 +1,196 @@
+# Tracking
+
+[简体中文](../zh-CN/tracking.md) · **English**
+
+Trickle serves the vendored Umami v3.5.1 tracker at `/script.js`. Add one script
+tag to the pages you want to measure:
+
+```html
+<script defer src="https://analytics.example.com/script.js"></script>
+```
+
+Replace `analytics.example.com` with the public origin of your Trickle instance.
+The tracker sends events to `/api/send` on the same origin unless `data-host-url`
+is set.
+
+## Website IDs and domains
+
+There are two ways to tell Trickle which website an event belongs to.
+
+### Option A: domain resolution (no ID in the snippet)
+
+1. Create a website in the dashboard.
+2. Set its **domain** to the site's hostname, for example `example.com`.
+3. Use the plain script tag above.
+
+When `payload.website` is empty, the server takes the hostname from
+`payload.url` (falling back to `payload.hostname`) and matches the website's
+`domain` field.
+
+Domain matching rules:
+
+- Matching ignores the protocol, port, path, query string, a trailing dot, and a
+  leading `www.`. `example.com` also matches `https://www.example.com/path`.
+- A website can list several domains separated by commas, semicolons, or
+  whitespace: `example.com, shop.example.net`.
+- `*.example.com` and `.example.com` are wildcards: they match the root domain
+  and any subdomain. An exact domain does **not** match subdomains.
+- If more than one website matches, the website created earliest wins. Use
+  `data-website-id` when one hostname serves multiple websites.
+- The domain index is cached for 60 seconds and invalidated when a website is
+  created, updated, or deleted.
+- No match returns `400 website not found`; the tracker silently drops the event.
+
+### Option B: explicit website ID
+
+Copy the website UUID from the dashboard and add it to the snippet:
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-website-id="6d1c2b3a-0000-0000-0000-000000000000"></script>
+```
+
+The ID always takes precedence over domain matching. This is the most reliable
+choice when several websites share a hostname or when the page URL is rewritten
+by a proxy.
+
+## Single-page applications
+
+The tracker hooks `history.pushState`, `history.replaceState`, and `popstate`, so
+normal SPA route changes are counted without extra code. It waits 300 ms after a
+route change, then sends a pageview using the new URL and the previous URL as
+the referrer.
+
+Hash-only changes are ignored by the `popstate` handler. If your router uses
+hash routes and you want them counted as separate pages, call
+`window.umami.track()` manually or use the custom event API.
+
+## Custom events
+
+### Declarative click tracking
+
+Add `data-umami-event` to an element. Any `data-umami-event-*` attribute becomes
+a property of the event:
+
+```html
+<button
+  data-umami-event="signup"
+  data-umami-event-plan="pro"
+  data-umami-event-source="pricing">
+  Start free trial
+</button>
+```
+
+The event name is `signup`; its properties are `plan=pro` and
+`source=pricing`. The tracker delays same-origin navigation briefly so the event
+can be sent.
+
+### JavaScript API
+
+```js
+// A custom event with optional properties.
+window.umami.track('checkout_started', { plan: 'pro', currency: 'USD' })
+
+// Associate subsequent events with an application-specific ID.
+window.umami.identify('user-1234')
+
+// A pageview for a virtual route.
+window.umami.track()
+```
+
+`identify` does not create a dashboard user; it only adds a distinct ID to the
+session payload.
+
+## Tracker options
+
+All options are attributes on the script tag, or fields on
+`window.umamiConfig` if you initialize the tracker manually.
+
+| Attribute | Default | Description |
+|---|---|---|
+| `data-website-id` | empty | Website UUID; takes precedence over domain matching. |
+| `data-host-url` | script origin | Origin that receives `/api/send`; set this when the script is served from a CDN. |
+| `data-domains` | empty | Comma-separated **exact** hostnames where tracking is allowed. |
+| `data-auto-pageview` | `true` | Set to `false` to disable automatic pageviews. |
+| `data-auto-track` | `true` | Set to `false` to disable declarative click tracking. |
+| `data-do-not-track` | `false` | Set to `true` to skip tracking when the browser sends DNT. |
+| `data-exclude-search` | `false` | Set to `true` to drop query strings from tracked URLs. |
+| `data-exclude-hash` | `false` | Set to `true` to drop fragments from tracked URLs. |
+| `data-performance` | `false` | Set to `true` to collect Core Web Vitals and page duration. |
+| `data-tag` | empty | A label attached to events. |
+| `data-before-send` | empty | Name of a global function that can modify or drop a payload. |
+| `data-fetch-credentials` | `omit` | Fetch credentials mode for collection requests. |
+
+Example with a CDN-hosted script and a domain allowlist:
+
+```html
+<script defer
+  src="https://cdn.example.com/script.js"
+  data-host-url="https://analytics.example.com"
+  data-domains="example.com,www.example.com"
+  data-performance="true"></script>
+```
+
+`data-domains` is enforced by the browser and uses exact hostname comparison.
+The server-side domain matcher is broader (it supports wildcards); the two
+settings are independent.
+
+### `beforeSend`
+
+```html
+<script>
+  window.trickleBeforeSend = function (type, payload) {
+    if (payload.url && payload.url.includes('/private')) return null
+    return payload
+  }
+</script>
+<script defer src="https://analytics.example.com/script.js"
+        data-before-send="trickleBeforeSend"></script>
+```
+
+Returning `null` drops the event. The function may return a promise.
+
+## Content Security Policy
+
+If the site uses CSP, allow the tracker script and its collection endpoint:
+
+```text
+script-src 'self' https://analytics.example.com;
+connect-src 'self' https://analytics.example.com;
+```
+
+The tracker does not use cookies for collection (`credentials: "omit"` by
+default), so no `cookie` directive changes are needed for tracking. The
+dashboard itself uses an HttpOnly session cookie and is normally served from the
+same origin.
+
+## Verification
+
+1. Open the site with the tracker installed.
+2. In the browser developer tools, confirm `GET /script.js` returns JavaScript
+   and `POST /api/send` returns `200`.
+3. Open the Trickle dashboard and check **Realtime**. Events usually appear
+   within a second; cached analytics queries may take up to 30 seconds to
+   refresh.
+4. Check the response body of `/api/send`; it should contain `cache` and usually
+   `sessionId` / `visitId`.
+
+```bash
+curl -fsS https://analytics.example.com/healthz
+curl -fsS -o /dev/null -w '%{http_code}\n' https://analytics.example.com/script.js
+```
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `400 website not found` | No `data-website-id`, and the page hostname does not match any website domain. |
+| No requests in the browser | Ad blocker, CSP blocking the script, or `data-domains` not matching. |
+| Events arrive but the dashboard is empty | Wrong website selected, time range excludes the events, or the query cache has not expired. |
+| No events when DNT is enabled | Expected when `data-do-not-track="true"`; remove it to ignore DNT. |
+| SPA route changes are missing | Router uses hash-only changes, or `data-auto-pageview="false"`. |
+| Every visitor has the proxy IP | `TRICKLE_TRUSTED_PROXIES` does not include the proxy, or the proxy does not set `X-Forwarded-For`. |
+| Events from localhost are missing | `TRICKLE_IGNORE_LOCALHOST=true` is set. |
+
+The tracker is intentionally silent on collection failures so it never breaks
+the host page. Use the browser network panel and server logs when debugging.

@@ -1,0 +1,40 @@
+# Trickle documentation
+
+Release documentation is available in English and Chinese.
+
+## English
+
+| Document | What it covers |
+|---|---|
+| [Deployment](en/deployment.md) | Docker Compose, native binaries, reverse proxy, HTTPS, backup/restore, upgrades, GeoIP, image tags |
+| [Configuration](en/configuration.md) | Every environment variable and CLI flag, first-run behavior, data lifecycle, security |
+| [Tracking](en/tracking.md) | Installing the tracker, website IDs vs. domains, SPA pages, custom events, CSP, verification |
+| [HTTP API](en/api.md) | Authentication, websites, analytics queries, collection endpoints, caching |
+
+## 中文
+
+| 文档 | 内容 |
+|---|---|
+| [部署](zh-CN/deployment.md) | Docker Compose、原生二进制、反向代理、HTTPS、备份恢复、升级、GeoIP、镜像标签 |
+| [配置](zh-CN/configuration.md) | 全部环境变量与命令行参数、首次启动、数据生命周期、安全建议 |
+| [埋点](zh-CN/tracking.md) | 安装 tracker、站点 ID 与域名识别、SPA、自定义事件、CSP、验证 |
+| [HTTP API](zh-CN/api.md) | 鉴权、站点、分析查询、采集端点、缓存 |
+
+## Source layout
+
+```text
+cmd/trickle/        entrypoint: config, database, ingest pipeline, HTTP server
+internal/store/     SQLite connection, migrations, CRUD, batch writes
+internal/collect/   protocol parsing, sessions, cache tokens, UA/bot, GeoIP
+internal/ingest/    bounded queue, single writer, batch commits
+internal/analytics/ metrics, time buckets, TopN, details, realtime, CSV
+internal/auth/      PBKDF2 passwords, signed cookies, first-run admin
+internal/httpapi/   routes, CORS/CSRF, collection and management APIs, SPA
+migrations/         embedded goose SQL migrations
+tracker/            vendored Umami tracker sources and embedded bundle
+web/                Vue 3 + Vite dashboard
+e2e/                browser end-to-end tests (build tag: e2e)
+scripts/dev.mjs     API + Vite development runner
+scripts/package-release.sh  Linux/Windows release archive builder
+```
+

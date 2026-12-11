@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 32 32" role="img" aria-labelledby="trickle-title">
+  <title id="trickle-title">Trickle</title>
+  <defs>
+    <clipPath id="trickle-top">
+      <rect x="-4" y="-4" width="40" height="18.9" />
+    </clipPath>
+    <clipPath id="trickle-bottom">
+      <rect x="-4" y="17.1" width="40" height="18.9" />
+    </clipPath>
+  </defs>
+  <g fill="#2563eb">
+    <path d="M16 3 26 16a10 10 0 1 1-20 0Z" clip-path="url(#trickle-top)" />
+    <path d="M16 3 26 16a10 10 0 1 1-20 0Z" clip-path="url(#trickle-bottom)" />
+  </g>
+</svg>

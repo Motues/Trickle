@@ -1,0 +1,21 @@
+name: trickle
+
+services:
+  trickle:
+    image: motues/trickle:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Set a strong password before the first start, or leave it empty to have
+      # Trickle generate one and print it once:
+      #   docker compose logs trickle | grep password
+      TRICKLE_ADMIN_PASSWORD: ""
+      # Set to "true" when the dashboard is served over HTTPS.
+      TRICKLE_COOKIE_SECURE: "false"
+    volumes:
+      - trickle-data:/data
+    stop_grace_period: 30s
+
+volumes:
+  trickle-data:

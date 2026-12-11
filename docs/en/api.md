@@ -1,0 +1,538 @@
+# HTTP API
+
+[简体中文](../zh-CN/api.md) · **English**
+
+The same binary serves the dashboard, the management API, and the collection
+endpoints. This document is the public contract for the management API and the
+Umami-compatible collection API.
+
+- All JSON endpoints live under `/api`.
+- `/api/send` and `/api/batch` are public and do not require authentication.
+- Request timestamps (`startAt`, `endAt`) are Unix **milliseconds**. Responses
+  use milliseconds for ranges and series buckets, except event `createdAt`,
+  which is Unix **seconds** like the tracker and database.
+- Time ranges are `[startAt, endAt)`.
+- Error format: `{"error":{"code":"400","message":"..."}}`; the HTTP status is
+  also set.
+- Every state-changing request under `/api` (including login and logout) must
+  send `X-Trickle-Client: dashboard`. If an `Origin` header is present, its host
+  must equal the request `Host`. The only exceptions are `/api/send` and
+  `/api/batch`.
+- Dashboard authentication uses the HttpOnly cookie `trickle_session`
+  (`SameSite=Lax`, 30 days). Browser requests on the same origin carry it
+  automatically.
+
+## 1. Authentication
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/auth/status` | no | Current session and whether any user exists |
+| POST | `/api/auth/login` | no | Log in; returns `204` and sets the cookie |
+| POST | `/api/auth/logout` | no | Clear the cookie; always `204` |
+| GET | `/api/auth/me` | yes | Current user |
+| POST | `/api/auth/password` | yes | Change the current password |
+
+### `GET /api/auth/status`
+
+```json
+{
+  "authenticated": true,
+  "hasUsers": true,
+  "user": {
+    "id": "...",
+    "username": "admin",
+    "role": "admin",
+    "createdAt": 1736500000,
+    "updatedAt": 1736500000
+  }
+}
+```
+
+When not logged in, `authenticated` is `false` and `user` is absent.
+`hasUsers=false` is only possible before the first admin is created; normal
+startup creates one immediately.
+
+### `POST /api/auth/login`
+
+```http
+POST /api/auth/login
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"username":"admin","password":"..."}
+```
+
+- `204 No Content` plus
+  `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`.
+- `401` for a wrong username or password; the response does not say which.
+- `429` after too many failures (default: 5 failures from one IP in 15 minutes,
+  locked for 15 minutes). The response includes `Retry-After`.
+- `400` for an invalid body or empty username/password.
+- `403` when the client header is missing or `Origin` does not match.
+
+```bash
+curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -H 'X-Trickle-Client: dashboard' \
+  -d '{"username":"admin","password":"change-me"}'
+```
+
+### `GET /api/auth/me`
+
+Returns the `User` object. Password hashes are never returned. `401` when not
+authenticated.
+
+### `POST /api/auth/password`
+
+```http
+POST /api/auth/password
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"old","newPassword":"new"}
+```
+
+- `204` on success. Other sessions for the same user are invalidated.
+- `400` when the new password is shorter than 8 characters.
+- `401` when the current password is wrong.
+
+## 2. Websites
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/websites` | List websites with today's pageviews/visitors |
+| POST | `/api/websites` | Create a website |
+| GET | `/api/websites/{id}` | Website details |
+| PATCH | `/api/websites/{id}` | Update name, domain, or timezone |
+| DELETE | `/api/websites/{id}` | Soft-delete, `204` |
+| POST | `/api/websites/{id}/reset` | Delete the website's events and sessions, `204` |
+
+`Website`:
+
+```json
+{
+  "id": "6d1c...",
+  "name": "My Blog",
+  "domain": "example.com",
+  "timezone": "Asia/Shanghai",
+  "createdAt": 1736500000,
+  "updatedAt": 1736500000
+}
+```
+
+`GET /api/websites` returns:
+
+```json
+{
+  "data": [
+    { "...Website": "...", "pageviews": 123, "visitors": 45 }
+  ]
+}
+```
+
+`domain` is used both for display and for resolving a website when
+`data-website-id` is omitted. It may contain multiple domains separated by
+commas/semicolons/whitespace, or `*.example.com` wildcards. Changes invalidate
+the domain index immediately.
+
+`pageviews` and `visitors` cover the current day in the website's timezone,
+starting at 00:00.
+
+`POST /api/websites` body (`timezone` defaults to `UTC`):
+
+```json
+{"name":"My Blog","domain":"example.com","timezone":"Asia/Shanghai"}
+```
+
+- `201` with the `Website`.
+- `400` for an empty name, a name longer than 100 characters, a domain longer
+  than 500 characters, or an invalid timezone.
+
+`PATCH` accepts any subset of `name`, `domain`, and `timezone` and returns the
+updated `Website`.
+
+`DELETE` is a soft delete: the website disappears from the API and dashboard,
+but its rows remain in the database. This release does not include an automatic
+purge job.
+
+`POST /api/websites/{id}/reset` permanently deletes that website's events and
+sessions. It also flushes the analytics response cache.
+
+## 3. Analytics queries
+
+Common query parameters:
+
+| Parameter | Description |
+|---|---|
+| `startAt` / `endAt` | Unix milliseconds; defaults to the last 24 hours |
+| `unit` | `hour`, `day`, `week`, or `month`; chosen from the range when omitted |
+| `filter` | Repeatable `field:op:value`, up to 10 filters |
+| `compare` | `prev` adds the previous equal-length period to `stats` |
+
+Filter operators:
+
+- `eq` / `neq`: exact match.
+- `contains`: `LIKE %value%` with escaping.
+- `in`: comma-separated values, up to 20.
+
+Allowed filter fields (anything else returns `400`):
+
+`path`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`,
+`device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_source`,
+`utm_medium`, `utm_campaign`, `utm_content`, `utm_term`.
+
+Example:
+
+```text
+?startAt=1736500000000&endAt=1736586400000&filter=path:eq:/pricing&filter=country:in:CN,US
+```
+
+Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return
+`400`.
+
+### 3.1 `GET /api/websites/{id}/stats`
+
+```json
+{
+  "pageviews": 1234,
+  "visitors": 567,
+  "visits": 890,
+  "bounces": 321,
+  "totaltime": 45678,
+  "comparison": {
+    "pageviews": 1100,
+    "visitors": 500,
+    "visits": 800,
+    "bounces": 300,
+    "totaltime": 40000
+  },
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- `totaltime` is in seconds; average duration is `totaltime / visits`.
+- `comparison` is `null` unless `compare=prev` is set.
+
+### 3.2 `GET /api/websites/{id}/pageviews`
+
+```json
+{
+  "unit": "hour",
+  "series": [
+    {"t": 1736500000000, "pageviews": 10, "sessions": 4},
+    {"t": 1736503600000, "pageviews": 0, "sessions": 0}
+  ],
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "hour",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- Returns continuous buckets for the range, filling missing buckets with zero.
+- `t` is the bucket start in milliseconds.
+- `sessions` is `COUNT(DISTINCT session_id)` in the bucket.
+
+### 3.3 `GET /api/websites/{id}/metrics`
+
+Query parameters: `type` (required), `limit` (default 20, max 100), `offset`
+(default 0), `search` (substring match on the value).
+
+`type` values:
+
+| Type | Meaning | Example value |
+|---|---|---|
+| `path` | Page path | `/pricing` |
+| `entry` | Entry page of a visit | `/` |
+| `exit` | Exit page of a visit | `/checkout` |
+| `referrer` | Referrer domain | `google.com` |
+| `channel` | Channel classification | `Organic Search` |
+| `country` / `region` / `city` | Geography | `CN` / `Beijing` |
+| `browser` / `os` / `device` / `screen` / `language` | Client | `Chrome` |
+| `hostname` | Hostname | `example.com` |
+| `event` | Custom event name | `signup` |
+| `tag` | Event tag | `docs` |
+| `utm_source` / `utm_medium` / `utm_campaign` / `utm_content` / `utm_term` | UTM | `newsletter` |
+
+Response:
+
+```json
+{
+  "type": "path",
+  "values": [
+    {"value": "/", "count": 100, "visitors": 50},
+    {"value": "/pricing", "count": 40, "visitors": 30}
+  ]
+}
+```
+
+- `count` is the event count. For `entry`/`exit` it is the visit count.
+- `visitors` is the distinct visitor count.
+- Empty values are shown as `(not set)`; an empty referrer is `(direct)`.
+- `entry` and `exit` cannot be used as `filter` fields (`400`).
+
+### 3.4 `GET /api/websites/{id}/events`
+
+Query parameters: `page` (1-based, default 1), `pageSize` (default 50, max 200),
+`event` (exact event name), `search` (path/title/event/referrer), plus the common
+range/filter parameters.
+
+```json
+{
+  "data": [
+    {
+      "id": 42,
+      "websiteId": "6d1c...",
+      "sessionId": "...",
+      "visitId": "...",
+      "createdAt": 1736500000,
+      "eventType": 1,
+      "urlPath": "/pricing",
+      "urlQuery": "",
+      "pageTitle": "Pricing",
+      "hostname": "example.com",
+      "referrerPath": "/",
+      "referrerDomain": "google.com",
+      "utmSource": "",
+      "utmMedium": "",
+      "utmCampaign": "",
+      "utmContent": "",
+      "utmTerm": "",
+      "eventName": "",
+      "tag": "",
+      "props": "{}",
+      "lcp": 1.2,
+      "inp": 80,
+      "cls": 0.01,
+      "fcp": 0.8,
+      "ttfb": 0.3
+    }
+  ],
+  "page": 1,
+  "pageSize": 50,
+  "total": 123,
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- `createdAt` is Unix seconds; the dashboard formats it in the website timezone.
+- `props` is a JSON string; parse it client-side.
+- Performance fields may be `null`.
+
+### 3.5 `GET /api/websites/{id}/sessions`
+
+Query parameters: `page`, `pageSize` (default 20, max 100), `search`, plus the
+common range/filter parameters.
+
+```json
+{
+  "data": [
+    {
+      "id": "abc...",
+      "browser": "Chrome",
+      "os": "Windows",
+      "device": "Desktop",
+      "screen": "1920x1080",
+      "language": "zh-CN",
+      "country": "CN",
+      "region": "Beijing",
+      "city": "Beijing",
+      "distinctId": "",
+      "props": "{}",
+      "createdAt": 1736500000,
+      "lastAt": 1736503600,
+      "pageviews": 3,
+      "events": 1,
+      "visits": 2,
+      "duration": 3600
+    }
+  ],
+  "page": 1,
+  "pageSize": 20,
+  "total": 2,
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- Only sessions with events in the range are returned.
+- `createdAt` is the session creation time; `lastAt` is the last event in the
+  range.
+- `events` counts custom/performance events; `pageviews` counts page views;
+  `duration = lastAt - first event in range` (seconds, at least 0).
+
+### 3.6 `GET /api/websites/{id}/sessions/{sessionId}`
+
+```json
+{
+  "session": {
+    "id": "abc...",
+    "websiteId": "...",
+    "browser": "Chrome",
+    "os": "Windows",
+    "device": "Desktop",
+    "screen": "1920x1080",
+    "language": "zh-CN",
+    "country": "CN",
+    "region": "Beijing",
+    "city": "Beijing",
+    "distinctId": "",
+    "props": "{}",
+    "createdAt": 1736500000
+  },
+  "visits": [
+    {
+      "id": "v1...",
+      "startAt": 1736500000,
+      "endAt": 1736500300,
+      "pageviews": 2,
+      "events": 1,
+      "entry": "/",
+      "exit": "/about"
+    }
+  ],
+  "events": [{"...Event": "..."}]
+}
+```
+
+- `events` are ordered by time ascending, at most 1000.
+- A session that does not belong to the website returns `404`.
+
+### 3.7 `GET /api/websites/{id}/realtime`
+
+Query parameters: `minutes` (1–60, default 5).
+
+```json
+{
+  "visitors": 3,
+  "pageviews": 12,
+  "series": [
+    {"t": 1736500000000, "pageviews": 2, "sessions": 1}
+  ],
+  "pages": [{"value": "/", "count": 5, "visitors": 2}],
+  "referrers": [{"value": "google.com", "count": 3, "visitors": 2}],
+  "countries": [{"value": "CN", "count": 3, "visitors": 2}],
+  "updatedAt": 1736503600000
+}
+```
+
+- Counts cover the last `minutes` minutes.
+- `series` always contains the last 30 one-minute buckets, zero-filled.
+- `pages`, `referrers`, and `countries` each return the top 5.
+
+### 3.8 `GET /api/websites/{id}/export`
+
+Query parameters: common range/filter parameters, plus `type` (`all` by default,
+`pageview`, `custom`, or `performance`) and `event` (exact event name).
+
+Returns `text/csv; charset=utf-8` with a UTF-8 BOM (for Excel). Columns:
+
+```text
+created_at,date,url_path,url_query,page_title,referrer_domain,country,region,city,
+browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,props
+```
+
+- `date` is RFC3339 in the website timezone.
+- Streaming output; no row limit.
+
+## 4. Collection and health endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/api/send` | Tracker collection, CORS, no auth; `website` may be omitted |
+| POST | `/api/batch` | Offline replay, at most 500 requests |
+| GET | `/script.js` | Embedded tracker script (ETag) |
+| GET | `/healthz` | Health check and ingest stats |
+
+### 4.1 `/api/send`
+
+```http
+POST /api/send
+Content-Type: application/json
+x-umami-cache: <opaque>        # absent on the first request
+
+{"type":"event","payload":{"website":"<uuid>","url":"https://example.com/","title":"Home"}}
+```
+
+```json
+{"cache":"v1....","sessionId":"...","visitId":"..."}
+```
+
+- `200` with JSON is required for the tracker to keep its cache token.
+- `400` for an invalid payload or an unknown website.
+- `429` when the client IP exceeds its collection budget; `Retry-After` holds
+  the number of seconds to wait.
+- `503` when the instance is at its in-flight ceiling, or while shutting down.
+- Bot requests receive `200 {"beep":"boop"}` and are not stored.
+
+When `payload.website` is empty, the server resolves the website by hostname:
+
+- It uses the host from `payload.url`, falling back to `payload.hostname`.
+- It normalizes the hostname: lowercase, strip scheme/port/path/query, trailing
+  dot, and a leading `www.`.
+- The website's `domain` field may list multiple domains and may use
+  `*.example.com` / `.example.com` wildcards.
+- The earliest-created matching website wins.
+- The domain index is cached for 60 seconds and invalidated on website changes.
+- No match returns `400 {"error":{"code":"400","message":"website not found"}}`.
+
+`x-umami-website-id` and `x-umami-hostname` headers are accepted for
+compatibility, but the payload is authoritative.
+
+### 4.2 `/api/batch`
+
+```http
+POST /api/batch
+Content-Type: application/json
+
+[{"type":"event","payload":{...}}, ...]
+```
+
+- At most 500 requests and 2 MiB body.
+- Returns `204`; individual invalid items are logged and skipped.
+- No authentication.
+
+### 4.3 `/healthz`
+
+```json
+{
+  "ok": true,
+  "version": "v0.1.0",
+  "uptimeSeconds": 42,
+  "database": "data.db",
+  "ingest": {
+    "queueDepth": 0,
+    "enqueued": 120,
+    "written": 120,
+    "batches": 2,
+    "failed": 0
+  }
+}
+```
+
+Returns `200` when SQLite responds, `503` otherwise. The endpoint is
+unauthenticated, so `database` carries the file name only, never the full path.
+
+## 5. Caching and performance
+
+- Successful `stats`, `pageviews`, and `metrics` responses are cached in memory
+  for **30 seconds**. The key is the full path plus query string. Website
+  create/update/delete/reset operations flush the cache; other writes do not.
+- `events`, `sessions`, `realtime`, and `export` are not cached.
+- Target: 30-day range with ~10k events, P95 under 400 ms.

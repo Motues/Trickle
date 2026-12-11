@@ -1,0 +1,523 @@
+# HTTP API
+
+**简体中文** · [English](../en/api.md)
+
+同一个二进制同时提供仪表盘、管理 API 和采集端点。本文是管理 API 与
+Umami 兼容采集 API 的公开契约。
+
+- 所有 JSON 端点都在 `/api` 下。
+- `/api/send`、`/api/batch` 是公开端点，不需要登录。
+- 请求参数 `startAt` / `endAt` 是 Unix **毫秒**；响应中的范围和时间桶也是毫秒，
+  但事件的 `createdAt` 与 tracker/数据库一致，是 Unix **秒**。
+- 时间范围语义是 `[startAt, endAt)`。
+- 错误格式：`{"error":{"code":"400","message":"..."}}`，HTTP 状态码同时表达类别。
+- 所有 `/api` 下的写请求（包括登录和登出）都必须带
+  `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。
+  只有 `/api/send` 和 `/api/batch` 例外。
+- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`，30 天）鉴权。
+  同源浏览器请求会自动携带。
+
+## 1. 鉴权
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| GET | `/api/auth/status` | 否 | 当前登录状态 + 是否已有账号 |
+| POST | `/api/auth/login` | 否 | 登录，成功返回 `204` 并设置 Cookie |
+| POST | `/api/auth/logout` | 否 | 清除 Cookie，总是返回 `204` |
+| GET | `/api/auth/me` | 是 | 当前用户 |
+| POST | `/api/auth/password` | 是 | 修改当前密码 |
+
+### `GET /api/auth/status`
+
+```json
+{
+  "authenticated": true,
+  "hasUsers": true,
+  "user": {
+    "id": "...",
+    "username": "admin",
+    "role": "admin",
+    "createdAt": 1736500000,
+    "updatedAt": 1736500000
+  }
+}
+```
+
+未登录时 `authenticated=false`，且没有 `user` 字段。`hasUsers=false` 只会出现在
+首次启动尚未创建管理员时；正常启动会立即创建。
+
+### `POST /api/auth/login`
+
+```http
+POST /api/auth/login
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"username":"admin","password":"..."}
+```
+
+- `204 No Content`，并返回
+  `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`。
+- `401` 用户名或密码错误，响应不区分具体是哪个错。
+- `429` 失败次数过多（默认同一 IP 15 分钟内失败 5 次后锁定 15 分钟），响应带
+  `Retry-After` 秒数。
+- `400` body 非法，或用户名/密码为空。
+- `403` 缺少客户端头，或 `Origin` 与请求 host 不匹配。
+
+```bash
+curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -H 'X-Trickle-Client: dashboard' \
+  -d '{"username":"admin","password":"change-me"}'
+```
+
+### `GET /api/auth/me`
+
+返回 `User` 对象，密码哈希永不返回。未登录返回 `401`。
+
+### `POST /api/auth/password`
+
+```http
+POST /api/auth/password
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"old","newPassword":"new"}
+```
+
+- `204`，同时使该用户的其他已签发会话失效。
+- `400` 新密码短于 8 位。
+- `401` 当前密码错误。
+
+## 2. 站点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/websites` | 站点列表，含今日 PV / 访客 |
+| POST | `/api/websites` | 新建站点 |
+| GET | `/api/websites/{id}` | 站点详情 |
+| PATCH | `/api/websites/{id}` | 修改名称/域名/时区 |
+| DELETE | `/api/websites/{id}` | 软删，返回 `204` |
+| POST | `/api/websites/{id}/reset` | 清空该站点事件与会话，返回 `204` |
+
+`Website`：
+
+```json
+{
+  "id": "6d1c...",
+  "name": "My Blog",
+  "domain": "example.com",
+  "timezone": "Asia/Shanghai",
+  "createdAt": 1736500000,
+  "updatedAt": 1736500000
+}
+```
+
+`GET /api/websites` 返回：
+
+```json
+{
+  "data": [
+    { "...Website": "...", "pageviews": 123, "visitors": 45 }
+  ]
+}
+```
+
+`domain` 既用于展示，也是省略 `data-website-id` 时解析站点的依据。它可以是多个
+域名（逗号、分号或空白分隔），也支持 `*.example.com` 通配符。修改后域名索引会
+立即失效。
+
+`pageviews` / `visitors` 是**站点时区当天**（00:00 起）的值。
+
+`POST /api/websites` body（`timezone` 可省略，默认 `UTC`）：
+
+```json
+{"name":"My Blog","domain":"example.com","timezone":"Asia/Shanghai"}
+```
+
+- `201` + `Website`。
+- `400` 名称为空、名称超过 100 字符、域名超过 500 字符，或时区无效。
+
+`PATCH` 只传要改的字段（`name` / `domain` / `timezone`），返回更新后的
+`Website`。
+
+`DELETE` 是软删除：站点立即从 API 和仪表盘消失，但数据库中的行仍然保留。当前
+版本没有自动清理任务。
+
+`POST /api/websites/{id}/reset` 会永久删除该站点的事件和会话，并清空分析响应
+缓存。
+
+## 3. 分析查询
+
+公共查询参数：
+
+| 参数 | 说明 |
+|---|---|
+| `startAt` / `endAt` | Unix 毫秒，缺省为最近 24 小时 |
+| `unit` | `hour` / `day` / `week` / `month`；缺省按范围自动选择 |
+| `filter` | 可重复，格式 `field:op:value`，最多 10 条 |
+| `compare` | `prev` 时 `stats` 返回上一等长周期 |
+
+`filter` 的 `op`：
+
+- `eq` / `neq`：精确匹配。
+- `contains`：`LIKE %value%`，对值做转义。
+- `in`：逗号分隔，最多 20 个值。
+
+可用 `field`（白名单，其它值返回 `400`）：
+
+`path`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、
+`device`、`screen`、`language`、`hostname`、`event`、`tag`、`utm_source`、
+`utm_medium`、`utm_campaign`、`utm_content`、`utm_term`。
+
+示例：
+
+```text
+?startAt=1736500000000&endAt=1736586400000&filter=path:eq:/pricing&filter=country:in:CN,US
+```
+
+约束：`endAt > startAt`，最大范围 5 年；非法参数返回 `400`。
+
+### 3.1 `GET /api/websites/{id}/stats`
+
+```json
+{
+  "pageviews": 1234,
+  "visitors": 567,
+  "visits": 890,
+  "bounces": 321,
+  "totaltime": 45678,
+  "comparison": {
+    "pageviews": 1100,
+    "visitors": 500,
+    "visits": 800,
+    "bounces": 300,
+    "totaltime": 40000
+  },
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- `totaltime` 单位为秒；平均停留时长为 `totaltime / visits`。
+- 未带 `compare=prev` 时 `comparison` 为 `null`。
+
+### 3.2 `GET /api/websites/{id}/pageviews`
+
+```json
+{
+  "unit": "hour",
+  "series": [
+    {"t": 1736500000000, "pageviews": 10, "sessions": 4},
+    {"t": 1736503600000, "pageviews": 0, "sessions": 0}
+  ],
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "hour",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- 返回范围内**连续**的桶，没有数据的桶补 0。
+- `t` 是桶起点，单位毫秒。
+- `sessions` 是该桶内 `COUNT(DISTINCT session_id)`。
+
+### 3.3 `GET /api/websites/{id}/metrics`
+
+查询参数：`type`（必填）、`limit`（默认 20，最大 100）、`offset`（默认 0）、
+`search`（对值做模糊匹配）。
+
+`type` 取值：
+
+| type | 含义 | 值示例 |
+|---|---|---|
+| `path` | 页面路径 | `/pricing` |
+| `entry` | 访问入口页 | `/` |
+| `exit` | 访问退出页 | `/checkout` |
+| `referrer` | 来源域名 | `google.com` |
+| `channel` | 渠道分类 | `Organic Search` |
+| `country` / `region` / `city` | 地区 | `CN` / `Beijing` |
+| `browser` / `os` / `device` / `screen` / `language` | 客户端 | `Chrome` |
+| `hostname` | 主机名 | `example.com` |
+| `event` | 自定义事件名 | `signup` |
+| `tag` | 事件标签 | `docs` |
+| `utm_source` / `utm_medium` / `utm_campaign` / `utm_content` / `utm_term` | UTM | `newsletter` |
+
+响应：
+
+```json
+{
+  "type": "path",
+  "values": [
+    {"value": "/", "count": 100, "visitors": 50},
+    {"value": "/pricing", "count": 40, "visitors": 30}
+  ]
+}
+```
+
+- `count` 是事件数；`entry`/`exit` 是访问数。
+- `visitors` 是去重访客数。
+- 空值统一显示为 `(not set)`；`referrer` 为空时显示 `(direct)`。
+- `entry`/`exit` 不能作为 `filter` 字段（返回 `400`）。
+
+### 3.4 `GET /api/websites/{id}/events`
+
+查询参数：`page`（1 起，默认 1）、`pageSize`（默认 50，最大 200）、`event`
+（精确事件名）、`search`（路径/标题/事件名/来源），以及公共范围/筛选参数。
+
+```json
+{
+  "data": [
+    {
+      "id": 42,
+      "websiteId": "6d1c...",
+      "sessionId": "...",
+      "visitId": "...",
+      "createdAt": 1736500000,
+      "eventType": 1,
+      "urlPath": "/pricing",
+      "urlQuery": "",
+      "pageTitle": "Pricing",
+      "hostname": "example.com",
+      "referrerPath": "/",
+      "referrerDomain": "google.com",
+      "utmSource": "",
+      "utmMedium": "",
+      "utmCampaign": "",
+      "utmContent": "",
+      "utmTerm": "",
+      "eventName": "",
+      "tag": "",
+      "props": "{}",
+      "lcp": 1.2,
+      "inp": 80,
+      "cls": 0.01,
+      "fcp": 0.8,
+      "ttfb": 0.3
+    }
+  ],
+  "page": 1,
+  "pageSize": 50,
+  "total": 123,
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- `createdAt` 是 Unix 秒；前端按站点时区格式化。
+- `props` 是 JSON 字符串，前端自行解析。
+- 性能字段可能为 `null`。
+
+### 3.5 `GET /api/websites/{id}/sessions`
+
+查询参数：`page`、`pageSize`（默认 20，最大 100）、`search`，以及公共范围/筛选
+参数。
+
+```json
+{
+  "data": [
+    {
+      "id": "abc...",
+      "browser": "Chrome",
+      "os": "Windows",
+      "device": "Desktop",
+      "screen": "1920x1080",
+      "language": "zh-CN",
+      "country": "CN",
+      "region": "Beijing",
+      "city": "Beijing",
+      "distinctId": "",
+      "props": "{}",
+      "createdAt": 1736500000,
+      "lastAt": 1736503600,
+      "pageviews": 3,
+      "events": 1,
+      "visits": 2,
+      "duration": 3600
+    }
+  ],
+  "page": 1,
+  "pageSize": 20,
+  "total": 2,
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  }
+}
+```
+
+- 只统计范围内有事件的会话。
+- `createdAt` 是会话创建时间，`lastAt` 是范围内最后一次事件时间。
+- `events` 是自定义/性能事件数，`pageviews` 是浏览页数；
+  `duration = lastAt - 范围内首个事件时间`（秒，不小于 0）。
+
+### 3.6 `GET /api/websites/{id}/sessions/{sessionId}`
+
+```json
+{
+  "session": {
+    "id": "abc...",
+    "websiteId": "...",
+    "browser": "Chrome",
+    "os": "Windows",
+    "device": "Desktop",
+    "screen": "1920x1080",
+    "language": "zh-CN",
+    "country": "CN",
+    "region": "Beijing",
+    "city": "Beijing",
+    "distinctId": "",
+    "props": "{}",
+    "createdAt": 1736500000
+  },
+  "visits": [
+    {
+      "id": "v1...",
+      "startAt": 1736500000,
+      "endAt": 1736500300,
+      "pageviews": 2,
+      "events": 1,
+      "entry": "/",
+      "exit": "/about"
+    }
+  ],
+  "events": [{"...Event": "..."}]
+}
+```
+
+- `events` 按时间升序，最多 1000 条。
+- 会话不属于该站点时返回 `404`。
+
+### 3.7 `GET /api/websites/{id}/realtime`
+
+查询参数：`minutes`（1–60，默认 5）。
+
+```json
+{
+  "visitors": 3,
+  "pageviews": 12,
+  "series": [
+    {"t": 1736500000000, "pageviews": 2, "sessions": 1}
+  ],
+  "pages": [{"value": "/", "count": 5, "visitors": 2}],
+  "referrers": [{"value": "google.com", "count": 3, "visitors": 2}],
+  "countries": [{"value": "CN", "count": 3, "visitors": 2}],
+  "updatedAt": 1736503600000
+}
+```
+
+- 计数窗口为最近 `minutes` 分钟。
+- `series` 固定是最近 **30 个 1 分钟桶**（补 0）。
+- `pages` / `referrers` / `countries` 各取前 5。
+
+### 3.8 `GET /api/websites/{id}/export`
+
+查询参数：公共范围/筛选参数 + `type`（`all` 默认 / `pageview` / `custom` /
+`performance`）+ `event`（精确事件名）。
+
+返回 `text/csv; charset=utf-8`，带 UTF-8 BOM（方便 Excel 打开中文）。列固定为：
+
+```text
+created_at,date,url_path,url_query,page_title,referrer_domain,country,region,city,
+browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,props
+```
+
+- `date` 是站点时区的 RFC3339 时间。
+- 流式输出，不设行数上限。
+
+## 4. 采集与健康检查
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/send` | tracker 采集，CORS，无需登录；`website` 可省略 |
+| POST | `/api/batch` | 离线补发，最多 500 条 |
+| GET | `/script.js` | 内嵌 tracker 脚本（ETag） |
+| GET | `/healthz` | 健康检查与写入队列统计 |
+
+### 4.1 `/api/send`
+
+```http
+POST /api/send
+Content-Type: application/json
+x-umami-cache: <opaque>        # 首次请求没有
+
+{"type":"event","payload":{"website":"<uuid>","url":"https://example.com/","title":"Home"}}
+```
+
+```json
+{"cache":"v1....","sessionId":"...","visitId":"..."}
+```
+
+- 必须返回 `200` + JSON，tracker 才会保留 cache token。
+- `400` 表示载荷非法或站点不存在。
+- `429` 表示该客户端 IP 超出采集预算，`Retry-After` 给出等待秒数。
+- `503` 表示实例达到在途请求上限，或正在关闭。
+- 机器人请求返回 `200 {"beep":"boop"}`，不会入库。
+
+`payload.website` 为空时，服务端按 hostname 解析站点：
+
+- 优先取 `payload.url` 的 hostname；取不到则用 `payload.hostname`。
+- 规范化 hostname：转小写，去掉协议/端口/路径/查询串、结尾的点，以及开头的
+  `www.`。
+- 站点 `domain` 字段支持多个域名，也支持 `*.example.com` / `.example.com`
+  通配符（匹配根域名和任意子域名）。
+- 多个站点匹配同一 hostname 时，创建时间最早的优先。
+- 域名索引缓存 60 秒；站点变更后主动失效。
+- 没有匹配时返回
+  `400 {"error":{"code":"400","message":"website not found"}}`。
+
+`x-umami-website-id` / `x-umami-hostname` 请求头仍然兼容，但服务端以 payload
+为准。
+
+### 4.2 `/api/batch`
+
+```http
+POST /api/batch
+Content-Type: application/json
+
+[{"type":"event","payload":{...}}, ...]
+```
+
+- 最多 500 条请求、2 MiB body。
+- 返回 `204`；单条非法请求只记录日志并跳过，不影响其它条目。
+- 无需鉴权。
+
+### 4.3 `/healthz`
+
+```json
+{
+  "ok": true,
+  "version": "v0.1.0",
+  "uptimeSeconds": 42,
+  "database": "data.db",
+  "ingest": {
+    "queueDepth": 0,
+    "enqueued": 120,
+    "written": 120,
+    "batches": 2,
+    "failed": 0
+  }
+}
+```
+
+SQLite 正常时返回 `200`，否则返回 `503`。该端点无需认证，因此 `database` 只包含
+文件名，不包含完整路径。
+
+## 5. 缓存与性能
+
+- `stats` / `pageviews` / `metrics` 的 200 响应在内存中缓存 **30 秒**，key 为
+  完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动失效。
+- `events` / `sessions` / `realtime` / `export` 不缓存。
+- 目标：30 天范围、1 万事件量级，P95 < 400 ms。

@@ -1,0 +1,182 @@
+# 配置
+
+**简体中文** · [English](../en/configuration.md)
+
+Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可以覆盖对应的环境
+变量；其余参数用于一次性管理操作，执行完即退出。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `TRICKLE_ADDR` | `:3000` | HTTP 监听地址。`127.0.0.1:3000` 表示只监听本机。 |
+| `TRICKLE_DB` | `data.db` | SQLite 数据库文件；父目录不存在时会自动创建。 |
+| `TRICKLE_SECRET` | 自动生成并保存到数据库 | 用于会话 Cookie、会话 ID 和缓存令牌的 HMAC 密钥。 |
+| `TRICKLE_ADMIN_PASSWORD` | 空 | 只在数据库没有用户时使用；为空时生成随机密码并打印一次。 |
+| `TRICKLE_COOKIE_SECURE` | `false` | 给会话 Cookie 加 `Secure`；HTTPS 部署应设为 `true`。 |
+| `TRICKLE_SALT_ROTATION` | `month` | 访客身份轮换周期：`month`、`day` 或 `none`。 |
+| `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | 反向代理传递真实客户端 IP 的请求头。 |
+| `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供客户端 IP 头的 CIDR，逗号分隔。 |
+| `TRICKLE_DISABLE_BOT_CHECK` | `false` | 关闭基于 User-Agent 的机器人过滤。 |
+| `TRICKLE_IGNORE_LOCALHOST` | `false` | 丢弃来自环回/私有地址的事件。 |
+| `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式 GeoIP 数据库（`.mmdb`）。 |
+| `TRICKLE_QUEUE_SIZE` | `8192` | 等待写入的事件队列上限。 |
+| `TRICKLE_BATCH_SIZE` | `512` | 单个 SQLite 事务最多写入的事件数，不能大于队列长度。 |
+| `TRICKLE_FLUSH_INTERVAL` | `250ms` | 未满批次最长等待多久后提交。 |
+| `TRICKLE_INGEST_RATE_PER_MIN` | `120` | 每个 IP 对 `/api/send`、`/api/batch` 的每分钟请求预算；`0` 关闭限流。 |
+| `TRICKLE_INGEST_BURST` | `60` | 采集端点的令牌桶突发容量；`0` 表示与每分钟预算相同。 |
+| `TRICKLE_MAX_INFLIGHT` | `512` | 同时处理的采集请求上限，超出返回 `503`；`0` 关闭。 |
+| `TRICKLE_LOG_LEVEL` | `info` | `debug`、`info`、`warn` 或 `error`。 |
+
+布尔值接受 Go `strconv` 的常见形式：`true`、`false`、`1`、`0`、`t`、`f`。
+空值视为未设置，所以 Compose 中留空会使用默认值。
+
+### `TRICKLE_SECRET`
+
+为空时，Trickle 会在首次启动生成 32 字节随机密钥，并保存到 `app_setting`
+表。保持密钥稳定，会话和访客身份才能在重启后延续。
+
+显式设置 `TRICKLE_SECRET` 会覆盖数据库中的值，且长度必须至少 32 字节：该密钥
+用于签名仪表盘会话，过短或可猜测的值会让攻击者伪造管理员 Cookie，因此 Trickle
+会拒绝启动而不是静默接受。更换有效密钥会使现有仪表盘会话失效，并改变访客/会话
+ID 的派生方式，已有访客可能被重新计数。单实例部署通常留空即可。
+
+### `TRICKLE_ADMIN_PASSWORD`
+
+只有 `app_user` 表为空时才会读取这个变量。第一个管理员创建后，该变量被忽略。
+之后需要新增管理员时：
+
+```bash
+docker compose exec trickle trickle -db /data/data.db -create-user admin2
+```
+
+或直接运行原生二进制：
+
+```bash
+./bin/trickle -db data.db -create-user admin2 -user-password 'a-strong-password'
+```
+
+省略 `-user-password` 时，命令会打印生成的随机密码。
+
+### `TRICKLE_SALT_ROTATION`
+
+盐值参与访客/会话身份的派生：
+
+- `month`（默认）：每个 UTC 月更换一次。
+- `day`：每个 UTC 日更换一次；更注重隐私，但跨月的访客数会变得不连续。
+- `none`：使用固定盐值，访客历史保持连续。
+
+### `TRICKLE_TRUSTED_PROXIES`
+
+`X-Forwarded-For` 可以被客户端伪造。只有直接连接的对端地址属于这些 CIDR 时，
+Trickle 才会信任该请求头。默认值：
+
+```text
+127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+```
+
+这覆盖同机反向代理和 Docker 网桥。如果代理从公网地址连接，请只添加那个具体
+地址或网段。不要添加 `0.0.0.0/0`，那等于信任所有客户端伪造的头。
+
+如果代理使用别的请求头（例如 Cloudflare 的 `CF-Connecting-IP`），设置
+`TRICKLE_CLIENT_IP_HEADER`。
+
+代理会把与它直连的地址追加到请求头里，因此 Trickle 从右向左读取转发头，取第一个
+不属于可信代理的地址。客户端自己塞在最前面的伪造值会被忽略，代理无论是覆盖还是
+追加该头都安全。`TRICKLE_TRUSTED_PROXIES` 应尽量收窄：列表中的地址在扫描请求头
+时同样会被跳过。
+
+### `TRICKLE_GEOIP_DB`
+
+指向 MaxMind 格式的数据库。数据库包含国家、地区、城市字段时会自动填充。DB-IP
+Lite（CC BY 4.0）和 GeoLite2 都可以使用。容器中需要只读挂载并设置路径：
+
+```yaml
+volumes:
+  - ./geoip:/geoip:ro
+environment:
+  TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+```
+
+文件无法打开时，Trickle 会记录警告并继续运行，而不是启动失败。分发数据库或
+衍生数据时请遵守其署名和许可要求。
+
+### `TRICKLE_QUEUE_SIZE`、`TRICKLE_BATCH_SIZE`、`TRICKLE_FLUSH_INTERVAL`
+
+采集处理器把事件放入有界 channel。队列满时 HTTP 处理器会等待，而不是丢弃事件，
+从而对 tracker 形成反压。写入协程最多取 `TRICKLE_BATCH_SIZE` 条，或最多等待
+`TRICKLE_FLUSH_INTERVAL` 后提交一个事务。
+
+默认值（8192 / 512 / 250ms）适合个人站点。突发流量较大时可以增大队列，但需保持
+`BATCH_SIZE <= QUEUE_SIZE`。
+
+### `TRICKLE_INGEST_RATE_PER_MIN`、`TRICKLE_INGEST_BURST`、`TRICKLE_MAX_INFLIGHT`
+
+采集端点按设计是公开的，因此按客户端 IP 限流并限制并发。超出预算返回 `429` 和
+`Retry-After`；超过在途上限返回 `503`。批量请求除自身一个令牌外，每 25 个事件
+再计一个令牌，避免用单个大批量绕过预算。
+
+默认值（120/分钟、突发 60、并发 512）对正常浏览没有影响，包括同一个 NAT 后的
+多个访客。站点流量很大或出口 IP 被大量共享时可以调高预算；只有反向代理已经
+限流时才建议把速率设为 `0`。
+
+## 命令行参数
+
+| 参数 | 说明 |
+|---|---|
+| `-db <path>` | 覆盖 `TRICKLE_DB`。 |
+| `-addr <addr>` | 覆盖 `TRICKLE_ADDR`。 |
+| `-version` | 打印构建版本并退出。 |
+| `-create-website <name>` | 创建站点，打印 `website_id=<uuid>` 后退出。 |
+| `-create-user <name>` | 创建管理员用户后退出。 |
+| `-user-password <password>` | `-create-user` 的密码；省略时随机生成。 |
+| `-migrate-down` | 回滚**全部**迁移后退出。破坏性操作。 |
+
+示例：
+
+```bash
+# 首次启动前先建站点
+docker compose run --rm trickle -db /data/data.db -create-website "My Blog"
+
+# 查看运行中的版本
+docker compose exec trickle trickle -version
+
+# 原生二进制，指定数据库和监听地址
+./bin/trickle -db /var/lib/trickle/data.db -addr 127.0.0.1:3000
+```
+
+`-migrate-down` 会删除表结构。执行前务必先备份，且没有自动回滚。
+
+## HTTP 行为
+
+- `TRICKLE_ADDR=:3000` 监听所有网卡；如果只允许同机反向代理访问，使用
+  `127.0.0.1:3000`。
+- 服务端读请求头超时 5 秒、读超时 15 秒、写超时 20 秒、空闲超时 60 秒。
+- 收到 `SIGINT`/`SIGTERM` 后停止接收请求、排空写入队列、checkpoint WAL 后退出。
+  Compose 预留了 30 秒。
+- SQLite 正常时，`/healthz` 返回 `200`，包含版本、运行时长、数据库文件名和队列
+  统计；数据库 ping 失败时返回 `503`。
+
+## 数据生命周期
+
+- 启动时自动执行数据库迁移。升级前请先备份。
+- SQLite 中的时间戳统一为 UTC Unix 秒；仪表盘按站点配置的 IANA 时区展示。
+- 删除站点是软删除：它会立即从仪表盘和 API 消失，但数据库中的行仍然保留。
+  当前版本没有自动清理任务。
+- 当前版本没有自动事件保留策略，也没有定时备份。请自行安排外部备份，必要时
+  定期清理。参见[部署文档](deployment.md#备份与恢复)。
+- WAL 模式要求本地磁盘。不要把数据库放在 NFS、SMB 或无法提供共享内存语义的
+  网络块设备上。
+- 每个数据库只能运行一个 Trickle 进程，不支持多个写入者。
+
+## 日志
+
+日志以结构化 `key=value` 文本输出到 stderr，默认级别 `info`。首次启动生成的密码
+以 `warn` 级别打印，方便查找；之后不会再次打印。
+
+```bash
+docker compose logs -f trickle
+```
+
+排查采集或数据库问题时可以临时设置 `TRICKLE_LOG_LEVEL=debug`。调试日志可能包含
+请求元数据，公共实例不要长期开启。

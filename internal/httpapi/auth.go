@@ -1,0 +1,265 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Motues/trickle/internal/auth"
+	"github.com/Motues/trickle/internal/collect"
+	"github.com/Motues/trickle/internal/store"
+)
+
+type userContextKey struct{}
+
+// dummyPasswordHash normalizes login timing when the username does not exist,
+// so the response time does not reveal valid usernames.
+var dummyPasswordHash, _ = auth.HashPassword("trickle-dummy-account-password")
+
+func userFrom(ctx context.Context) *store.User {
+	user, _ := ctx.Value(userContextKey{}).(*store.User)
+	return user
+}
+
+// currentUser resolves the session cookie and revalidates it against the user
+// row. The row version check makes password changes invalidate old cookies.
+func (s *Server) currentUser(r *http.Request) (*store.User, error) {
+	cookie, err := r.Cookie(auth.CookieName)
+	if err != nil || cookie.Value == "" {
+		return nil, auth.ErrInvalidToken
+	}
+
+	claims, err := s.auth.Parse(cookie.Value)
+	if err != nil {
+		return nil, err
+	}
+
+	user, err := s.st.GetUserByID(r.Context(), claims.UserID)
+	if err != nil {
+		return nil, auth.ErrInvalidToken
+	}
+	if auth.PasswordVersion(user) != claims.Version || user.Username != claims.Username {
+		return nil, auth.ErrInvalidToken
+	}
+	return user, nil
+}
+
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, err := s.currentUser(r)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey{}, user)))
+	})
+}
+
+// csrfProtection requires the dashboard client header on every state-changing
+// API call and checks Origin when the browser sends one. Collection endpoints
+// are exempt: they are intentionally cross-origin and public.
+func (s *Server) csrfProtection(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !requiresCSRF(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if r.Header.Get("X-Trickle-Client") != "dashboard" {
+			writeError(w, http.StatusForbidden, "missing client header")
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			parsed, err := url.Parse(origin)
+			if err != nil || !strings.EqualFold(parsed.Host, r.Host) {
+				writeError(w, http.StatusForbidden, "origin mismatch")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func requiresCSRF(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/send", "/api/batch":
+		return false
+	}
+	return strings.HasPrefix(r.URL.Path, "/api/")
+}
+
+type authStatusResponse struct {
+	Authenticated bool        `json:"authenticated"`
+	HasUsers      bool        `json:"hasUsers"`
+	User          *store.User `json:"user,omitempty"`
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	hasUsers := true
+	if n, err := s.st.CountUsers(r.Context()); err == nil {
+		hasUsers = n > 0
+	}
+
+	resp := authStatusResponse{HasUsers: hasUsers}
+	if user, err := s.currentUser(r); err == nil {
+		resp.Authenticated = true
+		resp.User = user
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	var req loginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" || req.Password == "" {
+		writeError(w, http.StatusBadRequest, "username and password are required")
+		return
+	}
+
+	key := collect.ClientIP(r, s.cfg.ClientIPHeader, s.cfg.TrustedProxies)
+	if ok, retry := s.limiter.allow(key, time.Now()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
+		writeError(w, http.StatusTooManyRequests, "too many failed login attempts")
+		return
+	}
+
+	user, err := s.st.GetUserByUsername(r.Context(), req.Username)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.log.Error("login: lookup user", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	valid := false
+	if user != nil {
+		valid = auth.VerifyPassword(user.PasswordHash, req.Password)
+	} else {
+		// Spend the same PBKDF2 time to avoid a username timing oracle.
+		auth.VerifyPassword(dummyPasswordHash, req.Password)
+	}
+	if !valid {
+		s.limiter.fail(key, time.Now())
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+
+	token, expires, err := s.auth.Issue(user)
+	if err != nil {
+		s.log.Error("login: issue token", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	s.limiter.reset(key)
+	s.setSessionCookie(w, token, expires)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	s.clearSessionCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	var req changePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !auth.VerifyPassword(user.PasswordHash, req.CurrentPassword) {
+		writeError(w, http.StatusUnauthorized, "current password is incorrect")
+		return
+	}
+
+	hash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "new password must be at least 8 characters")
+		return
+	}
+	if err := s.st.UpdateUserPassword(r.Context(), user.ID, hash); err != nil {
+		s.log.Error("change password", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// updated_at changed, so the current cookie's version is stale. Reissue one
+	// for this browser; every other session is now invalid.
+	updated, err := s.st.GetUserByID(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	token, expires, err := s.auth.Issue(updated)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	s.setSessionCookie(w, token, expires)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.CookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  expires,
+		MaxAge:   int(time.Until(expires).Seconds()),
+	})
+}
+
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.CookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
+	})
+}

@@ -1,0 +1,306 @@
+// Package httpapi wires the HTTP surface: the collection endpoints used by the
+// Umami tracker, the tracker script itself, the dashboard API and a health
+// check.
+package httpapi
+
+import (
+	"io/fs"
+	"log/slog"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/Motues/trickle/internal/analytics"
+	"github.com/Motues/trickle/internal/auth"
+	"github.com/Motues/trickle/internal/collect"
+	"github.com/Motues/trickle/internal/config"
+	"github.com/Motues/trickle/internal/ingest"
+	"github.com/Motues/trickle/internal/store"
+)
+
+// Deps are the dependencies shared by all handlers.
+type Deps struct {
+	Config    config.Config
+	Store     *store.Store
+	Collector *collect.Collector
+	Ingester  *ingest.Ingester
+	Auth      *auth.Manager
+	Analytics *analytics.Service
+	Logger    *slog.Logger
+	Version   string
+	// WebFS optionally serves the built Vue dashboard. Nil means the binary was
+	// built without web/dist (or the checkout has no build); `/` then returns a
+	// helpful 404 instead of the SPA.
+	WebFS fs.FS
+}
+
+// Server holds the dependencies shared by all handlers.
+type Server struct {
+	cfg       config.Config
+	st        *store.Store
+	col       *collect.Collector
+	ing       *ingest.Ingester
+	auth      *auth.Manager
+	analytics *analytics.Service
+	log       *slog.Logger
+	version   string
+	started   time.Time
+	cache     *responseCache
+	limiter   *loginLimiter
+	// ingestLimit throttles the public collection endpoints per client IP.
+	// Nil disables throttling.
+	ingestLimit *tokenLimiter
+	// inflight bounds concurrent collection requests. Nil disables the cap.
+	inflight chan struct{}
+	web      fs.FS
+	handler  http.Handler
+}
+
+// New builds the router.
+func New(deps Deps) *Server {
+	s := &Server{
+		cfg:       deps.Config,
+		st:        deps.Store,
+		col:       deps.Collector,
+		ing:       deps.Ingester,
+		auth:      deps.Auth,
+		analytics: deps.Analytics,
+		log:       deps.Logger,
+		version:   deps.Version,
+		started:   time.Now(),
+		cache:     newResponseCache(30*time.Second, 256),
+		limiter:   newLoginLimiter(5, 15*time.Minute),
+		web:       deps.WebFS,
+	}
+	s.ingestLimit = newTokenLimiter(deps.Config.IngestRatePerMin, deps.Config.IngestBurst)
+	if deps.Config.MaxInflight > 0 {
+		s.inflight = make(chan struct{}, deps.Config.MaxInflight)
+	}
+	s.handler = s.routes()
+	return s
+}
+
+// Handler returns the root http.Handler.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+func (s *Server) routes() http.Handler {
+	mux := chi.NewRouter()
+	mux.Use(middleware.Recoverer)
+	mux.Use(s.securityHeaders)
+	mux.Use(s.accessLog)
+	mux.Use(s.csrfProtection)
+
+	mux.Get("/healthz", s.handleHealth)
+	mux.Get("/script.js", s.handleScript)
+
+	// Registered with Handle (not Post) so the CORS wrapper also sees the
+	// preflight OPTIONS request before chi's method routing rejects it. The
+	// in-flight cap and per-IP throttle wrap the collector, not the preflight.
+	mux.Handle("/api/send", s.withCORS(s.limitInflight(s.limitCollection(s.handleSend))))
+	mux.Handle("/api/batch", s.withCORS(s.limitInflight(s.limitCollection(s.handleBatch))))
+
+	mux.Route("/api", func(r chi.Router) {
+		r.Get("/auth/status", s.handleAuthStatus)
+		r.Post("/auth/login", s.handleLogin)
+		r.Post("/auth/logout", s.handleLogout)
+
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAuth)
+
+			r.Get("/auth/me", s.handleMe)
+			r.Post("/auth/password", s.handleChangePassword)
+
+			r.Get("/websites", s.handleListWebsites)
+			r.Post("/websites", s.handleCreateWebsite)
+			r.Get("/websites/{websiteID}", s.handleGetWebsite)
+			r.Patch("/websites/{websiteID}", s.handleUpdateWebsite)
+			r.Delete("/websites/{websiteID}", s.handleDeleteWebsite)
+			r.Post("/websites/{websiteID}/reset", s.handleResetWebsite)
+
+			r.Get("/websites/{websiteID}/stats", s.handleStats)
+			r.Get("/websites/{websiteID}/pageviews", s.handlePageviews)
+			r.Get("/websites/{websiteID}/metrics", s.handleMetrics)
+			r.Get("/websites/{websiteID}/events", s.handleEvents)
+			r.Get("/websites/{websiteID}/sessions", s.handleSessions)
+			r.Get("/websites/{websiteID}/sessions/{sessionID}", s.handleSession)
+			r.Get("/websites/{websiteID}/realtime", s.handleRealtime)
+			r.Get("/websites/{websiteID}/export", s.handleExport)
+		})
+	})
+
+	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") ||
+			r.URL.Path == "/healthz" ||
+			r.URL.Path == "/script.js" {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		s.serveSPA(w, r)
+	})
+	mux.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	})
+
+	return mux
+}
+
+// withCORS answers the browser preflight for the cross-origin tracker. The
+// collection endpoints are public by design; the website ID (or the page
+// hostname when the ID is omitted) identifies the destination and an unknown
+// website is rejected.
+func (s *Server) withCORS(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		header := w.Header()
+		header.Set("Access-Control-Allow-Origin", "*")
+		header.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		header.Set("Access-Control-Allow-Headers", "Content-Type, X-Umami-Cache, X-Umami-Website-Id, X-Umami-Hostname")
+		header.Set("Access-Control-Max-Age", "86400")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// contentSecurityPolicy locks the dashboard down to same-origin assets. The
+// built SPA only loads its own hashed JS/CSS plus a data: URL background, so
+// 'unsafe-inline' is limited to styles (Vue binds element styles) and scripts
+// stay strict.
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'none'; " +
+	"frame-ancestors 'none'; " +
+	"form-action 'self'"
+
+// securityHeaders applies the browser-side hardening headers to every
+// response. frame-ancestors/X-Frame-Options matter because the dashboard has
+// destructive actions: framing it would let a third-party page trick a signed
+// in administrator into clicking them, which the CSRF header cannot prevent.
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := w.Header()
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Referrer-Policy", "no-referrer")
+		header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()")
+		header.Set("Content-Security-Policy", contentSecurityPolicy)
+		// HSTS is only meaningful (and only correct) when the browser reaches
+		// the dashboard over HTTPS, which is exactly when the session cookie is
+		// marked Secure.
+		if s.cfg.CookieSecure {
+			header.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limitCollection charges one token per collection request before the body is
+// decoded. /api/batch additionally charges for the number of events it
+// carries (see handleBatch).
+func (s *Server) limitCollection(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowIngest(w, r, 1) {
+			return
+		}
+		next(w, r)
+	}
+}
+
+// limitInflight keeps a flood of collection requests from pinning an unbounded
+// number of goroutines while the ingest queue applies backpressure.
+func (s *Server) limitInflight(next http.HandlerFunc) http.HandlerFunc {
+	if s.inflight == nil {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case s.inflight <- struct{}{}:
+			defer func() { <-s.inflight }()
+			next(w, r)
+		default:
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "server busy")
+		}
+	}
+}
+
+// allowIngest charges cost tokens to the caller's address and writes a 429
+// when the budget is exhausted.
+func (s *Server) allowIngest(w http.ResponseWriter, r *http.Request, cost float64) bool {
+	if s.ingestLimit == nil {
+		return true
+	}
+	key := collect.ClientIP(r, s.cfg.ClientIPHeader, s.cfg.TrustedProxies)
+	if ok, retry := s.ingestLimit.allow(key, cost, time.Now()); !ok {
+		seconds := int(math.Ceil(retry.Seconds()))
+		if seconds < 1 {
+			seconds = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeError(w, http.StatusTooManyRequests, "too many collection requests")
+		return false
+	}
+	return true
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += n
+	return n, err
+}
+
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Health checks would otherwise dominate the log.
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		rec := &statusRecorder{ResponseWriter: w}
+		start := time.Now()
+		next.ServeHTTP(rec, r)
+
+		level := slog.LevelInfo
+		if rec.status >= 500 {
+			level = slog.LevelError
+		} else if rec.status >= 400 && r.URL.Path != "/api/send" && r.URL.Path != "/api/auth/login" {
+			level = slog.LevelWarn
+		}
+
+		s.log.Log(r.Context(), level, "http",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"bytes", rec.bytes,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"remote", r.RemoteAddr,
+		)
+	})
+}

@@ -1,0 +1,230 @@
+// Package config loads Trickle's runtime configuration from environment
+// variables. Flags in cmd/trickle override the matching fields.
+package config
+
+import (
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the fully resolved runtime configuration.
+type Config struct {
+	// Addr is the HTTP listen address, e.g. ":3000".
+	Addr string
+	// DBPath is the SQLite file.
+	DBPath string
+	// Secret overrides the HMAC secret. When empty a secret is generated once
+	// and stored in the database.
+	Secret string
+	// SaltRotation is "month" (default), "day" or "none".
+	SaltRotation string
+	// ClientIPHeader is the header carrying the real client IP behind a proxy.
+	ClientIPHeader string
+	// TrustedProxies are the CIDRs whose ClientIPHeader is honoured.
+	TrustedProxies []netip.Prefix
+	// DisableBotCheck turns off user-agent based bot filtering.
+	DisableBotCheck bool
+	// IgnoreLocalhost drops requests from loopback/private addresses. Off by
+	// default so local testing works.
+	IgnoreLocalhost bool
+	// GeoIPDB is an optional MaxMind-format database (DB-IP Lite, GeoLite2).
+	GeoIPDB string
+	// AdminPassword seeds the first-run admin. When empty a random password is
+	// generated and logged once. It is ignored once a user exists.
+	AdminPassword string
+	// CookieSecure marks the session cookie Secure. Enable behind HTTPS.
+	CookieSecure bool
+
+	QueueSize     int
+	BatchSize     int
+	FlushInterval time.Duration
+
+	// IngestRatePerMin is the per-client-IP request budget for the public
+	// collection endpoints. Zero disables throttling.
+	IngestRatePerMin int
+	// IngestBurst is the token-bucket burst. Zero reuses IngestRatePerMin.
+	IngestBurst int
+	// MaxInflight bounds concurrent collection requests; excess requests are
+	// answered with 503. Zero disables the cap.
+	MaxInflight int
+
+	LogLevel slog.Level
+}
+
+// Load reads the environment and validates it.
+func Load() (Config, error) {
+	c := Config{
+		Addr:             env("TRICKLE_ADDR", ":3000"),
+		DBPath:           env("TRICKLE_DB", "data.db"),
+		Secret:           env("TRICKLE_SECRET", ""),
+		SaltRotation:     strings.ToLower(env("TRICKLE_SALT_ROTATION", "month")),
+		ClientIPHeader:   env("TRICKLE_CLIENT_IP_HEADER", "X-Forwarded-For"),
+		GeoIPDB:          env("TRICKLE_GEOIP_DB", ""),
+		AdminPassword:    env("TRICKLE_ADMIN_PASSWORD", ""),
+		QueueSize:        8192,
+		BatchSize:        512,
+		FlushInterval:    250 * time.Millisecond,
+		IngestRatePerMin: 120,
+		IngestBurst:      60,
+		MaxInflight:      512,
+	}
+
+	switch c.SaltRotation {
+	case "month", "day", "none":
+	default:
+		return Config{}, fmt.Errorf("config: TRICKLE_SALT_ROTATION must be month, day or none, got %q", c.SaltRotation)
+	}
+
+	var err error
+	if c.TrustedProxies, err = parsePrefixes(env("TRICKLE_TRUSTED_PROXIES", defaultTrustedProxies)); err != nil {
+		return Config{}, err
+	}
+	if c.DisableBotCheck, err = envBool("TRICKLE_DISABLE_BOT_CHECK", false); err != nil {
+		return Config{}, err
+	}
+	if c.IgnoreLocalhost, err = envBool("TRICKLE_IGNORE_LOCALHOST", false); err != nil {
+		return Config{}, err
+	}
+	if c.CookieSecure, err = envBool("TRICKLE_COOKIE_SECURE", false); err != nil {
+		return Config{}, err
+	}
+	if c.QueueSize, err = envInt("TRICKLE_QUEUE_SIZE", c.QueueSize); err != nil {
+		return Config{}, err
+	}
+	if c.BatchSize, err = envInt("TRICKLE_BATCH_SIZE", c.BatchSize); err != nil {
+		return Config{}, err
+	}
+	if c.BatchSize > c.QueueSize {
+		return Config{}, fmt.Errorf("config: TRICKLE_BATCH_SIZE (%d) must not exceed TRICKLE_QUEUE_SIZE (%d)", c.BatchSize, c.QueueSize)
+	}
+	if c.FlushInterval, err = envDuration("TRICKLE_FLUSH_INTERVAL", c.FlushInterval); err != nil {
+		return Config{}, err
+	}
+	if c.IngestRatePerMin, err = envIntMin("TRICKLE_INGEST_RATE_PER_MIN", c.IngestRatePerMin, 0); err != nil {
+		return Config{}, err
+	}
+	if c.IngestBurst, err = envIntMin("TRICKLE_INGEST_BURST", c.IngestBurst, 0); err != nil {
+		return Config{}, err
+	}
+	if c.MaxInflight, err = envIntMin("TRICKLE_MAX_INFLIGHT", c.MaxInflight, 0); err != nil {
+		return Config{}, err
+	}
+	if c.IngestRatePerMin > 0 && c.IngestBurst <= 0 {
+		c.IngestBurst = c.IngestRatePerMin
+	}
+	if c.LogLevel, err = parseLevel(env("TRICKLE_LOG_LEVEL", "info")); err != nil {
+		return Config{}, err
+	}
+
+	return c, nil
+}
+
+// defaultTrustedProxies covers the usual reverse-proxy setups: a proxy on the
+// same host (loopback) or on a private network.
+const defaultTrustedProxies = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+func env(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envBool(key string, fallback bool) (bool, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("config: %s must be a boolean: %w", key, err)
+	}
+	return v, nil
+}
+
+func envInt(key string, fallback int) (int, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: %s must be an integer: %w", key, err)
+	}
+	if v <= 0 {
+		return 0, fmt.Errorf("config: %s must be positive, got %d", key, v)
+	}
+	return v, nil
+}
+
+// envIntMin is envInt for settings where zero is a meaningful value (usually
+// "disable the feature").
+func envIntMin(key string, fallback, min int) (int, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: %s must be an integer: %w", key, err)
+	}
+	if v < min {
+		return 0, fmt.Errorf("config: %s must be at least %d, got %d", key, min, v)
+	}
+	return v, nil
+}
+
+func envDuration(key string, fallback time.Duration) (time.Duration, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: %s must be a duration: %w", key, err)
+	}
+	if v <= 0 {
+		return 0, fmt.Errorf("config: %s must be positive, got %s", key, v)
+	}
+	return v, nil
+}
+
+func parsePrefixes(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(part)
+		if err != nil {
+			return nil, fmt.Errorf("config: invalid trusted proxy %q: %w", part, err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+func parseLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(raw) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("config: unknown log level %q", raw)
+	}
+}

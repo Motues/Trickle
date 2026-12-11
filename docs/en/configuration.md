@@ -1,0 +1,206 @@
+# Configuration
+
+[简体中文](../zh-CN/configuration.md) · **English**
+
+Trickle is configured with environment variables. Two command-line flags
+(`-db` and `-addr`) override the corresponding environment variables; the other
+flags perform one-off administrative actions and exit.
+
+## Environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `TRICKLE_ADDR` | `:3000` | HTTP listen address. Use `127.0.0.1:3000` to bind only loopback. |
+| `TRICKLE_DB` | `data.db` | SQLite database file. The parent directory is created if needed. |
+| `TRICKLE_SECRET` | generated and stored in the database | HMAC key used for session cookies, session IDs, and cache tokens. |
+| `TRICKLE_ADMIN_PASSWORD` | empty | Password used only when the database has no users. Empty means generate a random password and log it once. |
+| `TRICKLE_COOKIE_SECURE` | `false` | Adds `Secure` to the session cookie. Set to `true` behind HTTPS. |
+| `TRICKLE_SALT_ROTATION` | `month` | Visitor identity rotation: `month`, `day`, or `none`. |
+| `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header carrying the client IP behind a reverse proxy. |
+| `TRICKLE_TRUSTED_PROXIES` | loopback and private CIDRs | Comma-separated CIDRs allowed to supply the client IP header. |
+| `TRICKLE_DISABLE_BOT_CHECK` | `false` | Disable user-agent bot filtering. |
+| `TRICKLE_IGNORE_LOCALHOST` | `false` | Drop events from loopback and private source addresses. |
+| `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format GeoIP database (`.mmdb`). |
+| `TRICKLE_QUEUE_SIZE` | `8192` | Maximum number of events waiting for the writer. |
+| `TRICKLE_BATCH_SIZE` | `512` | Maximum events per SQLite transaction. Must not exceed the queue size. |
+| `TRICKLE_FLUSH_INTERVAL` | `250ms` | Maximum time before a partial batch is committed. |
+| `TRICKLE_INGEST_RATE_PER_MIN` | `120` | Per-IP request budget for `/api/send` and `/api/batch`. `0` disables throttling. |
+| `TRICKLE_INGEST_BURST` | `60` | Token-bucket burst for the collection endpoints. `0` reuses the per-minute value. |
+| `TRICKLE_MAX_INFLIGHT` | `512` | Concurrent collection requests; excess requests get `503`. `0` disables the cap. |
+| `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+
+Booleans accept the usual Go/strconv forms: `true`, `false`, `1`, `0`, `t`, `f`.
+An empty value is treated as unset, so leaving a variable empty in Compose uses
+the default.
+
+### `TRICKLE_SECRET`
+
+When empty, Trickle generates a 32-byte random secret on first start and stores
+it in the `app_setting` table. Keeping it stable means sessions and visitor
+identity survive restarts.
+
+If you set `TRICKLE_SECRET` explicitly, it overrides the stored value. It must be
+at least 32 bytes: the secret signs dashboard sessions, so a short or guessable
+value would let anyone forge an administrator cookie, and Trickle refuses to
+start instead of silently accepting one. Changing the effective secret
+invalidates existing dashboard sessions and changes how visitor and session IDs
+are derived, so existing visitors may be counted again. For a normal
+single-instance deployment, leaving it empty is the simplest safe choice.
+
+### `TRICKLE_ADMIN_PASSWORD`
+
+This value is consulted only while there are no rows in `app_user`. After the
+first admin is created, the variable is ignored. To create another admin later:
+
+```bash
+docker compose exec trickle trickle -db /data/data.db -create-user admin2
+```
+
+or, for a native binary:
+
+```bash
+./bin/trickle -db data.db -create-user admin2 -user-password 'a-strong-password'
+```
+
+The command prints the generated password when `-user-password` is omitted.
+
+### `TRICKLE_SALT_ROTATION`
+
+The salt is part of the derived visitor/session identity:
+
+- `month` (default): a new salt each UTC month.
+- `day`: a new salt each UTC day; useful for privacy-sensitive sites but makes
+  month-long unique-visitor counts less meaningful.
+- `none`: one stable salt, so visitor history is continuous.
+
+### `TRICKLE_TRUSTED_PROXIES`
+
+`X-Forwarded-For` can be spoofed by clients. Trickle only uses it when the
+direct peer address belongs to one of these CIDRs. The default is:
+
+```text
+127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+```
+
+This covers a proxy on the same host or on a Docker bridge network. If your
+proxy connects from a public address, add that exact address or network. Do not
+add `0.0.0.0/0`; that trusts every client-supplied header.
+
+Set `TRICKLE_CLIENT_IP_HEADER` when the proxy uses a different header, such as
+`CF-Connecting-IP` behind Cloudflare.
+
+Proxies append the address they connected to, so Trickle reads the forwarding
+header from right to left and uses the first address that is not itself a
+trusted proxy. A client-supplied prefix (`X-Forwarded-For: 1.2.3.4` followed by
+the real address) is therefore ignored, whether the proxy overwrites or appends
+the header. Keep `TRICKLE_TRUSTED_PROXIES` narrow: any address listed there is
+also skipped while scanning the header.
+
+### `TRICKLE_GEOIP_DB`
+
+Point this at a MaxMind-format database. Country, region, and city fields are
+filled in when the database contains them. DB-IP Lite (CC BY 4.0) and GeoLite2
+are both suitable. The file is opened read-only; mount it into the container and
+set the path, for example:
+
+```yaml
+volumes:
+  - ./geoip:/geoip:ro
+environment:
+  TRICKLE_GEOIP_DB: /geoip/dbip-country-lite.mmdb
+```
+
+If the file cannot be opened, Trickle logs a warning and continues without
+GeoIP rather than failing to start. Follow the database's attribution
+requirements when redistributing or publishing derived data.
+
+### `TRICKLE_QUEUE_SIZE`, `TRICKLE_BATCH_SIZE`, `TRICKLE_FLUSH_INTERVAL`
+
+Collection handlers enqueue events into a bounded channel. When the queue is
+full, the HTTP handler waits instead of dropping the event, which applies
+backpressure to the tracker. The writer drains up to `TRICKLE_BATCH_SIZE` events
+or waits at most `TRICKLE_FLUSH_INTERVAL` before committing a transaction.
+
+The defaults (8192 / 512 / 250ms) are appropriate for a personal site. Increase
+the queue for bursty traffic; keep `BATCH_SIZE <= QUEUE_SIZE`.
+
+### `TRICKLE_INGEST_RATE_PER_MIN`, `TRICKLE_INGEST_BURST`, `TRICKLE_MAX_INFLIGHT`
+
+The collection endpoints are public by design, so they are throttled per client
+IP and bounded in concurrency. A request over budget gets `429` with
+`Retry-After`; a request over the in-flight cap gets `503`. A batch is charged
+about one extra token per 25 events on top of the request itself, so a single
+large batch cannot bypass the budget.
+
+The defaults (120/min, burst 60, 512 concurrent) leave normal browsing
+untouched, including several visitors behind one NAT. Raise the budget for very
+active sites or busy shared egress addresses. Set the rate to `0` only when a
+reverse proxy already limits the endpoint.
+
+## Command-line flags
+
+| Flag | Description |
+|---|---|
+| `-db <path>` | Override `TRICKLE_DB`. |
+| `-addr <addr>` | Override `TRICKLE_ADDR`. |
+| `-version` | Print the build version and exit. |
+| `-create-website <name>` | Create a website, print `website_id=<uuid>`, and exit. |
+| `-create-user <name>` | Create an admin user and exit. |
+| `-user-password <password>` | Password for `-create-user`; generated when omitted. |
+| `-migrate-down` | Roll back **all** migrations and exit. Destructive. |
+
+Examples:
+
+```bash
+# Create a site before the first start.
+docker compose run --rm trickle -db /data/data.db -create-website "My Blog"
+
+# Print the running version.
+docker compose exec trickle trickle -version
+
+# Native binary with an explicit database and listen address.
+./bin/trickle -db /var/lib/trickle/data.db -addr 127.0.0.1:3000
+```
+
+`-migrate-down` drops the schema. Back up the database first; there is no undo.
+
+## HTTP behavior
+
+- `TRICKLE_ADDR=:3000` listens on all interfaces. Use `127.0.0.1:3000` when a
+  reverse proxy on the same host is the only client.
+- The server has a 5s read-header timeout, 15s read timeout, 20s write timeout,
+  and 60s idle timeout.
+- On `SIGINT`/`SIGTERM`, it stops accepting requests, drains the ingest queue,
+  checkpoints WAL, and exits. Compose allows 30 seconds for this.
+- `/healthz` returns `200` with version, uptime, database file name, and queue
+  stats when SQLite responds; it returns `503` if the database ping fails.
+
+## Data lifecycle
+
+- Schema migrations run automatically at startup. Back up before upgrading.
+- Timestamps are UTC Unix seconds in SQLite; the dashboard displays them in the
+  website's IANA timezone.
+- Deleting a website is a soft delete: it disappears from the dashboard and API,
+  but its rows remain in the database. There is no automatic purge job in this
+  release.
+- There is no automatic event retention or scheduled backup in this release.
+  Plan external backups and, if required, periodic cleanup. See
+  [Deployment](deployment.md#backup-and-restore).
+- WAL mode requires local disk. Do not put the database on NFS, SMB, or a
+  network block device that does not provide shared-memory semantics.
+- Run exactly one Trickle process per database. Multiple writers are not
+  supported.
+
+## Logging
+
+Logs go to stderr as structured `key=value` text. The default level is `info`.
+The first-run generated password is logged at `warn` so it is easy to find; it is
+never logged again.
+
+```bash
+docker compose logs -f trickle
+```
+
+Use `TRICKLE_LOG_LEVEL=debug` temporarily when diagnosing collection or database
+problems. Debug logs can include request metadata; avoid leaving them enabled on
+a busy public instance.

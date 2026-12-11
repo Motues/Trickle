@@ -1,0 +1,286 @@
+/**
+ * Types mirroring the frozen HTTP contract in docs/api.md.
+ *
+ * Time units are intentionally *not* normalised here:
+ *  - event / session `createdAt` / `lastAt` are unix SECONDS;
+ *  - every range boundary and every series bucket `t` is unix MILLISECONDS.
+ * Formatting helpers in `lib/format.ts` expect milliseconds unless the name says
+ * otherwise (`formatEventTime` takes the raw seconds value).
+ */
+
+export type Unit = 'hour' | 'day' | 'week' | 'month'
+
+export interface User {
+  id: string
+  username: string
+  role: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AuthStatus {
+  authenticated: boolean
+  hasUsers: boolean
+  user?: User
+}
+
+export interface Website {
+  id: string
+  name: string
+  domain: string
+  timezone: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WebsiteWithStats extends Website {
+  pageviews: number
+  visitors: number
+}
+
+export interface WebsiteInput {
+  name: string
+  domain?: string
+  timezone?: string
+}
+
+export interface RangeInfo {
+  startAt: number
+  endAt: number
+  unit: Unit
+  timezone: string
+}
+
+export interface StatsTotals {
+  pageviews: number
+  visitors: number
+  visits: number
+  bounces: number
+  totaltime: number
+}
+
+export interface StatsResponse extends StatsTotals {
+  comparison: StatsTotals | null
+  range: RangeInfo
+}
+
+export interface SeriesPoint {
+  t: number
+  pageviews: number
+  sessions: number
+}
+
+export interface PageviewsResponse {
+  unit: Unit
+  series: SeriesPoint[]
+  range: RangeInfo
+}
+
+export type MetricType =
+  | 'path'
+  | 'entry'
+  | 'exit'
+  | 'referrer'
+  | 'channel'
+  | 'country'
+  | 'region'
+  | 'city'
+  | 'browser'
+  | 'os'
+  | 'device'
+  | 'screen'
+  | 'language'
+  | 'hostname'
+  | 'event'
+  | 'tag'
+  | 'utm_source'
+  | 'utm_medium'
+  | 'utm_campaign'
+  | 'utm_content'
+  | 'utm_term'
+
+export interface MetricValue {
+  value: string
+  count: number
+  visitors: number
+}
+
+export interface MetricsResponse {
+  type: MetricType
+  values: MetricValue[]
+}
+
+export interface EventRecord {
+  id: number
+  websiteId: string
+  sessionId: string
+  visitId: string
+  /** unix seconds */
+  createdAt: number
+  eventType: number
+  urlPath: string
+  urlQuery: string
+  pageTitle: string
+  hostname: string
+  referrerPath: string
+  referrerDomain: string
+  utmSource: string
+  utmMedium: string
+  utmCampaign: string
+  utmContent: string
+  utmTerm: string
+  eventName: string
+  tag: string
+  props: string
+  lcp: number | null
+  inp: number | null
+  cls: number | null
+  fcp: number | null
+  ttfb: number | null
+}
+
+export interface EventsResponse {
+  data: EventRecord[]
+  page: number
+  pageSize: number
+  total: number
+  range: RangeInfo
+}
+
+export interface SessionRow {
+  id: string
+  browser: string
+  os: string
+  device: string
+  screen: string
+  language: string
+  country: string
+  region: string
+  city: string
+  distinctId: string
+  props: string
+  /** unix seconds */
+  createdAt: number
+  /** unix seconds */
+  lastAt: number
+  pageviews: number
+  events: number
+  visits: number
+  duration: number
+}
+
+export interface SessionsResponse {
+  data: SessionRow[]
+  page: number
+  pageSize: number
+  total: number
+  range: RangeInfo
+}
+
+export interface SessionEntity {
+  id: string
+  websiteId: string
+  browser: string
+  os: string
+  device: string
+  screen: string
+  language: string
+  country: string
+  region: string
+  city: string
+  distinctId: string
+  props: string
+  /** unix seconds */
+  createdAt: number
+}
+
+export interface VisitRecord {
+  id: string
+  /** unix seconds */
+  startAt: number
+  /** unix seconds */
+  endAt: number
+  pageviews: number
+  events: number
+  entry: string
+  exit: string
+}
+
+export interface SessionDetail {
+  session: SessionEntity
+  visits: VisitRecord[]
+  /** ascending by createdAt, at most 1000 */
+  events: EventRecord[]
+}
+
+export interface RealtimeResponse {
+  visitors: number
+  pageviews: number
+  series: SeriesPoint[]
+  pages: MetricValue[]
+  referrers: MetricValue[]
+  countries: MetricValue[]
+  /** unix milliseconds */
+  updatedAt: number
+}
+
+/** The filter field whitelist from docs/api.md §3. */
+export type FilterField =
+  | 'path'
+  | 'referrer'
+  | 'channel'
+  | 'country'
+  | 'region'
+  | 'city'
+  | 'browser'
+  | 'os'
+  | 'device'
+  | 'screen'
+  | 'language'
+  | 'hostname'
+  | 'event'
+  | 'tag'
+  | 'utm_source'
+  | 'utm_medium'
+  | 'utm_campaign'
+  | 'utm_content'
+  | 'utm_term'
+
+export type FilterOp = 'eq' | 'neq' | 'contains' | 'in'
+
+export interface Filter {
+  field: FilterField
+  op: FilterOp
+  value: string
+}
+
+/**
+ * Common analytics query parameters (`startAt` / `endAt` / `unit` / `filter` /
+ * `compare`). Every analytics endpoint accepts them.
+ */
+export interface AnalyticsQuery {
+  startAt: number
+  endAt: number
+  unit?: Unit
+  filters?: Filter[]
+  compare?: boolean
+}
+
+export interface MetricsQuery extends AnalyticsQuery {
+  limit?: number
+  offset?: number
+  search?: string
+}
+
+export interface EventsQuery extends AnalyticsQuery {
+  page?: number
+  pageSize?: number
+  search?: string
+  event?: string
+}
+
+export interface SessionsQuery extends AnalyticsQuery {
+  page?: number
+  pageSize?: number
+  search?: string
+}

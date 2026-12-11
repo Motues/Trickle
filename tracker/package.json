@@ -1,0 +1,14 @@
+{
+  "name": "trickle-tracker",
+  "version": "3.5.1",
+  "private": true,
+  "type": "module",
+  "description": "Vendored Umami tracker, bundled for Trickle",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "packageManager": "pnpm@11.28.5"
+}

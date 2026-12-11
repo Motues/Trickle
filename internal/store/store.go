@@ -1,0 +1,348 @@
+// Package store owns the SQLite database: connection pools, migrations and
+// all SQL. It is the only package that talks to the database.
+//
+// Concurrency model:
+//   - exactly one write connection, serialized in Go, so SQLite never has to
+//     resolve a write lock between our own goroutines;
+//   - a small pool of read-only (query_only) connections for dashboards;
+//   - WAL journal + synchronous=NORMAL for throughput.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pressly/goose/v3"
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+
+	"github.com/Motues/trickle/migrations"
+)
+
+// Options tunes the database connections. The zero value is usable via
+// DefaultOptions.
+type Options struct {
+	// ReadConns is the size of the read-only pool.
+	ReadConns int
+	// BusyTimeout bounds how long SQLite waits on a locked database.
+	BusyTimeout time.Duration
+	// CacheSizeKiB is the page cache per connection, in KiB. SQLite's
+	// cache_size pragma is negative to express KiB.
+	CacheSizeKiB int
+	// SkipMigrate is useful for tests that want to exercise migration steps
+	// explicitly.
+	SkipMigrate bool
+}
+
+// DefaultOptions returns the production defaults.
+func DefaultOptions() Options {
+	return Options{
+		ReadConns:    4,
+		BusyTimeout:  5 * time.Second,
+		CacheSizeKiB: 64 * 1024, // 64 MiB
+	}
+}
+
+func (o Options) withDefaults() Options {
+	d := DefaultOptions()
+	if o.ReadConns <= 0 {
+		o.ReadConns = d.ReadConns
+	}
+	if o.BusyTimeout <= 0 {
+		o.BusyTimeout = d.BusyTimeout
+	}
+	if o.CacheSizeKiB <= 0 {
+		o.CacheSizeKiB = d.CacheSizeKiB
+	}
+	return o
+}
+
+// Store is the database handle. Create it with Open and release it with Close.
+type Store struct {
+	path string
+	opts Options
+
+	// w is the single write connection. All writes must go through it.
+	w *sql.DB
+	// r is the read pool. It is opened with query_only so a mistake cannot
+	// corrupt data from a reporting query.
+	r *sql.DB
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Open creates (if needed) and opens the SQLite database at path, applies the
+// schema migrations unless SkipMigrate is set, and opens the read pool.
+//
+// The file lives on local disk. WAL mode requires shared memory between
+// connections, so network filesystems (NFS/SMB) are not supported.
+func Open(path string, opts Options) (*Store, error) {
+	opts = opts.withDefaults()
+
+	if path == "" {
+		return nil, fmt.Errorf("%w: empty database path", ErrInvalid)
+	}
+	if path == ":memory:" {
+		// A per-connection in-memory database would give the writer and the
+		// readers different databases. Tests use temporary files instead.
+		return nil, fmt.Errorf("%w: in-memory databases are not supported", ErrInvalid)
+	}
+
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		// The database holds password hashes and every collected event, so the
+		// directory is private to the service account rather than world
+		// readable.
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("store: create database directory: %w", err)
+		}
+	}
+
+	s := &Store{path: path, opts: opts}
+
+	w, err := sql.Open("sqlite", writeDSN(path, opts))
+	if err != nil {
+		return nil, fmt.Errorf("store: open writer: %w", err)
+	}
+	w.SetMaxOpenConns(1)
+	w.SetMaxIdleConns(1)
+	w.SetConnMaxLifetime(0)
+	s.w = w
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := w.PingContext(ctx); err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("store: ping writer: %w", err)
+	}
+	// Best effort: SQLite creates the file with the process umask, which is
+	// often 0644. Windows and unusual filesystems may not support chmod, and
+	// failing to tighten permissions must not stop the server.
+	_ = os.Chmod(path, 0o600)
+
+	if !opts.SkipMigrate {
+		if err := s.Migrate(ctx); err != nil {
+			_ = w.Close()
+			return nil, err
+		}
+	}
+
+	r, err := sql.Open("sqlite", readDSN(path, opts))
+	if err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("store: open reader: %w", err)
+	}
+	r.SetMaxOpenConns(opts.ReadConns)
+	r.SetMaxIdleConns(opts.ReadConns)
+	r.SetConnMaxLifetime(0)
+	s.r = r
+
+	return s, nil
+}
+
+// WriteDSN builds the connection string used by the single writer. Exposed for
+// tests that want to inspect pragmas.
+func WriteDSN(path string, opts Options) string { return writeDSN(path, opts.withDefaults()) }
+
+func writeDSN(path string, opts Options) string {
+	pragmas := []string{
+		fmt.Sprintf("busy_timeout(%d)", opts.BusyTimeout.Milliseconds()),
+		"foreign_keys(1)",
+		fmt.Sprintf("cache_size(-%d)", opts.CacheSizeKiB),
+		"temp_store(MEMORY)",
+		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+	}
+	return dsn(path, pragmas, "")
+}
+
+func readDSN(path string, opts Options) string {
+	// query_only turns accidental writes on a reporting connection into an
+	// error, while still allowing WAL readers to create the -shm file.
+	pragmas := []string{
+		fmt.Sprintf("busy_timeout(%d)", opts.BusyTimeout.Milliseconds()),
+		"foreign_keys(1)",
+		"cache_size(-8192)",
+		"temp_store(MEMORY)",
+		"query_only(1)",
+	}
+	return dsn(path, pragmas, "")
+}
+
+func dsn(path string, pragmas []string, extra string) string {
+	q := url.Values{}
+	for _, p := range pragmas {
+		q.Add("_pragma", p)
+	}
+	if extra != "" {
+		q.Add("mode", extra)
+	}
+	// SQLite URI filenames are slash separated on every platform.
+	p := strings.ReplaceAll(filepath.ToSlash(path), " ", "%20")
+	return "file:" + p + "?" + q.Encode()
+}
+
+// Path returns the database file path.
+func (s *Store) Path() string { return s.path }
+
+// Writer returns the single write connection. Never write through Reader.
+func (s *Store) Writer() *sql.DB { return s.w }
+
+// Reader returns the read-only pool.
+func (s *Store) Reader() *sql.DB { return s.r }
+
+// Close checkpoints the WAL and closes both pools. It is safe to call twice.
+func (s *Store) Close() error {
+	s.closeOnce.Do(func() {
+		var errs []error
+		if s.w != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// TRUNCATE keeps the -wal file from growing across restarts.
+			_, err := s.w.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+			if err != nil {
+				errs = append(errs, fmt.Errorf("store: checkpoint: %w", err))
+			}
+			cancel()
+		}
+		if s.r != nil {
+			if err := s.r.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("store: close readers: %w", err))
+			}
+		}
+		if s.w != nil {
+			if err := s.w.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("store: close writer: %w", err))
+			}
+		}
+		s.closeErr = errors.Join(errs...)
+	})
+	return s.closeErr
+}
+
+var gooseOnce struct {
+	sync.Once
+	err error
+}
+
+func initGoose() error {
+	gooseOnce.Do(func() {
+		goose.SetLogger(goose.NopLogger())
+		goose.SetBaseFS(migrations.FS)
+		gooseOnce.err = goose.SetDialect("sqlite3")
+	})
+	return gooseOnce.err
+}
+
+// Migrate applies all pending migrations. It is idempotent: running it on an
+// up-to-date database is a no-op.
+func (s *Store) Migrate(ctx context.Context) error {
+	if err := initGoose(); err != nil {
+		return fmt.Errorf("store: init migrations: %w", err)
+	}
+	if err := goose.UpContext(ctx, s.w, "."); err != nil {
+		return fmt.Errorf("store: migrate up: %w", err)
+	}
+	return nil
+}
+
+// MigrateDown rolls every migration back. Only used by tests and by
+// `trickle -migrate-down`, never by the server.
+func (s *Store) MigrateDown(ctx context.Context) error {
+	if err := initGoose(); err != nil {
+		return fmt.Errorf("store: init migrations: %w", err)
+	}
+	if err := goose.DownToContext(ctx, s.w, ".", 0); err != nil {
+		return fmt.Errorf("store: migrate down: %w", err)
+	}
+	return nil
+}
+
+// SchemaVersion reports the current migration version (0 on an empty database).
+func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
+	var exists int
+	err := s.w.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'goose_db_version'`,
+	).Scan(&exists)
+	if err != nil {
+		return 0, fmt.Errorf("store: schema version: %w", err)
+	}
+	if exists == 0 {
+		return 0, nil
+	}
+
+	var version int64
+	err = s.w.QueryRowContext(ctx, `SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version`).Scan(&version)
+	if err != nil {
+		return 0, fmt.Errorf("store: schema version: %w", err)
+	}
+	return version, nil
+}
+
+// Ping verifies the writer connection is alive.
+func (s *Store) Ping(ctx context.Context) error {
+	if err := s.w.PingContext(ctx); err != nil {
+		return fmt.Errorf("store: ping: %w", err)
+	}
+	return nil
+}
+
+// IntegrityCheck runs SQLite's integrity_check and returns nil when the
+// database reports "ok".
+func (s *Store) IntegrityCheck(ctx context.Context) error {
+	var result string
+	if err := s.w.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
+		return fmt.Errorf("store: integrity check: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("store: integrity check failed: %s", result)
+	}
+	return nil
+}
+
+// JournalMode reports the active journal mode, mostly for diagnostics.
+func (s *Store) JournalMode(ctx context.Context) (string, error) {
+	var mode string
+	if err := s.w.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return "", fmt.Errorf("store: journal mode: %w", err)
+	}
+	return mode, nil
+}
+
+// VacuumInto writes a consistent snapshot of the database to dst. The target
+// must not exist.
+func (s *Store) VacuumInto(ctx context.Context, dst string) error {
+	if dst == "" {
+		return fmt.Errorf("%w: empty backup path", ErrInvalid)
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("%w: backup target already exists: %s", ErrConflict, dst)
+	}
+	if dir := filepath.Dir(dst); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("store: create backup directory: %w", err)
+		}
+	}
+	// VACUUM INTO does not accept a bound parameter in all SQLite builds, so
+	// the literal is escaped instead.
+	quoted := "'" + strings.ReplaceAll(dst, "'", "''") + "'"
+	if _, err := s.w.ExecContext(ctx, "VACUUM INTO "+quoted); err != nil {
+		return fmt.Errorf("store: vacuum into: %w", err)
+	}
+	return nil
+}
+
+// IsBusy reports whether err is SQLite's SQLITE_BUSY/locked error.
+func IsBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "sqlite_busy")
+}
