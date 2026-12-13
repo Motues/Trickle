@@ -879,6 +879,36 @@ select.input {
   transform: translateY(-4px);
 }
 
+.locale-menu {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.locale-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  min-width: 156px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.locale-item {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.locale-item svg {
+  color: var(--primary);
+}
+
 .app-main {
   flex: 1;
   display: flex;
@@ -1780,6 +1810,29 @@ select.input {
   outline: none;
   stroke: var(--text);
   stroke-width: 1.2;
+}
+
+/* The nine-dash line is a claim line: a thin stroke over the sea, never a fill,
+   and it must not intercept hover or clicks meant for the countries below. */
+.world-map-sea-line {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* Islets are sub-pixel at world scale, so each group is a dot whose radius is
+   divided by the zoom to stay a constant size on screen. */
+.world-map-island {
+  fill: var(--primary);
+  stroke: var(--surface);
+  stroke-width: 0.6;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .world-map-skeleton {
@@ -2811,6 +2864,16 @@ select.input {
   background: var(--base75);
 }
 
+.login-locale {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .login-card {
   width: min(340px, 100%);
   margin-top: -8vh;
@@ -2939,6 +3002,17 @@ select.input {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
+}
+
+.settings-head > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-head > .badge,
+.settings-head-tools {
+  flex: 0 0 auto;
 }
 
 .settings-head .field-hint {
@@ -2981,6 +3055,387 @@ select.input {
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+
+.geoip-local-form {
+  margin-bottom: 14px;
+}
+
+.geoip-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.geoip-inline .input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+/* The managed database path is long and has no natural wrap points. */
+.geoip-path {
+  grid-column: 1 / -1;
+}
+
+.geoip-path dd {
+  word-break: break-all;
+}
+
+.geoip-progress {
+  margin: 4px 0 18px;
+}
+
+.geoip-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--base200);
+}
+
+.geoip-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.3s ease;
+}
+
+.geoip-progress-fill.is-indeterminate {
+  width: 35%;
+  animation: geoip-progress-slide 1.2s ease-in-out infinite;
+}
+
+.geoip-progress-fill.is-failed {
+  width: 100%;
+  background: var(--danger);
+}
+
+@keyframes geoip-progress-slide {
+  from {
+    margin-left: -35%;
+  }
+  to {
+    margin-left: 100%;
+  }
+}
+
+.geoip-upload {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.geoip-advanced {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+}
+
+.geoip-advanced summary {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.geoip-advanced .geoip-inline {
+  margin-top: 10px;
+}
+
+/* The settings page is split into one section per address, with the section
+   index pinned to the right edge. */
+.settings-page--split {
+  max-width: 1080px;
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 32px;
+  align-items: start;
+}
+
+.settings-main {
+  min-width: 0;
+}
+
+.settings-toc {
+  position: sticky;
+  top: 76px;
+  display: grid;
+  gap: 2px;
+  padding-top: 12px;
+}
+
+.settings-toc-item {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  color: var(--text-muted);
+  text-decoration: none;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.settings-toc-item:hover {
+  background: var(--base100);
+  color: var(--text);
+}
+
+.settings-toc-item.is-active {
+  border-left-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+.settings-toc-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.settings-toc-hint {
+  color: var(--text-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.settings-toc-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.settings-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-notice {
+  margin-top: 18px;
+  margin-bottom: 0;
+}
+
+.geoip-download {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.geoip-download .field-hint {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
+.geoip-resume {
+  margin: -6px 0 14px;
+}
+
+.geoip-update-dot {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.geoip-advanced-row {
+  margin-top: 10px;
+}
+
+@media (max-width: 900px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  /* The index becomes a scrollable strip above the content. */
+  .settings-toc {
+    order: -1;
+    position: static;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    gap: 6px;
+    padding: 0 0 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .settings-toc-item {
+    padding: 8px 8px;
+    border-left: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .settings-toc-item.is-active {
+    border-bottom-color: var(--primary);
+  }
+
+  .settings-toc-hint {
+    display: none;
+  }
+
+  .settings-toc-label {
+    font-size: 12px;
+  }
+}
+
+/* ------------------------------ file drop ------------------------------- */
+
+.file-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--base75);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.file-drop.is-dragging {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.file-drop.is-disabled {
+  opacity: 0.6;
+}
+
+.file-drop-hit {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.file-drop-hit:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.file-drop.is-disabled .file-drop-hit {
+  cursor: not-allowed;
+}
+
+.file-drop-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--base200);
+  color: var(--text-muted);
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.file-drop-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.file-drop.is-dragging .file-drop-icon {
+  background: var(--primary);
+  color: var(--primary-contrast);
+}
+
+.file-drop-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.file-drop-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.file-drop.is-ready .file-drop-title {
+  color: var(--primary);
+}
+
+.file-drop-hint {
+  color: var(--text-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.file-drop-clear {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.file-drop-clear:hover:not(:disabled) {
+  background: var(--base200);
+  color: var(--text);
+}
+
+.file-drop-clear svg {
+  width: 14px;
+  height: 14px;
+}
+
+.file-drop-progress {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.file-drop-progress .geoip-progress-track {
+  flex: 1 1 auto;
+}
+
+.file-drop-progress span {
+  min-width: 3.5em;
+  text-align: right;
 }
 
 .settings-form {

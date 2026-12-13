@@ -44,7 +44,7 @@ function load(force = false): Promise<void> {
       state.items = await api.listWebsites()
       state.loaded = true
     } catch (error) {
-      state.error = errorMessage(error, '站点列表加载失败')
+      state.error = errorMessage(error, 'sites.loadFailed')
     } finally {
       state.loading = false
       listPromise = null
@@ -68,7 +68,7 @@ function ensure(id: string): Promise<void> {
       const index = state.items.findIndex((item) => item.id === website.id)
       if (index >= 0) state.items[index] = { ...state.items[index], ...website }
     } catch (error) {
-      detailErrors[id] = errorMessage(error, '站点不存在或加载失败')
+      detailErrors[id] = errorMessage(error, 'sites.detailFailed')
     } finally {
       pendingDetails.delete(id)
     }

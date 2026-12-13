@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { t } from '../i18n'
 import { themeMode, toggleTheme } from '../lib/theme'
 
 const isDark = computed(() => themeMode.value === 'dark')
-const label = computed(() => (isDark.value ? '切换到浅色模式' : '切换到深色模式'))
+const label = computed(() => (isDark.value ? t('shell.theme.toLight') : t('shell.theme.toDark')))
 </script>
 
 <template>

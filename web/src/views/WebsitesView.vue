@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import CreateSiteDialog from '../components/CreateSiteDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
+import { t } from '../i18n'
 import { formatNumber } from '../lib/format'
 import { navigate } from '../router'
 import { websites } from '../stores/websites'
@@ -22,10 +23,12 @@ function openSite(id: string): void {
   <div class="page">
     <header class="page-head">
       <div>
-        <h1 class="page-title">全部站点</h1>
-        <p class="page-sub">为网站安装一段跟踪代码，即可开始收集访问数据。</p>
+        <h1 class="page-title">{{ t('sites.title') }}</h1>
+        <p class="page-sub">{{ t('sites.subtitle') }}</p>
       </div>
-      <button class="btn btn-primary" type="button" @click="modalOpen = true">新建站点</button>
+      <button class="btn btn-primary" type="button" @click="modalOpen = true">
+        {{ t('shell.newSite') }}
+      </button>
     </header>
 
     <div v-if="websites.state.loading && websites.state.items.length === 0" class="site-table-skeleton">
@@ -40,22 +43,24 @@ function openSite(id: string): void {
 
     <EmptyState
       v-else-if="websites.state.items.length === 0"
-      title="还没有站点"
-      description="新建一个站点，然后把跟踪代码放到网站页面里。"
+      :title="t('sites.emptyTitle')"
+      :description="t('sites.emptyDescription')"
     >
-      <button class="btn btn-primary" type="button" @click="modalOpen = true">新建站点</button>
+      <button class="btn btn-primary" type="button" @click="modalOpen = true">
+        {{ t('shell.newSite') }}
+      </button>
     </EmptyState>
 
     <div v-else class="table-scroll">
       <table class="data-table site-table">
         <thead>
           <tr>
-            <th>名称</th>
-            <th>域名</th>
-            <th>时区</th>
-            <th>今日浏览量</th>
-            <th>今日访客</th>
-            <th>操作</th>
+            <th>{{ t('sites.col.name') }}</th>
+            <th>{{ t('sites.col.domain') }}</th>
+            <th>{{ t('sites.col.timezone') }}</th>
+            <th>{{ t('sites.col.pageviewsToday') }}</th>
+            <th>{{ t('sites.col.visitorsToday') }}</th>
+            <th>{{ t('sites.col.actions') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -65,7 +70,7 @@ function openSite(id: string): void {
             class="clickable-row"
             tabindex="0"
             role="link"
-            :aria-label="`打开站点 ${site.name}`"
+            :aria-label="t('sites.openSiteAria', { name: site.name })"
             @click="openSite(site.id)"
             @keydown.enter.prevent="openSite(site.id)"
             @keydown.space.prevent="openSite(site.id)"
@@ -74,7 +79,7 @@ function openSite(id: string): void {
               <span class="site-name">{{ site.name }}</span>
             </td>
             <td>
-              <span class="site-domain mono">{{ site.domain || '未设置域名' }}</span>
+              <span class="site-domain mono">{{ site.domain || t('sites.noDomain') }}</span>
             </td>
             <td>
               <span class="site-timezone">{{ site.timezone }}</span>
@@ -85,10 +90,10 @@ function openSite(id: string): void {
               <a
                 class="site-action"
                 :href="`#/websites/${site.id}`"
-                :aria-label="`打开 ${site.name}`"
+                :aria-label="t('sites.openAria', { name: site.name })"
                 @click.stop
               >
-                打开 →
+                {{ t('sites.open') }}
               </a>
             </td>
           </tr>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Filter } from '../api/types'
+import { t } from '../i18n'
 import { countryFilterLabel } from '../lib/countries'
-import { FILTER_FIELD_LABELS } from '../lib/metrics'
+import { filterFieldLabel } from '../lib/metrics'
 
 defineProps<{ filters: Filter[] }>()
 
@@ -18,21 +19,23 @@ function valueLabel(filter: Filter): string {
 
 <template>
   <div v-if="filters.length" class="filter-bar">
-    <span class="filter-label">筛选</span>
+    <span class="filter-label">{{ t('components.filters.label') }}</span>
     <ul class="chip-list">
       <li v-for="(filter, index) in filters" :key="`${filter.field}:${filter.value}`" class="chip">
-        <span class="chip-field">{{ FILTER_FIELD_LABELS[filter.field] }}</span>
+        <span class="chip-field">{{ filterFieldLabel(filter.field) }}</span>
         <span class="chip-value">{{ valueLabel(filter) }}</span>
         <button
           class="chip-remove"
           type="button"
-          :aria-label="`移除筛选 ${valueLabel(filter)}`"
+          :aria-label="t('components.filters.remove', { value: valueLabel(filter) })"
           @click="emit('remove', index)"
         >
           ×
         </button>
       </li>
     </ul>
-    <button class="btn btn-ghost btn-sm" type="button" @click="emit('clear')">清除全部</button>
+    <button class="btn btn-ghost btn-sm" type="button" @click="emit('clear')">
+      {{ t('common.clearAll') }}
+    </button>
   </div>
 </template>

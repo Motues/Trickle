@@ -7,13 +7,14 @@ import type {
   PageviewsResponse,
   StatsResponse,
 } from '../api/types'
+import { t } from '../i18n'
 import { isCountryCode, countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import type { Delta } from '../lib/format'
 import { computeDelta, formatDuration, formatNumber, formatRatio } from '../lib/format'
 import type { MapSelection } from '../lib/map'
 import { CHINA_REGIONS } from '../lib/map'
-import { OVERVIEW_METRICS } from '../lib/metrics'
+import { overviewMetrics } from '../lib/metrics'
 import type { OverviewMetric } from '../lib/metrics'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
@@ -51,9 +52,28 @@ const seriesState = reactive<Loadable<PageviewsResponse>>({ loading: true, error
 /** Every country, not just the ten shown in the ranking card, so the map is complete. */
 const mapState = reactive<MetricState>({ loading: true, error: null, values: [] })
 const metricStates = reactive<Record<string, MetricState>>({})
-for (const metric of OVERVIEW_METRICS) {
-  metricStates[metric.type] = { loading: true, error: null, values: [] }
+
+/** Placeholder for the first render, before `load()` registers every metric. */
+const EMPTY_METRIC_STATE: MetricState = { loading: true, error: null, values: [] }
+
+/** Ranking titles follow the active language, so they are rebuilt on a switch. */
+const metrics = computed<readonly OverviewMetric[]>(() => overviewMetrics())
+
+function metricState(type: string): MetricState {
+  let state = metricStates[type]
+  if (!state) {
+    state = { loading: true, error: null, values: [] }
+    metricStates[type] = state
+  }
+  return state
 }
+
+const metricCards = computed(() =>
+  metrics.value.map((metric) => ({
+    metric,
+    state: metricStates[metric.type] ?? EMPTY_METRIC_STATE,
+  })),
+)
 
 const filters = ref<Filter[]>([])
 let requestId = 0
@@ -75,8 +95,8 @@ async function load(): Promise<void> {
   seriesState.error = null
   mapState.loading = true
   mapState.error = null
-  for (const metric of OVERVIEW_METRICS) {
-    const state = metricStates[metric.type]
+  for (const metric of metrics.value) {
+    const state = metricState(metric.type)
     state.loading = true
     state.error = null
   }
@@ -92,20 +112,20 @@ async function load(): Promise<void> {
       mapState.values = response.values
     } catch (error) {
       if (current !== requestId) return
-      mapState.error = errorMessage(error, '地图数据加载失败')
+      mapState.error = errorMessage(error, 'overview.mapLoadFailed')
     } finally {
       if (current === requestId) mapState.loading = false
     }
   })()
-  const metricPromises = OVERVIEW_METRICS.map(async (metric) => {
-    const state = metricStates[metric.type]
+  const metricPromises = metrics.value.map(async (metric) => {
+    const state = metricState(metric.type)
     try {
       const response = await api.metrics(siteId, metric.type, { ...args, limit: 10 })
       if (current !== requestId) return
       state.values = response.values
     } catch (error) {
       if (current !== requestId) return
-      state.error = errorMessage(error, '加载失败')
+      state.error = errorMessage(error, 'overview.metricLoadFailed')
     } finally {
       if (current === requestId) state.loading = false
     }
@@ -114,7 +134,7 @@ async function load(): Promise<void> {
   try {
     statsState.data = await statsPromise
   } catch (error) {
-    if (current === requestId) statsState.error = errorMessage(error, '指标加载失败')
+    if (current === requestId) statsState.error = errorMessage(error, 'overview.statsLoadFailed')
   } finally {
     if (current === requestId) statsState.loading = false
   }
@@ -122,7 +142,7 @@ async function load(): Promise<void> {
   try {
     seriesState.data = await seriesPromise
   } catch (error) {
-    if (current === requestId) seriesState.error = errorMessage(error, '趋势加载失败')
+    if (current === requestId) seriesState.error = errorMessage(error, 'overview.trendLoadFailed')
   } finally {
     if (current === requestId) seriesState.loading = false
   }
@@ -144,31 +164,31 @@ const kpis = computed<KpiItem[]>(() => {
 
   return [
     {
-      label: '页面浏览量',
+      label: t('overview.kpi.pageviews'),
       value: formatNumber(data.pageviews),
       delta: previous ? computeDelta(data.pageviews, previous.pageviews) : null,
       goodWhen: 'up',
     },
     {
-      label: '访客数',
+      label: t('overview.kpi.visitors'),
       value: formatNumber(data.visitors),
       delta: previous ? computeDelta(data.visitors, previous.visitors) : null,
       goodWhen: 'up',
     },
     {
-      label: '访问次数',
+      label: t('overview.kpi.visits'),
       value: formatNumber(data.visits),
       delta: previous ? computeDelta(data.visits, previous.visits) : null,
       goodWhen: 'up',
     },
     {
-      label: '跳出率',
+      label: t('overview.kpi.bounceRate'),
       value: data.visits > 0 ? formatRatio(bounceRate) : '—',
       delta: previousBounceRate !== null ? computeDelta(bounceRate, previousBounceRate) : null,
       goodWhen: 'down',
     },
     {
-      label: '平均停留时长',
+      label: t('overview.kpi.avgDuration'),
       value: formatDuration(averageDuration),
       delta:
         previousAverageDuration !== null
@@ -184,7 +204,10 @@ const showEmptyHint = computed(
   () => statsState.data !== null && statsState.data.pageviews === 0 && filters.value.length === 0,
 )
 
-const countryMetric = OVERVIEW_METRICS.find((metric) => metric.type === 'country')
+function countryMetric(): OverviewMetric | undefined {
+  return metrics.value.find((metric) => metric.type === 'country')
+}
+
 const mapCountries = computed(() => {
   const codes = new Set<string>()
   for (const value of mapState.values) {
@@ -195,25 +218,26 @@ const mapCountries = computed(() => {
   return codes.size
 })
 const mapMeta = computed(() => {
-  if (mapState.loading && mapState.values.length === 0) return '加载中…'
-  if (mapState.error && mapState.values.length === 0) return '加载失败'
-  if (mapCountries.value === 0) return '暂无国家/地区数据'
-  return `${mapCountries.value} 个国家/地区 · 点击可筛选`
+  if (mapState.loading && mapState.values.length === 0) return t('overview.map.loading')
+  if (mapState.error && mapState.values.length === 0) return t('overview.map.failed')
+  if (mapCountries.value === 0) return t('overview.map.empty')
+  return t('overview.map.count', { count: mapCountries.value })
 })
 
 function onMapSelect(selection: MapSelection): void {
-  if (!countryMetric) return
+  const metric = countryMetric()
+  if (!metric) return
   const value =
     selection.op === 'in'
       ? (selection.values ?? [selection.value]).join(',')
       : selection.value
   const exists = filters.value.some(
-    (filter) => filter.field === countryMetric.filterField && filter.value === value,
+    (filter) => filter.field === metric.filterField && filter.value === value,
   )
   if (exists) return
   filters.value = [
     ...filters.value,
-    { field: countryMetric.filterField, op: selection.op, value },
+    { field: metric.filterField, op: selection.op, value },
   ]
   void load()
 }
@@ -266,7 +290,7 @@ onBeforeUnmount(() => {
   <div class="page">
     <ErrorState
       v-if="detailError && !website"
-      title="站点加载失败"
+      :title="t('sites.loadTitle')"
       :message="detailError"
       @retry="retryWebsite"
     />
@@ -274,10 +298,12 @@ onBeforeUnmount(() => {
     <template v-else>
       <div v-if="showEmptyHint" class="notice">
         <div>
-          <p class="notice-title">所选时间范围内还没有数据</p>
-          <p class="notice-text">请确认跟踪代码已安装到站点页面，或切换到其他时间范围。</p>
+          <p class="notice-title">{{ t('overview.empty.title') }}</p>
+          <p class="notice-text">{{ t('overview.empty.description') }}</p>
         </div>
-        <a class="btn btn-sm" :href="`#/websites/${id}/settings`">查看跟踪代码</a>
+        <a class="btn btn-sm" :href="`#/websites/${id}/settings`">
+          {{ t('overview.empty.viewSnippet') }}
+        </a>
       </div>
 
       <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
@@ -287,7 +313,7 @@ onBeforeUnmount(() => {
         :message="statsState.error"
         @retry="load"
       />
-      <section v-else class="kpi-grid" aria-label="关键指标">
+      <section v-else class="kpi-grid" :aria-label="t('overview.kpiAria')">
         <template v-if="kpiLoading">
           <KpiCard v-for="index in 5" :key="`kpi-${index}`" label="" value="" loading />
         </template>
@@ -321,7 +347,7 @@ onBeforeUnmount(() => {
 
       <section class="map-section">
         <div class="section-head">
-          <h2 class="section-title">访客分布</h2>
+          <h2 class="section-title">{{ t('overview.map.title') }}</h2>
           <span class="section-meta">{{ mapMeta }}</span>
         </div>
         <WorldMap
@@ -333,16 +359,16 @@ onBeforeUnmount(() => {
         />
       </section>
 
-      <section class="metric-grid" aria-label="维度明细">
+      <section class="metric-grid" :aria-label="t('overview.breakdownAria')">
         <MetricList
-          v-for="metric in OVERVIEW_METRICS"
-          :key="metric.type"
-          :title="metric.title"
-          :values="metricStates[metric.type].values"
-          :loading="metricStates[metric.type].loading"
-          :error="metricStates[metric.type].error"
-          :value-label="metric.type === 'country' ? countryLabel : undefined"
-          @select="onMetricSelect(metric, $event)"
+          v-for="card in metricCards"
+          :key="card.metric.type"
+          :title="card.metric.title"
+          :values="card.state.values"
+          :loading="card.state.loading"
+          :error="card.state.error"
+          :value-label="card.metric.type === 'country' ? countryLabel : undefined"
+          @select="onMetricSelect(card.metric, $event)"
           @retry="load"
         />
       </section>

@@ -1,4 +1,6 @@
 /** A map click, mapped to the filter it should add. */
+import { t } from '../i18n'
+
 export interface MapSelection {
   value: string
   op: 'eq' | 'in'
@@ -13,8 +15,16 @@ export interface MapSelection {
  */
 export const CHINA_REGIONS = ['TW', 'HK', 'MO'] as const
 export const CHINA_GROUP: readonly string[] = ['CN', ...CHINA_REGIONS]
-export const CHINA_NOTE = '含中国台湾、中国香港、中国澳门'
-export const CHINA_FILTER_LABEL = '中国（含台港澳）'
+
+/** The map tooltip note, in the active language. */
+export function chinaNote(): string {
+  return t('format.chinaNote')
+}
+
+/** Label for the combined CN + TW + HK + MO country filter. */
+export function chinaFilterLabel(): string {
+  return t('format.chinaFilterLabel')
+}
 
 /** True for the CN + TW + HK + MO country filter produced by the map. */
 export function isChinaGroup(values: readonly string[]): boolean {

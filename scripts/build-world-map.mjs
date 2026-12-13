@@ -1,8 +1,20 @@
 #!/usr/bin/env node
-// Builds web/src/assets/world-map.ts: country outlines projected with a plain
-// equirectangular projection (a rectangular plane, no curved graticule),
-// clipped to 84°N..56°S, simplified with Ramer–Douglas–Peucker and normalised
-// to a 1000-unit-wide viewBox.
+// Builds web/src/assets/world-map.ts: country outlines projected with the
+// Miller cylindrical projection, clipped to 84°N..56°S, simplified with
+// Ramer–Douglas–Peucker and normalised to a 1000-unit-wide viewBox.
+//
+// Miller keeps the low latitudes close to plate carrée while compressing the
+// high latitudes, so Greenland and northern Russia no longer dominate the map.
+// Unlike Mercator it does not inflate the poles, which keeps the dashboard map
+// readable without zooming.
+//
+// Besides the country fills the output carries two extra layers that Chinese
+// maps are expected to show over the South China Sea:
+//   - WORLD_MAP_SEA_LINE: the nine-dash line, from Natural Earth's 10m
+//     "admin_0_boundary_lines_maritime_indicator_chn" layer (9 segments).
+//   - WORLD_MAP_ISLANDS: the Paracel/Spratly groups and Scarborough Reef, whose
+//     real outlines are far below one pixel at this scale and are therefore
+//     drawn as small markers.
 //
 //   node scripts/build-world-map.mjs
 //
@@ -10,8 +22,9 @@
 // Singapore, Hong Kong and Macao are absent from the 110m layer (too small), so
 // those three features are read from Natural Earth 50m as a supplement.
 //
-// Set WORLD_MAP_110M / WORLD_MAP_50M to local GeoJSON paths to regenerate
-// offline, for example behind a proxy that blocks Node's HTTPS client.
+// Set WORLD_MAP_110M / WORLD_MAP_50M / WORLD_MAP_10M / WORLD_MAP_CHN_MARITIME to
+// local GeoJSON paths to regenerate offline, for example behind a proxy that
+// blocks Node's HTTPS client.
 //
 // No dependencies outside Node's standard library.
 
@@ -27,8 +40,14 @@ const SOURCE_110M =
   'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson'
 const SOURCE_50M =
   'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson'
+const SOURCE_10M =
+  'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_countries.geojson'
+const SOURCE_CHN_MARITIME =
+  'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_maritime_indicator_chn.geojson'
 const LOCAL_110M = process.env.WORLD_MAP_110M || ''
 const LOCAL_50M = process.env.WORLD_MAP_50M || ''
+const LOCAL_10M = process.env.WORLD_MAP_10M || ''
+const LOCAL_CHN_MARITIME = process.env.WORLD_MAP_CHN_MARITIME || ''
 
 const VIEWBOX_WIDTH = 1000
 const LAT_NORTH = 84
@@ -38,6 +57,20 @@ const SIMPLIFY_TOLERANCE = 0.45
 // dropped, unless they are the country's largest polygon.
 const MIN_ISLAND_BBOX_AREA = 0.08
 const SUPPLEMENT_CODES = ['SG', 'HK', 'MO']
+
+// South China Sea island groups. The 10m layer carries the Paracels inside the
+// China feature and the Spratlys / Scarborough Reef as their own features; all
+// of them are below the island-area threshold, so they become markers instead
+// of fills.
+const SCS_BOX = { west: 105, east: 123, south: 2, north: 18 }
+const SCS_GROUP_LABELS = {
+  CHN: '西沙群岛',
+  PGA: '南沙群岛',
+  SCR: '黄岩岛',
+}
+// Marker radius in viewBox units: ~3px at the dashboard's 940px map width, and
+// it scales with the zoom so the reefs become visible when zoomed in.
+const SCS_MARKER_RADIUS = 3
 
 // ADM0_A3 → ISO 3166-1 alpha-2 fallbacks for features where both ISO_A2 fields
 // are "-99". Natural Earth's ISO_A2_EH already covers France/Norway/Kosovo, but
@@ -122,11 +155,13 @@ async function downloadWithRetry(url, attempts = 3) {
   throw lastError
 }
 
-// Equirectangular (plate carrée): longitude maps linearly to x and latitude
-// linearly to y. The result is a flat rectangle rather than the curved outline
-// of a pseudocylindrical projection; the dashboard adds zoom/pan on top.
+// Miller cylindrical: longitude maps linearly, latitude through
+// 1.25·asinh(tan(0.8φ)). That is the plate carrée shape with the poles pulled
+// in, so the map stays a clean rectangle the dashboard can zoom and pan.
 function project(lon, lat) {
-  return [(lon * Math.PI) / 180, (Math.max(-90, Math.min(90, lat)) * Math.PI) / 180]
+  const clamped = Math.max(-90, Math.min(90, lat))
+  const phi = (clamped * Math.PI) / 180
+  return [(lon * Math.PI) / 180, 1.25 * Math.asinh(Math.tan(0.8 * phi))]
 }
 
 function samePoint(a, b) {
@@ -386,6 +421,81 @@ function addSupplementalFeatures(features, neededCodes) {
   }
 }
 
+function bboxLonLat(ring) {
+  let minLon = Infinity
+  let minLat = Infinity
+  let maxLon = -Infinity
+  let maxLat = -Infinity
+  for (const [lon, lat] of ring) {
+    if (lon < minLon) minLon = lon
+    if (lon > maxLon) maxLon = lon
+    if (lat < minLat) minLat = lat
+    if (lat > maxLat) maxLat = lat
+  }
+  return { minLon, maxLon, minLat, maxLat }
+}
+
+// The reefs of the South China Sea are far smaller than one pixel at this
+// scale, so instead of filling invisible polygons each group collapses into a
+// single marker at the centre of its islets. The China feature carries the
+// Paracels; the Spratlys and Scarborough Reef are separate 10m features.
+function collectIslandGroups(features10m) {
+  const groups = new Map()
+  for (const feature of features10m) {
+    const label = SCS_GROUP_LABELS[feature.properties.ADM0_A3]
+    if (!label || !feature.geometry) continue
+    const polygons =
+      feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates
+    for (const polygon of polygons) {
+      const ring = polygon[0]
+      if (!ring || ring.length < 3) continue
+      const box = bboxLonLat(ring)
+      const inside =
+        box.minLon > SCS_BOX.west &&
+        box.maxLon < SCS_BOX.east &&
+        box.minLat > SCS_BOX.south &&
+        box.maxLat < SCS_BOX.north
+      if (!inside) continue
+      const group = groups.get(label) ?? { label, lon: 0, lat: 0, count: 0 }
+      group.lon += (box.minLon + box.maxLon) / 2
+      group.lat += (box.minLat + box.maxLat) / 2
+      group.count += 1
+      groups.set(label, group)
+    }
+  }
+  return [...groups.values()]
+    .map(group => ({ label: group.label, lon: group.lon / group.count, lat: group.lat / group.count }))
+    .sort((a, b) => b.lat - a.lat)
+}
+
+// The nine-dash line is stored as nine separate LineStrings; keeping them
+// separate subpaths reproduces the dashes without a dash pattern.
+function buildSeaLine(features, toViewBox) {
+  const segments = []
+  for (const feature of features) {
+    if (!feature.geometry || !feature.geometry.coordinates) continue
+    const lines =
+      feature.geometry.type === 'LineString'
+        ? [feature.geometry.coordinates]
+        : feature.geometry.coordinates
+    for (const line of lines) {
+      const points = dedupeConsecutive(
+        line
+          .map(([lon, lat]) => toViewBox(project(lon, lat)))
+          .map(([x, y]) => [roundCoordinate(x), roundCoordinate(y)]),
+      )
+      if (points.length < 2) continue
+      let pathData = `M${formatCoordinate(points[0][0])} ${formatCoordinate(points[0][1])}`
+      for (let i = 1; i < points.length; i += 1) {
+        pathData += `L${formatCoordinate(points[i][0])} ${formatCoordinate(points[i][1])}`
+      }
+      segments.push(pathData)
+    }
+  }
+  if (!segments.length) throw new Error('maritime indicator layer produced no line segments')
+  return segments.join('')
+}
+
 function buildPaths() {
   // Global projected bounds decide the viewBox and the scale.
   let minX = Infinity
@@ -407,7 +517,8 @@ function buildPaths() {
   const scale = VIEWBOX_WIDTH / (maxX - minX)
   const height = Math.ceil((maxY - minY) * scale * 10) / 10
 
-  const transform = ([x, y]) => [(x - minX) * scale, (maxY - y) * scale]
+  const toViewBox = ([x, y]) => [(x - minX) * scale, (maxY - y) * scale]
+  const transform = toViewBox
   const sortedCodes = [...countries.keys()].sort()
   const paths = {}
 
@@ -475,29 +586,67 @@ function buildPaths() {
     paths[code] = subpaths.join('')
   }
 
-  return { paths, viewBox: `0 0 ${VIEWBOX_WIDTH} ${height}` }
+  return { paths, viewBox: `0 0 ${VIEWBOX_WIDTH} ${height}`, toViewBox }
 }
 
-function renderTypeScript(paths, viewBox) {
+function renderTypeScript(paths, seaLine, islands, viewBox) {
   const body = JSON.stringify(paths, null, 2)
+  const islandBody = JSON.stringify(islands, null, 2)
   return [
     '// Generated by scripts/build-world-map.mjs; data: Natural Earth 110m (public domain)',
     '// Do not edit by hand. Regenerate with `node scripts/build-world-map.mjs`.',
     '// SG/HK/MO are supplemented from Natural Earth 50m (omitted by the 110m layer).',
+    '// The nine-dash line comes from Natural Earth 10m admin_0_boundary_lines_maritime_indicator_chn.',
     '// Rings are combined into one path per country; render with fill-rule="evenodd" to keep holes hollow.',
     '',
     `export const WORLD_MAP_VIEWBOX = '${viewBox}'`,
     '',
     'export const WORLD_MAP_PATHS: Readonly<Record<string, string>> = ' + body,
     '',
+    '/** The nine-dash line over the South China Sea. Draw it as a stroke, never filled. */',
+    `export const WORLD_MAP_SEA_LINE = '${seaLine}'`,
+    '',
+    'export interface MapIslandMarker {',
+    '  /** Chinese label shown in the tooltip and the accessible name. */',
+    '  readonly label: string',
+    '  readonly x: number',
+    '  readonly y: number',
+    '  readonly r: number',
+    '}',
+    '',
+    'export const WORLD_MAP_ISLANDS: readonly MapIslandMarker[] = ' + islandBody,
+    '',
   ].join('\n')
 }
 
+// Returns the balanced `open`..`close` slice that starts at or after `from`.
+function sliceBalanced(source, from, open, close) {
+  const start = source.indexOf(open, from)
+  if (start < 0) throw new Error(`cannot find ${open} in output`)
+  let depth = 0
+  let inString = false
+  for (let i = start; i < source.length; i += 1) {
+    const char = source[i]
+    if (inString) {
+      if (char === '\\') i += 1
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') inString = true
+    else if (char === open) depth += 1
+    else if (char === close) {
+      depth -= 1
+      if (depth === 0) return source.slice(start, i + 1)
+    }
+  }
+  throw new Error(`unbalanced ${open} in output`)
+}
+
 function validateOutput(tsSource) {
-  const objectStart = tsSource.indexOf('{')
-  const objectEnd = tsSource.lastIndexOf('}')
-  if (objectStart < 0 || objectEnd <= objectStart) throw new Error('cannot locate path object in output')
-  const parsed = JSON.parse(tsSource.slice(objectStart, objectEnd + 1))
+  const pathsMarker = 'export const WORLD_MAP_PATHS: Readonly<Record<string, string>> = '
+  const pathsAt = tsSource.indexOf(pathsMarker)
+  if (pathsAt < 0) throw new Error('WORLD_MAP_PATHS export not found')
+  const parsed = JSON.parse(sliceBalanced(tsSource, pathsAt, '{', '}'))
   const codes = Object.keys(parsed)
 
   if (codes.join(',') !== [...codes].sort().join(',')) {
@@ -515,7 +664,35 @@ function validateOutput(tsSource) {
 
   const viewBoxMatch = tsSource.match(/WORLD_MAP_VIEWBOX = '([^']+)'/)
   if (!viewBoxMatch) throw new Error('WORLD_MAP_VIEWBOX export not found')
-  return { parsed, codes, viewBox: viewBoxMatch[1] }
+
+  const seaLineMatch = tsSource.match(/WORLD_MAP_SEA_LINE = '([^']*)'/)
+  if (!seaLineMatch) throw new Error('WORLD_MAP_SEA_LINE export not found')
+  const seaLine = seaLineMatch[1]
+  if (!seaLine.startsWith('M')) throw new Error('nine-dash line must start with a move')
+  if (seaLine.includes('Z')) throw new Error('nine-dash line must stay an open path')
+  const dashCount = (seaLine.match(/M/g) || []).length
+  if (dashCount !== 9) throw new Error(`nine-dash line has ${dashCount} segments, want 9`)
+
+  const islandsMarker = 'export const WORLD_MAP_ISLANDS: readonly MapIslandMarker[] = '
+  const islandsAt = tsSource.indexOf(islandsMarker)
+  if (islandsAt < 0) throw new Error('WORLD_MAP_ISLANDS export not found')
+  // Start after the marker: it contains "[]" in the type annotation.
+  const islands = JSON.parse(sliceBalanced(tsSource, islandsAt + islandsMarker.length, '[', ']'))
+  if (!Array.isArray(islands) || islands.length !== Object.keys(SCS_GROUP_LABELS).length) {
+    throw new Error(`expected ${Object.keys(SCS_GROUP_LABELS).length} island markers`)
+  }
+  const [, , viewWidth, viewHeight] = viewBoxMatch[1].split(' ').map(Number)
+  for (const island of islands) {
+    if (typeof island.label !== 'string' || !island.label) throw new Error('island marker without a label')
+    for (const key of ['x', 'y', 'r']) {
+      if (!Number.isFinite(island[key])) throw new Error(`island marker ${island.label} has no numeric ${key}`)
+    }
+    if (island.x < 0 || island.x > viewWidth || island.y < 0 || island.y > viewHeight) {
+      throw new Error(`island marker ${island.label} falls outside the viewBox`)
+    }
+  }
+
+  return { parsed, codes, viewBox: viewBoxMatch[1], seaLine, islands }
 }
 
 async function main() {
@@ -559,14 +736,48 @@ async function main() {
     log(`dropped ${entry.code} ${entry.name}: no geometry inside ${LAT_SOUTH}..${LAT_NORTH}° latitude band`)
   }
 
-  const { paths, viewBox } = buildPaths()
-  const output = renderTypeScript(paths, viewBox)
+  log(LOCAL_10M ? `reading ${LOCAL_10M}` : `downloading ${SOURCE_10M}`)
+  const source10m = JSON.parse(
+    LOCAL_10M ? readFileSync(LOCAL_10M, 'utf8') : await downloadWithRetry(SOURCE_10M),
+  )
+  if (!Array.isArray(source10m.features)) throw new Error('10m source has no features array')
+
+  log(
+    LOCAL_CHN_MARITIME
+      ? `reading ${LOCAL_CHN_MARITIME}`
+      : `downloading ${SOURCE_CHN_MARITIME}`,
+  )
+  const maritime = JSON.parse(
+    LOCAL_CHN_MARITIME
+      ? readFileSync(LOCAL_CHN_MARITIME, 'utf8')
+      : await downloadWithRetry(SOURCE_CHN_MARITIME),
+  )
+  if (!Array.isArray(maritime.features)) throw new Error('maritime indicator source has no features array')
+
+  const { paths, viewBox, toViewBox } = buildPaths()
+  const seaLine = buildSeaLine(maritime.features, toViewBox)
+  const islands = collectIslandGroups(source10m.features).map(group => {
+    const [x, y] = toViewBox(project(group.lon, group.lat))
+    return {
+      label: group.label,
+      x: roundCoordinate(x),
+      y: roundCoordinate(y),
+      r: SCS_MARKER_RADIUS,
+    }
+  })
+  const output = renderTypeScript(paths, seaLine, islands, viewBox)
 
   mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true })
   writeFileSync(OUTPUT_FILE, output, 'utf8')
 
   const written = readFileSync(OUTPUT_FILE, 'utf8')
-  const { parsed, codes, viewBox: verifiedViewBox } = validateOutput(written)
+  const {
+    parsed,
+    codes,
+    viewBox: verifiedViewBox,
+    seaLine: verifiedSeaLine,
+    islands: verifiedIslands,
+  } = validateOutput(written)
   const bytes = Buffer.byteLength(written, 'utf8')
 
   const reduction = stats.pointsBefore
@@ -582,13 +793,15 @@ async function main() {
   log(`dropped/degenerate rings: ${stats.degenerateRings}`)
   log(`simplified points: ${reduction}`)
   log(`supplemented: ${stats.supplemented.length ? stats.supplemented.join(', ') : 'none'}`)
+  log(`nine-dash line: ${(verifiedSeaLine.match(/M/g) || []).length} segments`)
+  log(`island markers: ${verifiedIslands.map(island => `${island.label} (${island.x}, ${island.y})`).join(', ')}`)
   log(`wrote ${path.relative(ROOT, OUTPUT_FILE)}`)
 
   if (bytes > 180 * 1024) throw new Error(`output is ${bytes} bytes, over the 180 KiB budget`)
   if (bytes > 150 * 1024) log(`WARNING: output is over the 150 KiB target (${(bytes / 1024).toFixed(1)} KiB)`)
   if (codes.length !== Object.keys(parsed).length) throw new Error('duplicate country codes in output')
 
-  log('OK: all required country paths present, no AQ')
+  log('OK: all required country paths present, nine-dash line and island markers emitted, no AQ')
 }
 
 main().catch(error => {

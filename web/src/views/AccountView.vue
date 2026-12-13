@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
+import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime } from '../lib/format'
 import { toast } from '../lib/toast'
@@ -36,18 +37,18 @@ const memberSince = computed(() => {
 const roleLabel = computed(() => {
   const role = auth.state.user?.role
   if (!role) return ''
-  return role === 'admin' ? '管理员' : role
+  return role === 'admin' ? t('account.role.admin') : role
 })
 
 async function saveProfile(): Promise<void> {
   if (profileSaving.value) return
   const next = profileForm.username.trim()
   if (!next) {
-    profileError.value = '用户名不能为空'
+    profileError.value = t('account.username.empty')
     return
   }
   if (next === username.value) {
-    profileError.value = '用户名没有变化'
+    profileError.value = t('account.username.unchanged')
     return
   }
   profileSaving.value = true
@@ -55,9 +56,9 @@ async function saveProfile(): Promise<void> {
   try {
     const user = await api.updateUsername(next)
     auth.setUser(user)
-    toast.success('用户名已更新，其他设备的登录已失效')
+    toast.success(t('account.username.updated'))
   } catch (error) {
-    profileError.value = errorMessage(error, '用户名修改失败')
+    profileError.value = errorMessage(error, 'account.username.saveFailed')
   } finally {
     profileSaving.value = false
   }
@@ -66,15 +67,15 @@ async function saveProfile(): Promise<void> {
 async function savePassword(): Promise<void> {
   if (passwordSaving.value) return
   if (!passwordForm.current) {
-    passwordError.value = '请输入当前密码'
+    passwordError.value = t('account.password.currentRequired')
     return
   }
   if (passwordForm.next.length < 8) {
-    passwordError.value = '新密码至少需要 8 个字符'
+    passwordError.value = t('account.password.tooShort')
     return
   }
   if (passwordForm.next !== passwordForm.confirm) {
-    passwordError.value = '两次输入的新密码不一致'
+    passwordError.value = t('account.password.mismatch')
     return
   }
   passwordSaving.value = true
@@ -84,9 +85,9 @@ async function savePassword(): Promise<void> {
     passwordForm.current = ''
     passwordForm.next = ''
     passwordForm.confirm = ''
-    toast.success('密码已更新，其他设备的登录已失效')
+    toast.success(t('account.password.updated'))
   } catch (error) {
-    passwordError.value = errorMessage(error, '密码修改失败')
+    passwordError.value = errorMessage(error, 'account.password.saveFailed')
   } finally {
     passwordSaving.value = false
   }
@@ -97,22 +98,22 @@ async function savePassword(): Promise<void> {
   <div class="page settings-page account-page">
     <header class="page-head">
       <div>
-        <h1 class="page-title">账户设置</h1>
-        <p class="page-sub">管理登录用户名与密码。修改后本浏览器会保持登录，其他设备需要重新登录。</p>
+        <h1 class="page-title">{{ t('account.title') }}</h1>
+        <p class="page-sub">{{ t('account.sub') }}</p>
       </div>
     </header>
 
     <section class="settings-section">
       <header class="settings-head">
         <div>
-          <h2 class="section-title">用户名</h2>
-          <p class="field-hint">用户名用于登录，可与显示名称不同；修改不影响已有统计数据。</p>
+          <h2 class="section-title">{{ t('account.username.title') }}</h2>
+          <p class="field-hint">{{ t('account.username.hint') }}</p>
         </div>
       </header>
       <div class="settings-body">
         <form class="settings-form" @submit.prevent="saveProfile">
           <label class="field">
-            <span class="field-label">用户名</span>
+            <span class="field-label">{{ t('account.username.label') }}</span>
             <input
               v-model="profileForm.username"
               class="input"
@@ -127,14 +128,16 @@ async function savePassword(): Promise<void> {
 
           <div class="form-actions">
             <button class="btn btn-primary" type="submit" :disabled="profileSaving || !profileDirty">
-              {{ profileSaving ? '保存中…' : '保存用户名' }}
+              {{ profileSaving ? t('common.saving') : t('account.username.save') }}
             </button>
           </div>
         </form>
 
         <div class="meta-footer">
-          <span v-if="roleLabel">角色：{{ roleLabel }}</span>
-          <span class="meta-time">{{ memberSince ? `创建于 ${memberSince}` : '' }}</span>
+          <span v-if="roleLabel">{{ t('account.role', { role: roleLabel }) }}</span>
+          <span class="meta-time">{{
+            memberSince ? t('account.memberSince', { time: memberSince }) : ''
+          }}</span>
         </div>
       </div>
     </section>
@@ -142,14 +145,14 @@ async function savePassword(): Promise<void> {
     <section class="settings-section">
       <header class="settings-head">
         <div>
-          <h2 class="section-title">修改密码</h2>
-          <p class="field-hint">新密码至少 8 个字符。修改成功后，其他浏览器上的会话会立即失效。</p>
+          <h2 class="section-title">{{ t('account.password.title') }}</h2>
+          <p class="field-hint">{{ t('account.password.hint') }}</p>
         </div>
       </header>
       <div class="settings-body">
         <form class="settings-form" @submit.prevent="savePassword">
           <label class="field">
-            <span class="field-label">当前密码</span>
+            <span class="field-label">{{ t('account.password.current') }}</span>
             <input
               v-model="passwordForm.current"
               class="input"
@@ -158,7 +161,7 @@ async function savePassword(): Promise<void> {
             />
           </label>
           <label class="field">
-            <span class="field-label">新密码</span>
+            <span class="field-label">{{ t('account.password.next') }}</span>
             <input
               v-model="passwordForm.next"
               class="input"
@@ -167,7 +170,7 @@ async function savePassword(): Promise<void> {
             />
           </label>
           <label class="field">
-            <span class="field-label">确认新密码</span>
+            <span class="field-label">{{ t('account.password.confirm') }}</span>
             <input
               v-model="passwordForm.confirm"
               class="input"
@@ -184,7 +187,7 @@ async function savePassword(): Promise<void> {
               type="submit"
               :disabled="passwordSaving || !passwordForm.current || !passwordForm.next"
             >
-              {{ passwordSaving ? '保存中…' : '更新密码' }}
+              {{ passwordSaving ? t('common.saving') : t('account.password.save') }}
             </button>
           </div>
         </form>

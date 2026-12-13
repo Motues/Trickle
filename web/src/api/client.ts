@@ -6,6 +6,7 @@ import type {
   GeoIPSettings,
   GeoIPSettingsInput,
   GeoIPTestResult,
+  GeoIPLocalStatus,
   MetricType,
   MetricsQuery,
   MetricsResponse,
@@ -20,6 +21,7 @@ import type {
   WebsiteInput,
   WebsiteWithStats,
 } from './types'
+import { t } from '../i18n'
 
 /**
  * The backend requires this header on every mutating admin request (CSRF
@@ -94,7 +96,7 @@ function extractError(payload: unknown): ParsedError {
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
-  let message = `请求失败（HTTP ${response.status}）`
+  let message = t('errors.httpStatus', { status: response.status })
   let code = String(response.status)
   try {
     const parsed = extractError(await response.json())
@@ -111,6 +113,20 @@ async function toApiError(response: Response): Promise<ApiError> {
     code,
     Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
   )
+}
+
+/** Builds the ApiError for a failed XHR upload from its response body. */
+function uploadFailure(xhr: XMLHttpRequest): ApiError {
+  let message = t('errors.httpStatus', { status: xhr.status })
+  let code = String(xhr.status)
+  try {
+    const parsed = extractError(JSON.parse(xhr.responseText) as unknown)
+    if (parsed.message) message = parsed.message
+    if (parsed.code) code = parsed.code
+  } catch {
+    // Non-JSON body (reverse proxy error page); keep the HTTP text.
+  }
+  return new ApiError(message, xhr.status, code)
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -132,7 +148,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   try {
     response = await fetch(path + buildQuery(options.query ?? {}), init)
   } catch {
-    throw new ApiError('无法连接服务器，请确认 Trickle 服务正在运行。', 0, 'network')
+    throw new ApiError(t('errors.network'), 0, 'network')
   }
 
   if (response.status === 401) {
@@ -199,6 +215,75 @@ export const api = {
     return request<GeoIPTestResult>('/api/settings/geoip/test', {
       method: 'POST',
       body: { ip },
+    })
+  },
+
+  // -- local city database -------------------------------------------------
+  geoipLocal(): Promise<GeoIPLocalStatus> {
+    return request<GeoIPLocalStatus>('/api/settings/geoip/local')
+  },
+  /** Probes the newest published release end to end; `refresh` skips the cache. */
+  checkGeoipLatest(refresh = false): Promise<GeoIPLocalStatus> {
+    return request<GeoIPLocalStatus>(
+      `/api/settings/geoip/local/latest${refresh ? '?refresh=1' : ''}`,
+    )
+  },
+  updateGeoipLocalSource(urlTemplate: string): Promise<GeoIPLocalStatus> {
+    return request<GeoIPLocalStatus>('/api/settings/geoip/local/source', {
+      method: 'PUT',
+      body: { urlTemplate },
+    })
+  },
+  /** Starts a download; `force` re-downloads the release already mounted. */
+  downloadGeoipLocal(month?: string, force = false): Promise<GeoIPLocalStatus> {
+    return request<GeoIPLocalStatus>('/api/settings/geoip/local/download', {
+      method: 'POST',
+      body: { ...(month ? { month } : {}), ...(force ? { force: true } : {}) },
+    })
+  },
+  removeGeoipLocal(): Promise<GeoIPLocalStatus> {
+    return request<GeoIPLocalStatus>('/api/settings/geoip/local/remove', { method: 'POST' })
+  },
+  /**
+   * Multipart upload of a local MaxMind file. `request()` only speaks JSON and
+   * cannot report progress, so this uses XHR and forwards upload events.
+   */
+  uploadGeoipLocal(
+    file: File,
+    onProgress?: (loaded: number, total: number) => void,
+    signal?: AbortSignal,
+  ): Promise<GeoIPLocalStatus> {
+    const body = new FormData()
+    body.append('file', file)
+
+    return new Promise<GeoIPLocalStatus>((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/api/settings/geoip/local/upload')
+      xhr.setRequestHeader('Accept', 'application/json')
+      xhr.setRequestHeader(CLIENT_HEADER, CLIENT_VALUE)
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress?.(event.loaded, event.total)
+      }
+      xhr.onload = () => {
+        if (xhr.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const status = xhr.responseText
+              ? (JSON.parse(xhr.responseText) as GeoIPLocalStatus)
+              : (undefined as unknown as GeoIPLocalStatus)
+            resolve(status)
+          } catch {
+            reject(new ApiError(t('errors.invalidResponse'), xhr.status, 'invalid_response'))
+          }
+          return
+        }
+        reject(uploadFailure(xhr))
+      }
+      xhr.onerror = () =>
+        reject(new ApiError(t('errors.network'), 0, 'network'))
+      xhr.onabort = () => reject(new ApiError(t('errors.uploadCanceled'), 0, 'aborted'))
+      signal?.addEventListener('abort', () => xhr.abort(), { once: true })
+      xhr.send(body)
     })
   },
 

@@ -1,0 +1,74 @@
+import { commonZh } from './zh-CN/common'
+import { authZh } from './zh-CN/auth'
+import { shellZh } from './zh-CN/shell'
+import { sitesZh } from './zh-CN/sites'
+import { siteSettingsZh } from './zh-CN/siteSettings'
+import { overviewZh } from './zh-CN/overview'
+import { realtimeZh } from './zh-CN/realtime'
+import { eventsZh } from './zh-CN/events'
+import { sessionsZh } from './zh-CN/sessions'
+import { systemSettingsZh } from './zh-CN/systemSettings'
+import { accountZh } from './zh-CN/account'
+import { componentsZh } from './zh-CN/components'
+import { dateRangeZh } from './zh-CN/dateRange'
+import { errorsZh } from './zh-CN/errors'
+import { formatZh } from './zh-CN/format'
+
+import { commonEn } from './en/common'
+import { authEn } from './en/auth'
+import { shellEn } from './en/shell'
+import { sitesEn } from './en/sites'
+import { siteSettingsEn } from './en/siteSettings'
+import { overviewEn } from './en/overview'
+import { realtimeEn } from './en/realtime'
+import { eventsEn } from './en/events'
+import { sessionsEn } from './en/sessions'
+import { systemSettingsEn } from './en/systemSettings'
+import { accountEn } from './en/account'
+import { componentsEn } from './en/components'
+import { dateRangeEn } from './en/dateRange'
+import { errorsEn } from './en/errors'
+import { formatEn } from './en/format'
+
+/**
+ * The Simplified Chinese catalog is the source of truth: every other locale is
+ * typed against its key union, so a missing or misspelled translation is a
+ * compile error instead of an untranslated label at runtime.
+ */
+export const zhCN = {
+  ...commonZh,
+  ...authZh,
+  ...shellZh,
+  ...sitesZh,
+  ...siteSettingsZh,
+  ...overviewZh,
+  ...realtimeZh,
+  ...eventsZh,
+  ...sessionsZh,
+  ...systemSettingsZh,
+  ...accountZh,
+  ...componentsZh,
+  ...dateRangeZh,
+  ...errorsZh,
+  ...formatZh,
+}
+
+export type MessageKey = keyof typeof zhCN
+
+export const en: Record<MessageKey, string> = {
+  ...commonEn,
+  ...authEn,
+  ...shellEn,
+  ...sitesEn,
+  ...siteSettingsEn,
+  ...overviewEn,
+  ...realtimeEn,
+  ...eventsEn,
+  ...sessionsEn,
+  ...systemSettingsEn,
+  ...accountEn,
+  ...componentsEn,
+  ...dateRangeEn,
+  ...errorsEn,
+  ...formatEn,
+}

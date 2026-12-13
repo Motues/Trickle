@@ -1,5 +1,7 @@
 /** Local-time helpers for the custom date range picker. */
 
+import { locale, localeTag } from '../i18n'
+
 export interface CalendarCell {
   date: Date
   key: string
@@ -122,5 +124,16 @@ export function monthMatrix(month: Date): CalendarCell[] {
 }
 
 export function monthTitle(date: Date): string {
-  return `${date.getFullYear()}年${date.getMonth() + 1}月`
+  try {
+    return new Intl.DateTimeFormat(localeTag(), { year: 'numeric', month: 'long' }).format(date)
+  } catch {
+    return `${date.getFullYear()}-${date.getMonth() + 1}`
+  }
+}
+
+/** Monday-first weekday headings for the calendar grid. */
+export function weekdayLabels(): readonly string[] {
+  return locale.value === 'en'
+    ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+    : ['一', '二', '三', '四', '五', '六', '日']
 }

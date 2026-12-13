@@ -1,4 +1,6 @@
 import type { FilterField, MetricType } from '../api/types'
+import type { MessageKey } from '../i18n'
+import { t } from '../i18n'
 
 export interface OverviewMetric {
   type: MetricType
@@ -12,39 +14,52 @@ export interface OverviewMetric {
  * absent because the API does not accept them as filter fields. The order also
  * drives the two/three/three/two column rhythm of the ranking grid.
  */
-export const OVERVIEW_METRICS: readonly OverviewMetric[] = [
-  { type: 'path', title: '页面', filterField: 'path' },
-  { type: 'referrer', title: '来源', filterField: 'referrer' },
-  { type: 'browser', title: '浏览器', filterField: 'browser' },
-  { type: 'os', title: '操作系统', filterField: 'os' },
-  { type: 'device', title: '设备', filterField: 'device' },
-  { type: 'country', title: '国家/地区', filterField: 'country' },
-  { type: 'region', title: '地区', filterField: 'region' },
-  { type: 'city', title: '城市', filterField: 'city' },
-  { type: 'channel', title: '渠道', filterField: 'channel' },
-  { type: 'event', title: '自定义事件', filterField: 'event' },
+const METRIC_DEFINITIONS: readonly { type: MetricType; labelKey: MessageKey; filterField: FilterField }[] = [
+  { type: 'path', labelKey: 'metrics.path', filterField: 'path' },
+  { type: 'referrer', labelKey: 'metrics.referrer', filterField: 'referrer' },
+  { type: 'browser', labelKey: 'metrics.browser', filterField: 'browser' },
+  { type: 'os', labelKey: 'metrics.os', filterField: 'os' },
+  { type: 'device', labelKey: 'metrics.device', filterField: 'device' },
+  { type: 'country', labelKey: 'metrics.country', filterField: 'country' },
+  { type: 'region', labelKey: 'metrics.region', filterField: 'region' },
+  { type: 'city', labelKey: 'metrics.city', filterField: 'city' },
+  { type: 'channel', labelKey: 'metrics.channel', filterField: 'channel' },
+  { type: 'event', labelKey: 'metrics.customEvent', filterField: 'event' },
 ]
 
-export const FILTER_FIELD_LABELS: Record<FilterField, string> = {
-  path: '页面',
-  referrer: '来源',
-  channel: '渠道',
-  country: '国家/地区',
-  region: '地区',
-  city: '城市',
-  browser: '浏览器',
-  os: '操作系统',
-  device: '设备',
-  screen: '屏幕',
-  language: '语言',
-  hostname: '主机名',
-  event: '事件',
-  tag: '标签',
-  utm_source: 'UTM 来源',
-  utm_medium: 'UTM 媒介',
-  utm_campaign: 'UTM 活动',
-  utm_content: 'UTM 内容',
-  utm_term: 'UTM 关键词',
+/** Built lazily so ranking titles follow the active language. */
+export function overviewMetrics(): readonly OverviewMetric[] {
+  return METRIC_DEFINITIONS.map((item) => ({
+    type: item.type,
+    title: t(item.labelKey),
+    filterField: item.filterField,
+  }))
+}
+
+const FILTER_FIELD_KEYS: Record<FilterField, MessageKey> = {
+  path: 'metrics.path',
+  referrer: 'metrics.referrer',
+  channel: 'metrics.channel',
+  country: 'metrics.country',
+  region: 'metrics.region',
+  city: 'metrics.city',
+  browser: 'metrics.browser',
+  os: 'metrics.os',
+  device: 'metrics.device',
+  screen: 'metrics.screen',
+  language: 'metrics.language',
+  hostname: 'metrics.hostname',
+  event: 'metrics.event',
+  tag: 'metrics.tag',
+  utm_source: 'metrics.utmSource',
+  utm_medium: 'metrics.utmMedium',
+  utm_campaign: 'metrics.utmCampaign',
+  utm_content: 'metrics.utmContent',
+  utm_term: 'metrics.utmTerm',
+}
+
+export function filterFieldLabel(field: FilterField): string {
+  return t(FILTER_FIELD_KEYS[field])
 }
 
 /** Placeholder values returned by the API cannot be used as exact filters. */

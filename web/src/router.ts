@@ -22,6 +22,10 @@ export interface RouteLocation {
 
 const SITE_SECTIONS: readonly RouteName[] = ['realtime', 'events', 'sessions', 'settings']
 
+/** The instance settings page is split into one address per section. */
+export const SETTINGS_SECTIONS = ['provider', 'local', 'test'] as const
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
+
 function readPath(): string {
   const raw = window.location.hash.replace(/^#/, '')
   if (!raw) return '/'
@@ -35,7 +39,18 @@ function matchPath(path: string): RouteLocation {
   if (path === '/login') return { name: 'login', path, params: {} }
   if (path === '/') return { name: 'websites', path, params: {} }
   if (path === '/account') return { name: 'account', path, params: {} }
-  if (path === '/settings') return { name: 'system-settings', path, params: {} }
+  if (path === '/settings') {
+    return { name: 'system-settings', path, params: { section: 'provider' } }
+  }
+
+  const settingsMatch = /^\/settings\/([a-z-]+)$/.exec(path)
+  if (settingsMatch) {
+    const section = settingsMatch[1]
+    if ((SETTINGS_SECTIONS as readonly string[]).includes(section)) {
+      return { name: 'system-settings', path, params: { section } }
+    }
+    return { name: 'not-found', path, params: {} }
+  }
 
   const sectionMatch = /^\/websites\/([^/]+)\/([a-z-]+)$/.exec(path)
   if (sectionMatch) {

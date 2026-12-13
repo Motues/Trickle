@@ -6,6 +6,41 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The dashboard is now available in English as well as Simplified Chinese. The
+  first visit follows the browser language, a language menu in the top bar (and
+  on the sign-in page) switches instantly, and the choice is remembered per
+  browser. Numbers, compact chart labels, month and weekday headings, country
+  names, and dashboard-side error messages follow the active language.
+- System settings live in the top bar next to the websites tab rather than in
+  the account menu.
+- The world map projects with Miller cylindrical instead of plate carrée, so
+  high latitudes are no longer stretched.
+- The world map carries the South China Sea nine-dash line, and the Paracel /
+  Spratly groups and Scarborough Reef are marked as points.
+- System settings can download the DB-IP Lite City database (~60 MB) and mount
+  it automatically, upload an offline `.mmdb`/`.mmdb.gz` file, point the
+  download at a mirror, and remove the managed copy again. Lookups switch over
+  without a restart and the database survives restarts.
+- System settings checks the newest published release (`GET
+  /api/settings/geoip/local/latest`), shows the installed and latest month, and
+  skips the download when the mounted copy is already current. `force` on
+  `POST /api/settings/geoip/local/download` re-downloads anyway.
+- Interrupted city-database downloads resume with a `Range` request instead of
+  starting over; the page offers "continue" with the bytes already on disk.
+- The offline upload uses a drag-and-drop area with file name, size, upload
+  progress, and a cancel button.
+
+### Changed
+
+- `TRICKLE_GEOIP_DIR` (default `geoip/` next to the database) sets where the
+  managed city database is stored. Startup precedence is `TRICKLE_GEOIP_DB`,
+  then the managed copy, then the embedded country database.
+- The system settings page is split into three sections (`#/settings/provider`,
+  `#/settings/local`, `#/settings/test`) with an index pinned to the right edge
+  instead of one long page.
+
 ## [0.1.2] - 2026-12-13
 
 ### Added

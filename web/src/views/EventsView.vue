@@ -6,6 +6,7 @@ import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime, formatDateTimeShort, formatEventTime, formatNumber } from '../lib/format'
 import { currentRange } from '../lib/range'
@@ -76,7 +77,7 @@ async function load(): Promise<void> {
       if (response.total > 0) void load()
     }
   } catch (err) {
-    if (current === requestId) error.value = errorMessage(err, '事件加载失败')
+    if (current === requestId) error.value = errorMessage(err, 'events.loadFailed')
   } finally {
     if (current === requestId) loading.value = false
   }
@@ -99,10 +100,10 @@ function retrySite(): void {
 }
 
 function eventTypeLabel(type: number): string {
-  if (type === 1) return '页面浏览'
-  if (type === 2) return '自定义事件'
-  if (type === 5) return '性能'
-  return `类型 ${type}`
+  if (type === 1) return t('events.typePageview')
+  if (type === 2) return t('events.typeCustom')
+  if (type === 5) return t('events.typePerformance')
+  return t('events.typeOther', { type })
 }
 
 function prettyProps(raw: string): string {
@@ -120,11 +121,11 @@ const eventUtm = computed(() => {
   const event = selected.value
   if (!event) return []
   return [
-    { label: 'UTM 来源', value: event.utmSource || '—' },
-    { label: 'UTM 媒介', value: event.utmMedium || '—' },
-    { label: 'UTM 活动', value: event.utmCampaign || '—' },
-    { label: 'UTM 内容', value: event.utmContent || '—' },
-    { label: 'UTM 关键词', value: event.utmTerm || '—' },
+    { label: t('events.utmSource'), value: event.utmSource || '—' },
+    { label: t('events.utmMedium'), value: event.utmMedium || '—' },
+    { label: t('events.utmCampaign'), value: event.utmCampaign || '—' },
+    { label: t('events.utmContent'), value: event.utmContent || '—' },
+    { label: t('events.utmTerm'), value: event.utmTerm || '—' },
   ]
 })
 
@@ -170,7 +171,7 @@ onBeforeUnmount(() => {
   <div class="page">
     <ErrorState
       v-if="detailError && !loading && rows.length === 0"
-      title="站点加载失败"
+      :title="t('events.siteLoadFailed')"
       :message="detailError"
       @retry="retrySite"
     />
@@ -178,7 +179,7 @@ onBeforeUnmount(() => {
     <template v-else>
       <div class="list-toolbar">
         <label class="search-field">
-          <span class="sr-only">搜索</span>
+          <span class="sr-only">{{ t('common.search') }}</span>
           <svg
             class="search-icon"
             viewBox="0 0 24 24"
@@ -197,33 +198,37 @@ onBeforeUnmount(() => {
             v-model="searchInput"
             class="input search-input"
             type="search"
-            placeholder="搜索路径、标题、事件名或来源"
+            :placeholder="t('events.searchPlaceholder')"
             @keydown.enter.prevent="applySearch"
           />
         </label>
 
         <label class="filter-field">
-          <span class="field-inline-label">事件名</span>
+          <span class="field-inline-label">{{ t('events.eventNameFilter') }}</span>
           <input
             v-model="eventInput"
             class="input"
             type="text"
-            placeholder="精确匹配，例如 signup"
+            :placeholder="t('events.eventNamePlaceholder')"
             spellcheck="false"
             @keydown.enter.prevent="applySearch"
           />
         </label>
 
-        <button class="btn" type="button" @click="applySearch">查询</button>
+        <button class="btn" type="button" @click="applySearch">
+          {{ t('events.searchAction') }}
+        </button>
         <button v-if="hasFilters" class="btn btn-ghost" type="button" @click="resetAll">
-          清除筛选
+          {{ t('events.clearFilters') }}
         </button>
       </div>
 
       <section class="list-section">
         <header class="list-header">
-          <h2 class="section-title">事件</h2>
-          <span class="section-meta num">{{ formatNumber(total) }} 条</span>
+          <h2 class="section-title">{{ t('events.title') }}</h2>
+          <span class="section-meta num">
+            {{ t('events.total', { count: formatNumber(total) }) }}
+          </span>
         </header>
 
         <div v-if="loading && rows.length === 0" class="table-skeleton">
@@ -234,8 +239,8 @@ onBeforeUnmount(() => {
 
         <EmptyState
           v-else-if="rows.length === 0"
-          title="没有匹配的事件"
-          description="换个时间范围，或清除搜索条件后重试。"
+          :title="t('events.emptyTitle')"
+          :description="t('events.emptyDescription')"
         />
 
         <template v-else>
@@ -243,12 +248,12 @@ onBeforeUnmount(() => {
             <table class="data-table">
               <thead>
                 <tr>
-                  <th class="col-time">时间</th>
-                  <th>路径</th>
-                  <th>标题</th>
-                  <th>事件 / 标签</th>
-                  <th>来源</th>
-                  <th class="col-session">会话</th>
+                  <th class="col-time">{{ t('events.colTime') }}</th>
+                  <th>{{ t('events.colPath') }}</th>
+                  <th>{{ t('events.colTitle') }}</th>
+                  <th>{{ t('events.colEventTag') }}</th>
+                  <th>{{ t('events.colReferrer') }}</th>
+                  <th class="col-session">{{ t('events.colSession') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -258,7 +263,7 @@ onBeforeUnmount(() => {
                   class="clickable-row"
                   tabindex="0"
                   role="button"
-                  title="查看事件详情"
+                  :title="t('events.rowAction')"
                   @click="selected = event"
                   @keydown.enter.prevent="selected = event"
                   @keydown.space.prevent="selected = event"
@@ -283,7 +288,9 @@ onBeforeUnmount(() => {
 
           <div v-if="error" class="inline-error" role="alert">
             {{ error }}
-            <button class="btn btn-sm" type="button" @click="load">重试</button>
+            <button class="btn btn-sm" type="button" @click="load">
+              {{ t('common.retry') }}
+            </button>
           </div>
 
           <PaginationBar
@@ -300,71 +307,73 @@ onBeforeUnmount(() => {
       <OverlayPanel
         :open="selected !== null"
         variant="drawer"
-        :title="selected ? `事件 #${selected.id}` : '事件详情'"
+        :title="
+          selected ? t('events.drawerTitle', { id: selected.id }) : t('events.drawerFallbackTitle')
+        "
         @close="selected = null"
       >
         <div v-if="selected" class="drawer-content">
           <section class="detail-section">
-            <h3 class="detail-heading">基本信息</h3>
+            <h3 class="detail-heading">{{ t('events.sectionBasics') }}</h3>
             <dl class="detail-grid">
               <div>
-                <dt>时间</dt>
+                <dt>{{ t('events.fieldTime') }}</dt>
                 <dd class="num">{{ formatDateTime(selected.createdAt * 1000, timezone) }}</dd>
               </div>
               <div>
-                <dt>事件类型</dt>
+                <dt>{{ t('events.fieldEventType') }}</dt>
                 <dd>{{ eventTypeLabel(selected.eventType) }}</dd>
               </div>
               <div>
-                <dt>事件名</dt>
+                <dt>{{ t('events.fieldEventName') }}</dt>
                 <dd>{{ selected.eventName || '—' }}</dd>
               </div>
               <div>
-                <dt>标签</dt>
+                <dt>{{ t('events.fieldTag') }}</dt>
                 <dd>{{ selected.tag || '—' }}</dd>
               </div>
               <div class="detail-wide">
-                <dt>会话 ID</dt>
+                <dt>{{ t('events.fieldSessionId') }}</dt>
                 <dd class="mono">{{ selected.sessionId }}</dd>
               </div>
               <div class="detail-wide">
-                <dt>访问 ID</dt>
+                <dt>{{ t('events.fieldVisitId') }}</dt>
                 <dd class="mono">{{ selected.visitId }}</dd>
               </div>
             </dl>
           </section>
 
           <section class="detail-section">
-            <h3 class="detail-heading">页面</h3>
+            <h3 class="detail-heading">{{ t('events.sectionPage') }}</h3>
             <dl class="detail-grid">
               <div class="detail-wide">
-                <dt>路径</dt>
+                <dt>{{ t('events.fieldPath') }}</dt>
                 <dd class="mono">{{ selected.urlPath || '/' }}</dd>
               </div>
               <div class="detail-wide">
-                <dt>查询参数</dt>
+                <dt>{{ t('events.fieldQuery') }}</dt>
                 <dd class="mono">{{ selected.urlQuery || '—' }}</dd>
               </div>
               <div class="detail-wide">
-                <dt>标题</dt>
+                <dt>{{ t('events.fieldTitle') }}</dt>
                 <dd>{{ selected.pageTitle || '—' }}</dd>
               </div>
               <div class="detail-wide">
-                <dt>主机名</dt>
+                <dt>{{ t('events.fieldHostname') }}</dt>
                 <dd class="mono">{{ selected.hostname || '—' }}</dd>
               </div>
             </dl>
           </section>
 
           <section class="detail-section">
-            <h3 class="detail-heading">来源</h3>
+            <h3 class="detail-heading">{{ t('events.sectionReferrer') }}</h3>
             <dl class="detail-grid">
               <div>
-                <dt>来源域名</dt>
+                <dt>{{ t('events.fieldReferrerDomain') }}</dt>
                 <dd>{{ selected.referrerDomain || '(direct)' }}</dd>
               </div>
               <div>
-                <dt>来源路径</dt>
+                <dt>{{ t('events.fieldReferrerPath') }}</dt>
                 <dd class="mono">{{ selected.referrerPath || '—' }}</dd>
               </div>
               <div v-for="field in eventUtm" :key="field.label">
@@ -375,12 +384,12 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="detail-section">
-            <h3 class="detail-heading">属性（props）</h3>
+            <h3 class="detail-heading">{{ t('events.sectionProps') }}</h3>
             <pre class="code-block">{{ prettyProps(selected.props) }}</pre>
           </section>
 
           <section class="detail-section">
-            <h3 class="detail-heading">性能指标</h3>
+            <h3 class="detail-heading">{{ t('events.sectionPerformance') }}</h3>
             <dl class="detail-grid detail-grid-compact">
               <div v-for="field in performanceFields" :key="field.label">
                 <dt>{{ field.label }}</dt>
@@ -390,8 +399,13 @@ onBeforeUnmount(() => {
           </section>
 
           <p class="drawer-footnote">
-            事件 #{{ selected.id }} · 站点 {{ selected.websiteId }} · 采集时间
-            {{ formatEventTime(selected.createdAt, timezone) }}
+            {{
+              t('events.drawerFootnote', {
+                id: selected.id,
+                site: selected.websiteId,
+                time: formatEventTime(selected.createdAt, timezone),
+              })
+            }}
           </p>
         </div>
       </OverlayPanel>

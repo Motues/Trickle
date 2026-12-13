@@ -6,6 +6,7 @@ import ToastHost from './components/ToastHost.vue'
 import { navigate, startRouter, useRoute } from './router'
 import { auth } from './stores/auth'
 import { websites } from './stores/websites'
+import { t } from './i18n'
 import AccountView from './views/AccountView.vue'
 import EventsView from './views/EventsView.vue'
 import LoginView from './views/LoginView.vue'
@@ -83,13 +84,18 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="!auth.state.ready" class="boot-screen">
     <span class="boot-mark" aria-hidden="true" />
-    <p>正在加载 Trickle…</p>
+    <p>{{ t('app.loading') }}</p>
   </div>
 
   <LoginView v-else-if="isLogin || !auth.state.authenticated" />
 
   <AppShell v-else>
-    <component :is="currentView" :key="route.path" />
+    <!-- The settings sections share one view: switching them must not reset the
+         form or restart the status polling. -->
+    <component
+      :is="currentView"
+      :key="route.name === 'system-settings' ? 'system-settings' : route.path"
+    />
   </AppShell>
 
   <ToastHost />

@@ -1,5 +1,6 @@
 <script setup lang="ts" generic="T extends string | number">
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { t } from '../i18n'
 
 interface SelectOption {
   value: T
@@ -23,7 +24,8 @@ const props = withDefaults(
   {
     id: undefined,
     ariaLabel: undefined,
-    placeholder: '请选择',
+    // Resolved in a computed so the default follows the active language.
+    placeholder: '',
     size: 'md',
     disabled: false,
     menuWidth: 0,
@@ -51,6 +53,7 @@ const selectedIndex = computed(() =>
 const selected = computed(() =>
   selectedIndex.value >= 0 ? props.options[selectedIndex.value] : undefined,
 )
+const placeholderText = computed(() => props.placeholder || t('components.select.placeholder'))
 
 function optionId(index: number): string {
   return `${menuId}-option-${index}`
@@ -292,7 +295,7 @@ onBeforeUnmount(() => {
       @keydown="onTriggerKeydown"
     >
       <span class="select-value" :class="{ 'is-placeholder': !selected }">
-        {{ selected?.label ?? placeholder }}
+        {{ selected?.label ?? placeholderText }}
       </span>
       <svg
         class="select-chevron"

@@ -5,6 +5,7 @@ import type { RealtimeResponse } from '../api/types'
 import ErrorState from '../components/ErrorState.vue'
 import MetricList from '../components/MetricList.vue'
 import TrendChart from '../components/TrendChart.vue'
+import { t } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import { formatNumber, formatTime } from '../lib/format'
@@ -33,7 +34,7 @@ async function load(silent = false): Promise<void> {
     updatedAt.value = Date.now()
     error.value = null
   } catch (err) {
-    error.value = errorMessage(err, '实时数据加载失败')
+    error.value = errorMessage(err, 'realtime.loadFailed')
   } finally {
     loading.value = false
     nowTick.value = Date.now()
@@ -68,11 +69,11 @@ function onVisibilityChange(): void {
 }
 
 const updatedRelative = computed(() => {
-  if (!updatedAt.value) return '等待首次数据'
+  if (!updatedAt.value) return t('realtime.waitingFirst')
   const seconds = Math.max(0, Math.round((nowTick.value - updatedAt.value) / 1000))
-  if (seconds < 5) return '刚刚更新'
-  if (seconds < 60) return `${seconds} 秒前更新`
-  return `${Math.floor(seconds / 60)} 分钟前更新`
+  if (seconds < 5) return t('realtime.updatedJustNow')
+  if (seconds < 60) return t('realtime.updatedSeconds', { seconds })
+  return t('realtime.updatedMinutes', { minutes: Math.floor(seconds / 60) })
 })
 
 const updatedClock = computed(() =>
@@ -102,7 +103,7 @@ onBeforeUnmount(() => {
   <div class="page">
     <ErrorState
       v-if="detailError && !data && error"
-      title="站点加载失败"
+      :title="t('sites.loadTitle')"
       :message="detailError"
       @retry="load()"
     />
@@ -111,33 +112,37 @@ onBeforeUnmount(() => {
       <div class="realtime-statusbar">
         <p class="realtime-status">
           <span class="live-dot" :class="{ 'is-paused': paused }" aria-hidden="true" />
-          <template v-if="paused">页面不可见，已暂停自动刷新</template>
+          <template v-if="paused">{{ t('realtime.paused') }}</template>
           <template v-else>
             {{ updatedRelative }}
             <span v-if="updatedClock" class="num">· {{ updatedClock }}</span>
           </template>
         </p>
-        <p class="realtime-window">统计窗口：最近 5 分钟 · 每 5 秒自动刷新</p>
+        <p class="realtime-window">{{ t('realtime.window') }}</p>
       </div>
 
       <div v-if="error" class="notice notice-warn" role="alert">
         <div>
-          <p class="notice-title">刷新失败</p>
+          <p class="notice-title">{{ t('realtime.refreshFailed') }}</p>
           <p class="notice-text">
-            {{ error }}{{ paused ? '（页面恢复可见后会自动重试）' : '（将按 5 秒间隔重试）' }}
+            {{ error }}{{
+              paused ? t('realtime.retryWhenVisible') : t('realtime.retryEvery5s')
+            }}
           </p>
         </div>
-        <button class="btn btn-sm" type="button" @click="load()">立即重试</button>
+        <button class="btn btn-sm" type="button" @click="load()">
+          {{ t('realtime.retryNow') }}
+        </button>
       </div>
 
       <section class="realtime-stats">
         <div class="stat-card">
-          <p class="stat-label">当前访客</p>
+          <p class="stat-label">{{ t('realtime.visitorsNow') }}</p>
           <div v-if="loading && !data" class="skeleton stat-skeleton" />
           <p v-else class="stat-value num">{{ formatNumber(data?.visitors ?? 0) }}</p>
         </div>
         <div class="stat-card">
-          <p class="stat-label">最近 5 分钟浏览量</p>
+          <p class="stat-label">{{ t('realtime.pageviews5m') }}</p>
           <div v-if="loading && !data" class="skeleton stat-skeleton" />
           <p v-else class="stat-value num">{{ formatNumber(data?.pageviews ?? 0) }}</p>
         </div>
@@ -145,8 +150,8 @@ onBeforeUnmount(() => {
 
       <section class="chart-section">
         <div class="section-head">
-          <h2 class="section-title">最近 30 分钟</h2>
-          <span class="section-meta">按分钟统计</span>
+          <h2 class="section-title">{{ t('realtime.last30m') }}</h2>
+          <span class="section-meta">{{ t('realtime.byMinute') }}</span>
         </div>
         <div class="chart-body">
           <div v-if="loading && !data" class="skeleton chart-skeleton" />
@@ -160,21 +165,21 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section class="metric-grid metric-grid-3" aria-label="实时排行">
+      <section class="metric-grid metric-grid-3" :aria-label="t('realtime.rankingsAria')">
         <MetricList
-          title="热门页面"
+          :title="t('realtime.topPages')"
           :values="data?.pages ?? []"
           :loading="loading && !data"
           :filterable="false"
         />
         <MetricList
-          title="来源"
+          :title="t('metrics.referrer')"
           :values="data?.referrers ?? []"
           :loading="loading && !data"
           :filterable="false"
         />
         <MetricList
-          title="国家/地区"
+          :title="t('metrics.country')"
           :values="data?.countries ?? []"
           :loading="loading && !data"
           :filterable="false"

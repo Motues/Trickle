@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MetricValue } from '../api/types'
+import { t } from '../i18n'
 import { formatNumber } from '../lib/format'
 import { isFilterableValue } from '../lib/metrics'
 
@@ -53,13 +54,21 @@ function displayValue(value: string): string {
 function select(value: string): void {
   if (canSelect(value)) emit('select', value)
 }
+
+/** Row tooltip: the exact numbers behind the bar, or why the row is static. */
+function rowTitle(item: MetricValue): string {
+  const params = { value: displayValue(item.value), count: item.count, visitors: item.visitors }
+  return canSelect(item.value)
+    ? t('components.metric.filterBy', params)
+    : t('components.metric.valueMeta', params)
+}
 </script>
 
 <template>
   <section class="metric-card">
     <header class="metric-header">
       <h2 class="metric-title">{{ title }}</h2>
-      <span class="metric-unit">访客</span>
+      <span class="metric-unit">{{ t('components.metric.visitors') }}</span>
     </header>
 
     <div v-if="loading" class="metric-body">
@@ -72,11 +81,13 @@ function select(value: string): void {
 
     <div v-else-if="error" class="metric-body metric-error">
       <p class="small">{{ error }}</p>
-      <button class="btn btn-sm" type="button" @click="emit('retry')">重试</button>
+      <button class="btn btn-sm" type="button" @click="emit('retry')">
+        {{ t('common.retry') }}
+      </button>
     </div>
 
     <div v-else-if="values.length === 0" class="metric-body metric-empty">
-      <p class="small">暂无数据</p>
+      <p class="small">{{ t('common.noData') }}</p>
     </div>
 
     <ul v-else class="metric-body metric-list">
@@ -85,11 +96,7 @@ function select(value: string): void {
           class="metric-row"
           type="button"
           :class="{ 'is-static': !canSelect(item.value) }"
-          :title="
-            canSelect(item.value)
-              ? `按此值筛选：${displayValue(item.value)}（数量 ${item.count}，访客 ${item.visitors}）`
-              : `${displayValue(item.value)}（数量 ${item.count}，访客 ${item.visitors}）`
-          "
+          :title="rowTitle(item)"
           @click="select(item.value)"
         >
           <span class="metric-bar" aria-hidden="true">

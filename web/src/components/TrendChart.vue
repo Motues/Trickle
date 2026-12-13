@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { SeriesPoint } from '../api/types'
+import { t } from '../i18n'
 import { formatBucketLabel, formatCompact, formatNumber } from '../lib/format'
 import type { Granularity } from '../lib/format'
 
@@ -174,7 +175,7 @@ const tooltipStyle = computed(() => {
 
 const ariaLabel = computed(() => {
   const total = props.points.reduce((sum, point) => sum + point.pageviews, 0)
-  return `访问趋势图，共 ${props.points.length} 个时间点，页面浏览合计 ${total} 次。使用左右方向键查看更多时间点。`
+  return t('components.chart.aria', { points: props.points.length, views: total })
 })
 
 function handlePointer(event: PointerEvent): void {
@@ -284,20 +285,20 @@ function clearHover(): void {
     </svg>
 
     <div v-else class="chart-empty">
-      <p>所选时间范围内暂无数据</p>
-      <p class="small">安装跟踪代码后，数据会在访客首次访问时出现。</p>
+      <p>{{ t('components.chart.empty') }}</p>
+      <p class="small">{{ t('components.chart.emptyHint') }}</p>
     </div>
 
     <div v-if="hoverPoint" class="chart-tooltip" :style="tooltipStyle">
       <p class="chart-tooltip-time num">{{ hoverLabel }}</p>
       <p class="chart-tooltip-row">
         <span class="chart-swatch chart-swatch-session" aria-hidden="true" />
-        <span>访客</span>
+        <span>{{ t('components.metric.visitors') }}</span>
         <strong class="num">{{ formatNumber(hoverPoint.sessions) }}</strong>
       </p>
       <p class="chart-tooltip-row">
         <span class="chart-swatch chart-swatch-pv" aria-hidden="true" />
-        <span>浏览量</span>
+        <span>{{ t('components.metric.pageviews') }}</span>
         <strong class="num">{{ formatNumber(hoverPoint.pageviews) }}</strong>
       </p>
     </div>
@@ -305,11 +306,11 @@ function clearHover(): void {
     <div v-if="hasData" class="chart-legend" aria-hidden="true">
       <span class="legend-item">
         <span class="legend-swatch legend-session" />
-        访客
+        {{ t('components.metric.visitors') }}
       </span>
       <span class="legend-item">
         <span class="legend-swatch legend-pv" />
-        浏览量
+        {{ t('components.metric.pageviews') }}
       </span>
     </div>
   </div>

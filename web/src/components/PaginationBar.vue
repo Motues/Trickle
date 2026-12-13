@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { t } from '../i18n'
 import SelectMenu from './SelectMenu.vue'
 
 const props = withDefaults(
@@ -23,6 +24,13 @@ const from = computed(() =>
 )
 const to = computed(() => Math.min(props.total, props.page * props.pageSize))
 
+const infoText = computed(() => {
+  const totalText = t('components.pagination.total', { total: props.total })
+  if (props.total === 0) return totalText
+  const rangeText = t('components.pagination.range', { from: from.value, to: to.value })
+  return `${totalText} · ${rangeText}`
+})
+
 const pageSizeOptions = computed(() =>
   props.pageSizes.map((size) => ({ value: size, label: String(size) })),
 )
@@ -35,18 +43,16 @@ function onSizeChange(value: number): void {
 
 <template>
   <div class="pagination">
-    <p class="pagination-info">
-      共 {{ total }} 条<template v-if="total > 0"> · 第 {{ from }}–{{ to }} 条</template>
-    </p>
+    <p class="pagination-info">{{ infoText }}</p>
     <div class="pagination-controls">
       <span class="page-size">
-        每页
+        {{ t('components.pagination.pageSize') }}
         <SelectMenu
           size="sm"
           :model-value="pageSize"
           :options="pageSizeOptions"
           :menu-width="72"
-          aria-label="每页条数"
+          :aria-label="t('components.pagination.pageSizeAria')"
           @update:model-value="onSizeChange"
         />
       </span>
@@ -56,16 +62,18 @@ function onSizeChange(value: number): void {
         :disabled="page <= 1"
         @click="emit('update:page', page - 1)"
       >
-        上一页
+        {{ t('components.pagination.prev') }}
       </button>
-      <span class="page-indicator num">{{ page }} / {{ pageCount }}</span>
+      <span class="page-indicator num">{{
+        t('components.pagination.pageOf', { page, pageCount })
+      }}</span>
       <button
         class="btn btn-sm"
         type="button"
         :disabled="page >= pageCount"
         @click="emit('update:page', page + 1)"
       >
-        下一页
+        {{ t('components.pagination.next') }}
       </button>
     </div>
   </div>

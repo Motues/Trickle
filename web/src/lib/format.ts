@@ -1,20 +1,52 @@
-/** Locale-aware formatting helpers. All values are Simplified Chinese. */
+/** Locale-aware formatting helpers. */
 
-const numberFormatter = new Intl.NumberFormat('zh-CN')
-const compactFormatter = new Intl.NumberFormat('zh-CN', {
-  notation: 'compact',
-  maximumFractionDigits: 1,
-})
+import { localeTag } from '../i18n'
+
+const numberFormatters = new Map<string, Intl.NumberFormat>()
+const compactFormatters = new Map<string, Intl.NumberFormat>()
+
+function numberFormatter(): Intl.NumberFormat {
+  const tag = localeTag()
+  let formatter = numberFormatters.get(tag)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(tag)
+    numberFormatters.set(tag, formatter)
+  }
+  return formatter
+}
+
+function compactFormatter(): Intl.NumberFormat {
+  const tag = localeTag()
+  let formatter = compactFormatters.get(tag)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(tag, { notation: 'compact', maximumFractionDigits: 1 })
+    compactFormatters.set(tag, formatter)
+  }
+  return formatter
+}
 
 export function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
-  return numberFormatter.format(value)
+  return numberFormatter().format(value)
 }
 
-/** Short form for chart axes, e.g. 12000 -> 1.2万. */
+/** Short form for chart axes, e.g. 12000 -> 1.2万 (zh) / 12K (en). */
 export function formatCompact(value: number): string {
   if (!Number.isFinite(value)) return '0'
-  return compactFormatter.format(value)
+  return compactFormatter().format(value)
+}
+
+/** Bytes -> "820 B" / "59 MB" / "1.2 GB". */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '—'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`
 }
 
 /** Seconds -> "45s" / "1m 23s" / "2h 5m". */
@@ -49,7 +81,7 @@ export interface Delta {
 
 /**
  * Percentage change against the previous period. Returns null when there is no
- * usable baseline (previous <= 0), which the KPI card renders as "暂无对比".
+ * usable baseline (previous <= 0), so the KPI card omits the comparison line.
  */
 export function computeDelta(current: number, previous: number | null | undefined): Delta | null {
   if (previous === null || previous === undefined || !Number.isFinite(previous)) return null
@@ -188,9 +220,22 @@ export function formatBucketLabel(
     case 'week':
       return long ? `${p.year}-${p.month}-${p.day}` : `${p.month}-${p.day}`
     case 'month':
-      return long ? `${p.year}年${p.month}月` : `${p.month}月`
+      return formatMonthLabel(p.year, p.month, long)
     default:
       return p.month + '-' + p.day
+  }
+}
+
+/** "12月" / "2026年12月" or "Dec" / "Dec 2026" in the active language. */
+function formatMonthLabel(year: string, month: string, long: boolean): string {
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, 1))
+  const options: Intl.DateTimeFormatOptions = long
+    ? { year: 'numeric', month: 'short', timeZone: 'UTC' }
+    : { month: 'short', timeZone: 'UTC' }
+  try {
+    return new Intl.DateTimeFormat(localeTag(), options).format(date)
+  } catch {
+    return long ? `${year}-${month}` : month
   }
 }
 

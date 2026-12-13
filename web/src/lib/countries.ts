@@ -1,40 +1,49 @@
-import { CHINA_FILTER_LABEL, isChinaGroup } from './map'
+import { formatList, localeTag, t } from '../i18n'
+import type { MessageKey } from '../i18n'
+import { chinaFilterLabel, isChinaGroup } from './map'
 
 /**
  * Country labels come from the browser's CLDR data instead of a bundled table:
  * Intl.DisplayNames knows every ISO 3166-1 alpha-2 code, including the ones the
  * dashboard never sees in a metric response.
  */
-const regionNames = (() => {
+let regionNamesCache: { tag: string; names: Intl.DisplayNames | null } | null = null
+
+function regionNames(): Intl.DisplayNames | null {
+  const tag = localeTag()
+  if (regionNamesCache?.tag === tag) return regionNamesCache.names
+  let names: Intl.DisplayNames | null = null
   try {
-    return new Intl.DisplayNames(['zh-CN'], { type: 'region' })
+    names = new Intl.DisplayNames([tag], { type: 'region' })
   } catch {
-    return null
+    names = null
   }
-})()
+  regionNamesCache = { tag, names }
+  return names
+}
 
 /**
- * CLDR already renders Hong Kong and Macao with the "中国" prefix, but the
- * short names are easier to scan and the prefix is required for all three
- * regions here. Keep the overrides explicit instead of relying on CLDR wording.
+ * CLDR renders Hong Kong and Macao differently per language, and the Chinese
+ * copy requires the explicit "中国" prefix. Keep the four names in the message
+ * catalog instead of relying on CLDR wording.
  */
-const REGION_LABEL_OVERRIDES: Readonly<Record<string, string>> = {
-  CN: '中国',
-  TW: '中国台湾',
-  HK: '中国香港',
-  MO: '中国澳门',
+const REGION_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
+  CN: 'format.regionCN',
+  TW: 'format.regionTW',
+  HK: 'format.regionHK',
+  MO: 'format.regionMO',
 }
 
 /** "(not set)" and empty codes mean the address could not be geolocated. */
 export function countryLabel(code: string): string {
   const value = code.trim()
-  if (!value || value === '(not set)') return '未知'
+  if (!value || value === '(not set)') return t('format.unknown')
   if (!/^[A-Za-z]{2}$/.test(value)) return value
   const upper = value.toUpperCase()
-  const override = REGION_LABEL_OVERRIDES[upper]
-  if (override) return override
+  const overrideKey = REGION_LABEL_KEYS[upper]
+  if (overrideKey) return t(overrideKey)
   try {
-    return regionNames?.of(upper) ?? upper
+    return regionNames()?.of(upper) ?? upper
   } catch {
     return upper
   }
@@ -51,8 +60,8 @@ export function countryFilterLabel(value: string): string {
     .map((code) => code.trim())
     .filter(Boolean)
   if (codes.length <= 1) return countryLabel(codes[0] ?? value)
-  if (isChinaGroup(codes)) return CHINA_FILTER_LABEL
-  return codes.map(countryLabel).join('、')
+  if (isChinaGroup(codes)) return chinaFilterLabel()
+  return formatList(codes.map(countryLabel))
 }
 
 /** True for values that can be used as an exact `country` filter. */

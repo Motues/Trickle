@@ -5,7 +5,7 @@ IMAGE   ?= motues/trickle
 PNPM    ?= pnpm
 VERSION ?= dev
 
-.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e bench web-install web-build dashboard typecheck docker geoip world-map clean
+.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e screenshots bench web-install web-build dashboard typecheck docker geoip world-map clean
 
 all: vet test build
 
@@ -63,6 +63,10 @@ tracker:
 ## e2e: real browser + real tracker + dashboard (needs Chrome or Edge, and web/dist)
 e2e:
 	$(GO) test -tags e2e ./e2e -count=1 -v
+
+## screenshots: regenerate the README images in docs/screenshots (needs Chrome or Edge, and web/dist)
+screenshots:
+	TRICKLE_DOCS_SCREENSHOTS=1 $(GO) test -tags e2e ./e2e -run TestDocsScreenshots -count=1 -v
 
 ## bench: analytics query benchmarks over a 10k-event / 30-day fixture
 bench:

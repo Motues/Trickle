@@ -43,8 +43,10 @@
 - **够用的仪表盘。** 概览 KPI、趋势图、可缩放平移的平面全球访客地图、实时访客、
   页面/来源/渠道/国家/地区/城市/设备、事件、会话、筛选、CSV 导出、账户设置和深色主题。
 - **自带国家数据。** 国家级 GeoIP 数据库（DB-IP Lite，CC BY 4.0）编译进二进制，地图开箱
-  可用；需要地区/城市时把 `TRICKLE_GEOIP_DB` 指向城市库，或在“系统设置”里启用
+  可用；需要地区/城市时在“系统设置”里一键下载城市库（已是最新版本时不会重复下载，
+  中断的下载支持断点续传；也可拖拽上传离线文件或挂 `TRICKLE_GEOIP_DB`），或启用
   IPinfo / ip-api 在线解析（默认关闭）。
+  访客地图带九段线与南海诸岛标注。
 - **部署省心。** 多架构 Docker 镜像、Compose 示例、启动时自动迁移、退出时优雅
   停机并排空写入队列。
 
@@ -52,9 +54,10 @@
 
 ![Trickle 概览](docs/screenshots/overview.jpg)
 
-[登录页](docs/screenshots/login.jpg) · [深色模式](docs/screenshots/overview-dark.jpg) · [自定义下拉菜单](docs/screenshots/select-menu.jpg)
+[登录页](docs/screenshots/login.jpg) · [深色模式](docs/screenshots/overview-dark.jpg) · [自定义下拉菜单](docs/screenshots/select-menu.jpg) · [英文界面](docs/screenshots/overview-en.jpg)
 
-仪表盘界面目前为中文；HTTP API、配置和发布文档提供中英文两个版本。
+仪表盘提供简体中文和英文界面：首次访问跟随浏览器语言，可随时从顶栏（登录页右上角也可）
+切换，选择会按浏览器记住。HTTP API、配置和发布文档提供中英文两个版本。
 
 ## 快速开始
 
@@ -159,13 +162,14 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供真实客户端 IP 的反向代理 |
 | `TRICKLE_GEOIP_DB` | 空 | 可选的城市级 MaxMind 数据库，用于地区/城市 |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库 |
+| `TRICKLE_GEOIP_DIR` | 数据库同目录的 `geoip/` | 设置页下载的城市库存放目录 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 
 完整参数（包括队列调优和数据生命周期说明）见[配置文档](docs/zh-CN/configuration.md)，
 英文版见 [Configuration](docs/en/configuration.md)。
 
-IP 归属地的在线来源（IPinfo、ip-api）在仪表盘右上角用户菜单的“系统设置”中配置，
-不需要环境变量；保存后立即生效。
+IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表盘顶栏的“系统设置”中配置，
+不需要环境变量；保存或下载完成后立即生效。
 
 ## 部署注意
 
@@ -244,7 +248,7 @@ Trickle 仍处于 1.0 之前。核心采集和仪表盘流程已经完成，并�
 - 漏斗、目标、热图、会话回放和错误监控
 - 自动数据保留策略和定时备份
 - 水平扩展，或多个副本共享同一个 SQLite 文件
-- 完整的多语言仪表盘界面
+- 简体中文与英文之外的更多界面语言
 
 ## 许可证
 

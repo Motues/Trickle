@@ -77,6 +77,13 @@ Browser tests are opt-in because they need Chrome or Edge:
 make e2e
 ```
 
+The README images are generated from a seeded demo instance with the same
+browser setup. Regenerating them overwrites `docs/screenshots/`:
+
+```bash
+make screenshots
+```
+
 ## Code guidelines
 
 - Keep the runtime dependency-free where possible. The backend uses the Go

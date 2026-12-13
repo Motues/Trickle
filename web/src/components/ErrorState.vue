@@ -1,11 +1,17 @@
 <script setup lang="ts">
-withDefaults(
+import { computed } from 'vue'
+import { t } from '../i18n'
+
+const props = withDefaults(
   defineProps<{
     message: string
     title?: string
   }>(),
-  { title: '加载失败' },
+  // The default title is resolved per locale instead of at module load.
+  { title: '' },
 )
+
+const titleText = computed(() => props.title || t('components.errorState.title'))
 
 const emit = defineEmits<{ (e: 'retry'): void }>()
 </script>
@@ -26,10 +32,12 @@ const emit = defineEmits<{ (e: 'retry'): void }>()
         <path d="M12 7.5v5M12 16.2v.3" />
       </svg>
     </span>
-    <p class="state-title">{{ title }}</p>
+    <p class="state-title">{{ titleText }}</p>
     <p class="state-desc">{{ message }}</p>
     <div class="state-actions">
-      <button class="btn btn-sm" type="button" @click="emit('retry')">重试</button>
+      <button class="btn btn-sm" type="button" @click="emit('retry')">
+        {{ t('common.retry') }}
+      </button>
     </div>
   </div>
 </template>

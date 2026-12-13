@@ -1,40 +1,79 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { api } from '../api/client'
-import type { GeoIPProvider, GeoIPSettings, GeoIPTestResult } from '../api/types'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { ApiError, api } from '../api/client'
+import type {
+  GeoIPLocalStatus,
+  GeoIPProvider,
+  GeoIPSettings,
+  GeoIPTestResult,
+} from '../api/types'
 import ErrorState from '../components/ErrorState.vue'
+import FileDrop from '../components/FileDrop.vue'
+import OverlayPanel from '../components/OverlayPanel.vue'
 import SelectMenu from '../components/SelectMenu.vue'
+import { localeTag, t } from '../i18n'
+import type { MessageKey } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
+import { formatBytes } from '../lib/format'
 import { toast } from '../lib/toast'
+import { useRoute } from '../router'
+import type { SettingsSection } from '../router'
+
+const route = useRoute()
 
 const PROVIDERS: readonly {
   value: GeoIPProvider
-  label: string
-  description: string
+  labelKey: MessageKey
+  descriptionKey: MessageKey
 }[] = [
   {
     value: 'local',
-    label: '本地数据库',
-    description: '内置国家库；挂载城市库后可获得省市',
+    labelKey: 'systemSettings.provider.localLabel',
+    descriptionKey: 'systemSettings.provider.localDescription',
   },
   {
     value: 'ipinfo',
-    label: 'IPinfo',
-    description: '需要支持城市级查询的 token',
+    labelKey: 'systemSettings.provider.ipinfoLabel',
+    descriptionKey: 'systemSettings.provider.ipinfoDescription',
   },
   {
     value: 'ipapi',
-    label: 'ip-api.com',
-    description: '免费、中文省市，限速 45 次/分钟',
+    labelKey: 'systemSettings.provider.ipapiLabel',
+    descriptionKey: 'systemSettings.provider.ipapiDescription',
   },
 ]
 
-const providerOptions = PROVIDERS.map((provider) => ({
-  value: provider.value,
-  label: provider.label,
-  description: provider.description,
-}))
+const providerOptions = computed(() =>
+  PROVIDERS.map((provider) => ({
+    value: provider.value,
+    label: t(provider.labelKey),
+    description: t(provider.descriptionKey),
+  })),
+)
+
+/** The page is split into one section per address; the nav lists them. */
+const SECTIONS: readonly { id: SettingsSection; labelKey: MessageKey; hintKey: MessageKey }[] = [
+  {
+    id: 'provider',
+    labelKey: 'systemSettings.provider.title',
+    hintKey: 'systemSettings.sections.providerHint',
+  },
+  {
+    id: 'local',
+    labelKey: 'systemSettings.local.title',
+    hintKey: 'systemSettings.sections.localHint',
+  },
+  {
+    id: 'test',
+    labelKey: 'systemSettings.test.title',
+    hintKey: 'systemSettings.sections.testHint',
+  },
+]
+
+const section = computed<SettingsSection>(
+  () => (route.value.params.section as SettingsSection | undefined) ?? 'provider',
+)
 
 const loading = ref(true)
 const loadError = ref<string | null>(null)
@@ -53,40 +92,184 @@ const testing = ref(false)
 const testError = ref<string | null>(null)
 const testResult = ref<GeoIPTestResult | null>(null)
 
+// -- local city database ----------------------------------------------------
+
+const GEOIP_POLL_MS = 1500
+const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/
+const UPLOAD_MAX_BYTES = 512 * 1024 * 1024
+
+const local = ref<GeoIPLocalStatus | null>(null)
+const localLoading = ref(true)
+const localLoadError = ref<string | null>(null)
+const localActionError = ref<string | null>(null)
+const downloadStarting = ref(false)
+const uploading = ref(false)
+const removing = ref(false)
+const savingSource = ref(false)
+const checking = ref(false)
+const monthInput = ref('')
+const sourceInput = ref('')
+const uploadFile = ref<File | null>(null)
+const uploadProgress = ref<number | null>(null)
+const removeOpen = ref(false)
+let pollTimer: number | undefined
+let wasDownloading = false
+let uploadController: AbortController | null = null
+
 const dirty = computed(() => {
   const current = settings.value
   if (!current) return false
   return form.provider !== current.provider || form.token.trim() !== ''
 })
 
-const providerLabel = computed(
-  () => PROVIDERS.find((provider) => provider.value === form.provider)?.label ?? form.provider,
-)
+const providerLabel = computed(() => {
+  const match = PROVIDERS.find((provider) => provider.value === form.provider)
+  return match ? t(match.labelKey) : form.provider
+})
 
 const localSourceLabel = computed(() => {
   switch (settings.value?.localSource) {
+    case 'managed':
+      return t('systemSettings.localSource.managed')
     case 'embedded':
-      return '内置 DB-IP 国家库'
+      return t('systemSettings.localSource.embedded')
     case 'file':
-      return '本地 MaxMind 数据库'
+      return t('systemSettings.localSource.file')
     default:
-      return '未启用本地库'
+      return t('systemSettings.localSource.none')
   }
 })
 
 const tokenHint = computed(() => {
-  if (!settings.value?.tokenConfigured) return '未配置'
-  return settings.value.tokenHint || '已保存（不回显）'
+  if (!settings.value?.tokenConfigured) return t('systemSettings.provider.tokenMissing')
+  return settings.value.tokenHint || t('systemSettings.provider.tokenSavedHidden')
 })
 
 const providerHint = computed(() => {
   switch (form.provider) {
     case 'ipinfo':
-      return '通过 HTTPS 调用 IPinfo。免费 Lite 套餐只返回国家；省市需要支持地理位置的 token。'
+      return t('systemSettings.provider.ipinfoHint')
     case 'ipapi':
-      return '通过 HTTP 调用 ip-api.com，返回中文省市；免费额度约 45 次/分钟，超出时自动回退到本地库。'
+      return t('systemSettings.provider.ipapiHint')
     default:
-      return '优先使用内置数据库；把 TRICKLE_GEOIP_DB 指向 DB-IP Lite City 或 GeoLite2 City 可获得省市。'
+      return t('systemSettings.provider.localHint')
+  }
+})
+
+function isDownloadActive(state: string | undefined): boolean {
+  return state === 'downloading' || state === 'validating'
+}
+
+/** Label for the database actually mounted by the server (authoritative for this section). */
+const localDBLabel = computed(() => {
+  switch (local.value?.source) {
+    case 'managed':
+      return t('systemSettings.localSource.managed')
+    case 'file':
+      return t('systemSettings.localDB.file')
+    case 'embedded':
+      return t('systemSettings.localDB.embedded')
+    default:
+      return t('systemSettings.localDB.none')
+  }
+})
+
+const downloadState = computed(() => local.value?.download ?? null)
+const downloadActive = computed(() => isDownloadActive(downloadState.value?.state))
+const downloadPercent = computed(() => {
+  const state = downloadState.value
+  if (!state || state.totalBytes <= 0) return null
+  return Math.min(100, Math.max(0, Math.round((state.downloadedBytes / state.totalBytes) * 100)))
+})
+
+const installedLabel = computed(() => {
+  const value = local.value
+  if (!value) return '—'
+  if (value.installedMonth) return value.installedMonth
+  return value.managed ? t('systemSettings.local.installedUnknownUploaded') : '—'
+})
+
+const latestLabel = computed(() => {
+  const value = local.value
+  if (value?.latestMonth) return value.latestMonth
+  if (value?.latestError) return t('systemSettings.latest.checkFailed')
+  if (checking.value) return t('systemSettings.local.checking')
+  return t('systemSettings.latest.unchecked')
+})
+
+const buildTimeLabel = computed(() => {
+  const seconds = local.value?.buildTime ?? 0
+  if (!seconds) return t('systemSettings.unknown')
+  return new Date(seconds * 1000).toLocaleString(localeTag(), { hour12: false })
+})
+
+const sizeLabel = computed(() => formatBytes(local.value?.sizeBytes ?? 0))
+
+const progressLabel = computed(() => {
+  const state = downloadState.value
+  if (!state) return ''
+  if (state.state === 'validating') {
+    return t('systemSettings.download.validating', {
+      file: state.month || t('systemSettings.download.fileFallback'),
+    })
+  }
+  if (state.state === 'failed') return state.error || t('systemSettings.download.failed')
+  const done = formatBytes(state.downloadedBytes)
+  if (state.totalBytes > 0) {
+    return t('systemSettings.download.progress', {
+      month: state.month,
+      done,
+      total: formatBytes(state.totalBytes),
+      percent: downloadPercent.value ?? 0,
+    })
+  }
+  return t('systemSettings.download.progressPartial', { month: state.month, done })
+})
+
+const resumeLabel = computed(() => {
+  const resume = local.value?.resume
+  if (!resume || resume.bytes <= 0) return ''
+  const month = resume.month || t('systemSettings.download.resumeLast')
+  return resume.totalBytes > 0
+    ? t('systemSettings.download.resumeProgressTotal', {
+        month,
+        done: formatBytes(resume.bytes),
+        total: formatBytes(resume.totalBytes),
+      })
+    : t('systemSettings.download.resumeProgress', { month, done: formatBytes(resume.bytes) })
+})
+
+/**
+ * What the primary download button does. `current` means the newest release is
+ * already mounted, so downloading it again would only waste bandwidth.
+ */
+type DownloadAction = 'busy' | 'resume' | 'update' | 'current' | 'install'
+
+const downloadAction = computed<DownloadAction>(() => {
+  if (downloadActive.value) return 'busy'
+  const value = local.value
+  if (value?.resume && value.resume.bytes > 0) return 'resume'
+  if (value?.updateAvailable) return 'update'
+  if (value?.latestMonth && value.installedMonth === value.latestMonth) return 'current'
+  return 'install'
+})
+
+const primaryDownloadLabel = computed(() => {
+  switch (downloadAction.value) {
+    case 'busy':
+      return t('systemSettings.download.busy')
+    case 'resume':
+      return t('systemSettings.download.resume', {
+        size: formatBytes(local.value?.resume?.bytes),
+      })
+    case 'update':
+      return t('systemSettings.download.updateTo', { month: local.value?.latestMonth ?? '' })
+    case 'current':
+      return t('systemSettings.download.current')
+    default:
+      return local.value?.latestMonth
+        ? t('systemSettings.download.withMonth', { month: local.value.latestMonth })
+        : t('systemSettings.download.install')
   }
 })
 
@@ -97,11 +280,11 @@ function countryDisplay(value: string): string {
 function sourceLabel(value: string): string {
   switch (value) {
     case 'ipinfo':
-      return 'IPinfo'
+      return t('systemSettings.provider.ipinfoLabel')
     case 'ipapi':
-      return 'ip-api.com'
+      return t('systemSettings.provider.ipapiLabel')
     case 'local':
-      return '本地数据库'
+      return t('systemSettings.provider.localLabel')
     default:
       return value || '—'
   }
@@ -114,7 +297,7 @@ async function load(): Promise<void> {
     const loaded = await api.geoipSettings()
     applySettings(loaded)
   } catch (error) {
-    loadError.value = errorMessage(error, '系统设置加载失败')
+    loadError.value = errorMessage(error, 'systemSettings.loadFailed')
   } finally {
     loading.value = false
   }
@@ -137,9 +320,9 @@ async function save(): Promise<void> {
       token: form.token.trim() || undefined,
     })
     applySettings(updated)
-    toast.success('地理定位设置已保存')
+    toast.success(t('systemSettings.toast.settingsSaved'))
   } catch (error) {
-    saveError.value = errorMessage(error, '保存失败')
+    saveError.value = errorMessage(error, 'systemSettings.provider.saveFailed')
   } finally {
     saving.value = false
   }
@@ -152,9 +335,9 @@ async function clearToken(): Promise<void> {
   try {
     const updated = await api.updateGeoipSettings({ provider: 'local', clearToken: true })
     applySettings(updated)
-    toast.success('已清除 IPinfo token')
+    toast.success(t('systemSettings.toast.tokenCleared'))
   } catch (error) {
-    saveError.value = errorMessage(error, '清除 token 失败')
+    saveError.value = errorMessage(error, 'systemSettings.provider.clearTokenFailed')
   } finally {
     clearingToken.value = false
   }
@@ -164,7 +347,7 @@ async function runTest(): Promise<void> {
   if (testing.value) return
   const ip = testIp.value.trim()
   if (!ip) {
-    testError.value = '请输入要查询的 IP'
+    testError.value = t('systemSettings.test.emptyIp')
     return
   }
   testing.value = true
@@ -173,180 +356,668 @@ async function runTest(): Promise<void> {
   try {
     testResult.value = await api.testGeoip(ip)
   } catch (error) {
-    testError.value = errorMessage(error, '查询失败')
+    testError.value = errorMessage(error, 'systemSettings.test.failed')
   } finally {
     testing.value = false
   }
 }
 
+function stopPolling(): void {
+  if (pollTimer === undefined) return
+  window.clearInterval(pollTimer)
+  pollTimer = undefined
+}
+
+function startPolling(): void {
+  if (pollTimer !== undefined) return
+  pollTimer = window.setInterval(() => {
+    void refreshLocal(true)
+  }, GEOIP_POLL_MS)
+}
+
+/** Loads the local database state; `quiet` only refreshes during polling. */
+async function refreshLocal(quiet = false): Promise<void> {
+  try {
+    const status = await api.geoipLocal()
+    local.value = status
+    if (!quiet) {
+      localLoadError.value = null
+      sourceInput.value = status.urlTemplate
+    }
+    if (isDownloadActive(status.download.state)) {
+      wasDownloading = true
+      startPolling()
+      return
+    }
+    if (wasDownloading) {
+      wasDownloading = false
+      stopPolling()
+      if (status.download.state === 'failed') {
+        toast.error(status.download.error || t('systemSettings.upload.downloadFailed'))
+      } else {
+        toast.success(t('systemSettings.upload.mounted'))
+      }
+      sourceInput.value = status.urlTemplate
+    }
+  } catch (error) {
+    if (!quiet) {
+      localLoadError.value = errorMessage(error, 'systemSettings.local.loadFailed')
+    }
+    stopPolling()
+  } finally {
+    localLoading.value = false
+  }
+}
+
+async function loadLocal(): Promise<void> {
+  localLoading.value = true
+  localLoadError.value = null
+  await refreshLocal()
+}
+
+/**
+ * Checks the newest published release. The server caches the answer, so this is
+ * cheap on every visit and only the "check again" button forces a probe.
+ */
+async function checkLatest(refresh: boolean): Promise<void> {
+  if (checking.value) return
+  checking.value = true
+  try {
+    local.value = await api.checkGeoipLatest(refresh)
+  } catch (error) {
+    if (refresh) {
+      localActionError.value = errorMessage(error, 'systemSettings.local.checkFailed')
+    }
+  } finally {
+    checking.value = false
+  }
+}
+
+async function runDownload(month: string, force: boolean): Promise<void> {
+  if (downloadStarting.value || downloadActive.value) return
+  downloadStarting.value = true
+  localActionError.value = null
+  try {
+    local.value = await api.downloadGeoipLocal(month || undefined, force)
+    wasDownloading = true
+    startPolling()
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'geo_already_current') {
+      toast.info(t('systemSettings.toast.alreadyCurrent'))
+      await refreshLocal()
+      return
+    }
+    localActionError.value = errorMessage(error, 'systemSettings.download.startFailed')
+  } finally {
+    downloadStarting.value = false
+  }
+}
+
+function startPrimaryDownload(): void {
+  switch (downloadAction.value) {
+    case 'resume':
+      // Resuming keeps the release the partial file belongs to.
+      void runDownload(local.value?.resume?.month ?? '', false)
+      return
+    case 'update':
+      void runDownload(local.value?.latestMonth ?? '', false)
+      return
+    case 'install':
+      void runDownload('', false)
+      return
+    default:
+      return
+  }
+}
+
+/** Re-installs the mounted release, for a repair after a suspected bad file. */
+function redownload(): void {
+  void runDownload(local.value?.latestMonth || local.value?.installedMonth || '', true)
+}
+
+function startMonthDownload(): void {
+  const month = monthInput.value.trim()
+  if (month && !MONTH_PATTERN.test(month)) {
+    localActionError.value = t('systemSettings.download.monthFormat')
+    return
+  }
+  void runDownload(month, false)
+}
+
+function onDropError(message: string): void {
+  localActionError.value = message
+}
+
+async function uploadSelected(): Promise<void> {
+  const file = uploadFile.value
+  if (!file || uploading.value || downloadActive.value) return
+  uploading.value = true
+  uploadProgress.value = 0
+  localActionError.value = null
+  const controller = new AbortController()
+  uploadController = controller
+  try {
+    const status = await api.uploadGeoipLocal(
+      file,
+      (loaded, total) => {
+        uploadProgress.value = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null
+      },
+      controller.signal,
+    )
+    local.value = status
+    wasDownloading = false
+    stopPolling()
+    sourceInput.value = status.urlTemplate
+    uploadFile.value = null
+    toast.success(t('systemSettings.upload.done'))
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'aborted') {
+      toast.info(t('systemSettings.upload.canceled'))
+    } else {
+      localActionError.value = errorMessage(error, 'systemSettings.upload.failed')
+    }
+  } finally {
+    uploading.value = false
+    uploadProgress.value = null
+    uploadController = null
+  }
+}
+
+function cancelUpload(): void {
+  uploadController?.abort()
+}
+
+async function saveSource(): Promise<void> {
+  if (savingSource.value) return
+  savingSource.value = true
+  localActionError.value = null
+  try {
+    const status = await api.updateGeoipLocalSource(sourceInput.value.trim())
+    local.value = status
+    sourceInput.value = status.urlTemplate
+    toast.success(t('systemSettings.source.saved'))
+  } catch (error) {
+    localActionError.value = errorMessage(error, 'systemSettings.source.saveFailed')
+  } finally {
+    savingSource.value = false
+  }
+}
+
+async function removeLocal(): Promise<void> {
+  if (removing.value) return
+  removing.value = true
+  localActionError.value = null
+  try {
+    const status = await api.removeGeoipLocal()
+    local.value = status
+    wasDownloading = false
+    stopPolling()
+    sourceInput.value = status.urlTemplate
+    removeOpen.value = false
+    toast.success(t('systemSettings.remove.done'))
+  } catch (error) {
+    localActionError.value = errorMessage(error, 'systemSettings.remove.failed')
+  } finally {
+    removing.value = false
+  }
+}
+
 onMounted(() => {
   void load()
+  void loadLocal()
+  void checkLatest(false)
+})
+
+onBeforeUnmount(() => {
+  stopPolling()
+  uploadController?.abort()
 })
 </script>
 
 <template>
-  <div class="page settings-page">
+  <div class="page settings-page settings-page--split">
     <header class="page-head">
       <div>
-        <h1 class="page-title">系统设置</h1>
-        <p class="page-sub">
-          配置 IP 归属地来源，让地区/城市判定更准确。设置对整个实例生效，保存后立即应用。
-        </p>
+        <h1 class="page-title">{{ t('systemSettings.title') }}</h1>
+        <p class="page-sub">{{ t('systemSettings.subtitle') }}</p>
       </div>
     </header>
 
-    <ErrorState v-if="loadError" title="设置加载失败" :message="loadError" @retry="load" />
+    <ErrorState
+      v-if="loadError"
+      :title="t('systemSettings.loadErrorTitle')"
+      :message="loadError"
+      @retry="load"
+    />
 
     <div v-else-if="loading" class="settings-loading">
       <div class="skeleton skeleton-row" />
       <div class="skeleton skeleton-row" />
     </div>
 
-    <template v-else>
-      <section class="settings-section">
-        <header class="settings-head">
-          <div>
-            <h2 class="section-title">IP 归属地</h2>
-            <p class="field-hint">
-              本地库负责国家；在线服务补齐省市。在线查询会把访客 IP 发送给对应服务商，默认不启用。
-              设置只影响之后采集的会话，已有历史数据不会回填。
-            </p>
+    <div v-else class="settings-layout">
+      <div class="settings-main">
+        <section v-show="section === 'provider'" class="settings-section">
+          <header class="settings-head">
+            <div>
+              <h2 class="section-title">{{ t('systemSettings.provider.title') }}</h2>
+              <p class="field-hint">{{ t('systemSettings.provider.description') }}</p>
+            </div>
+            <span class="badge">{{ providerLabel }}</span>
+          </header>
+
+          <div class="settings-body">
+            <dl class="detail-grid detail-grid-compact geoip-status">
+              <div>
+                <dt>{{ t('systemSettings.provider.localSourceLabel') }}</dt>
+                <dd>{{ localSourceLabel }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.citySupportLabel') }}</dt>
+                <dd>
+                  {{
+                    settings?.localCityAvailable
+                      ? t('systemSettings.provider.citySupported')
+                      : t('systemSettings.provider.cityCountryOnly')
+                  }}
+                </dd>
+              </div>
+              <div>
+                <dt>IPinfo token</dt>
+                <dd class="mono">{{ tokenHint }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.provider.onlineSourceLabel') }}</dt>
+                <dd>
+                  {{
+                    settings?.provider === 'local'
+                      ? t('systemSettings.provider.onlineDisabled')
+                      : providerLabel
+                  }}
+                </dd>
+              </div>
+            </dl>
+
+            <form class="settings-form" @submit.prevent="save">
+              <label class="field">
+                <span class="field-label">{{ t('systemSettings.provider.querySourceLabel') }}</span>
+                <SelectMenu
+                  v-model="form.provider"
+                  class="select-block"
+                  :options="providerOptions"
+                  :aria-label="t('systemSettings.provider.querySourceAria')"
+                />
+                <span class="field-hint">{{ providerHint }}</span>
+              </label>
+
+              <label v-if="form.provider === 'ipinfo'" class="field">
+                <span class="field-label">IPinfo token</span>
+                <input
+                  v-model="form.token"
+                  class="input"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :placeholder="t('systemSettings.provider.tokenPlaceholder')"
+                />
+                <span class="field-hint">
+                  {{ t('systemSettings.provider.tokenCurrentPrefix') }}<code>{{ tokenHint }}</code
+                  >{{ t('systemSettings.provider.tokenCurrentSuffix') }}
+                </span>
+              </label>
+
+              <p v-if="saveError" class="form-error" role="alert">{{ saveError }}</p>
+
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit" :disabled="saving || !dirty">
+                  {{
+                    saving ? t('systemSettings.provider.saving') : t('systemSettings.provider.save')
+                  }}
+                </button>
+                <button
+                  v-if="settings?.tokenConfigured"
+                  class="btn btn-ghost"
+                  type="button"
+                  :disabled="clearingToken || saving"
+                  @click="clearToken"
+                >
+                  {{
+                    clearingToken
+                      ? t('systemSettings.provider.clearingToken')
+                      : t('systemSettings.provider.clearToken')
+                  }}
+                </button>
+              </div>
+            </form>
+
+            <div class="notice notice-warn settings-notice">
+              <div>
+                <p class="notice-title">{{ t('systemSettings.provider.privacyTitle') }}</p>
+                <p class="notice-text">{{ t('systemSettings.provider.privacyText') }}</p>
+              </div>
+            </div>
           </div>
-          <span class="badge">{{ providerLabel }}</span>
-        </header>
+        </section>
 
-        <div class="settings-body">
-          <dl class="detail-grid detail-grid-compact geoip-status">
+        <section v-show="section === 'local'" class="settings-section">
+          <header class="settings-head">
             <div>
-              <dt>本地数据源</dt>
-              <dd>{{ localSourceLabel }}</dd>
+              <h2 class="section-title">{{ t('systemSettings.local.title') }}</h2>
+              <p class="field-hint">{{ t('systemSettings.local.description') }}</p>
             </div>
-            <div>
-              <dt>省市支持</dt>
-              <dd>{{ settings?.localCityAvailable ? '本地库支持省市' : '本地库仅国家' }}</dd>
-            </div>
-            <div>
-              <dt>IPinfo token</dt>
-              <dd class="mono">{{ tokenHint }}</dd>
-            </div>
-            <div>
-              <dt>当前在线来源</dt>
-              <dd>{{ settings?.provider === 'local' ? '未启用' : providerLabel }}</dd>
-            </div>
-          </dl>
-
-          <form class="settings-form" @submit.prevent="save">
-            <label class="field">
-              <span class="field-label">查询来源</span>
-              <SelectMenu
-                v-model="form.provider"
-                class="select-block"
-                :options="providerOptions"
-                aria-label="IP 归属地查询来源"
-              />
-              <span class="field-hint">{{ providerHint }}</span>
-            </label>
-
-            <label v-if="form.provider === 'ipinfo'" class="field">
-              <span class="field-label">IPinfo token</span>
-              <input
-                v-model="form.token"
-                class="input"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="粘贴 token，留空则保留现有值"
-              />
-              <span class="field-hint">
-                当前：<code>{{ tokenHint }}</code>。token 只保存在服务端数据库，接口不会回显。
-              </span>
-            </label>
-
-            <p v-if="saveError" class="form-error" role="alert">{{ saveError }}</p>
-
-            <div class="form-actions">
-              <button class="btn btn-primary" type="submit" :disabled="saving || !dirty">
-                {{ saving ? '保存中…' : '保存设置' }}
-              </button>
+            <div class="settings-head-tools">
+              <span class="badge">{{ localDBLabel }}</span>
               <button
-                v-if="settings?.tokenConfigured"
-                class="btn btn-ghost"
+                class="btn btn-ghost btn-sm"
                 type="button"
-                :disabled="clearingToken || saving"
-                @click="clearToken"
+                :disabled="checking || localLoading"
+                @click="checkLatest(true)"
               >
-                {{ clearingToken ? '清除中…' : '清除 token' }}
+                {{
+                  checking
+                    ? t('systemSettings.local.checking')
+                    : t('systemSettings.local.checkUpdate')
+                }}
               </button>
             </div>
-          </form>
-        </div>
-      </section>
+          </header>
 
-      <section class="settings-section">
-        <header class="settings-head">
-          <div>
-            <h2 class="section-title">测试查询</h2>
-            <p class="field-hint">
-              使用当前已保存的配置查询一个公网 IP，验证 token、额度与省市返回是否符合预期。
-            </p>
-          </div>
-        </header>
-        <div class="settings-body">
-          <form class="geoip-test-form" @submit.prevent="runTest">
-            <input
-              v-model="testIp"
-              class="input"
-              type="text"
-              inputmode="text"
-              spellcheck="false"
-              aria-label="要查询的 IP"
-              placeholder="8.8.8.8"
+          <div class="settings-body">
+            <ErrorState
+              v-if="localLoadError"
+              :title="t('systemSettings.local.loadErrorTitle')"
+              :message="localLoadError"
+              @retry="loadLocal"
             />
-            <button class="btn" type="submit" :disabled="testing">
-              {{ testing ? '查询中…' : '测试' }}
-            </button>
-          </form>
 
-          <p v-if="testError" class="form-error" role="alert">{{ testError }}</p>
+            <div v-else-if="localLoading" class="settings-loading">
+              <div class="skeleton skeleton-row" />
+            </div>
 
-          <dl v-if="testResult" class="detail-grid detail-grid-compact geoip-test-result">
-            <div>
-              <dt>IP</dt>
-              <dd class="mono">{{ testResult.ip }}</dd>
-            </div>
-            <div>
-              <dt>数据来源</dt>
-              <dd>{{ sourceLabel(testResult.source) }}</dd>
-            </div>
-            <div>
-              <dt>国家/地区</dt>
-              <dd>{{ countryDisplay(testResult.country) }}</dd>
-            </div>
-            <div>
-              <dt>省/州</dt>
-              <dd>{{ testResult.region || '—' }}</dd>
-            </div>
-            <div>
-              <dt>城市</dt>
-              <dd>{{ testResult.city || '—' }}</dd>
-            </div>
-            <div>
-              <dt>耗时</dt>
-              <dd class="num">{{ testResult.latencyMs }} ms</dd>
-            </div>
-          </dl>
-        </div>
-      </section>
+            <template v-else>
+              <dl class="detail-grid detail-grid-compact geoip-status">
+                <div>
+                  <dt>{{ t('systemSettings.local.installedVersion') }}</dt>
+                  <dd class="mono">{{ installedLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.local.latestVersion') }}</dt>
+                  <dd class="mono">
+                    {{ latestLabel }}
+                    <span v-if="local?.updateAvailable" class="geoip-update-dot">
+                      {{ t('systemSettings.local.updateAvailable') }}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.citySupportLabel') }}</dt>
+                  <dd>
+                    {{
+                      local?.cityAvailable
+                        ? t('systemSettings.local.citySupported')
+                        : t('systemSettings.local.cityCountryOnly')
+                    }}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.local.databaseType') }}</dt>
+                  <dd class="mono">{{ local?.databaseType || '—' }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.local.buildTime') }}</dt>
+                  <dd>{{ buildTimeLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.local.fileSize') }}</dt>
+                  <dd class="num">{{ sizeLabel }}</dd>
+                </div>
+                <div class="geoip-path">
+                  <dt>{{ t('systemSettings.local.filePath') }}</dt>
+                  <dd class="mono">{{ local?.path || '—' }}</dd>
+                </div>
+              </dl>
 
-      <div class="notice notice-warn">
-        <div>
-          <p class="notice-title">隐私提示</p>
-          <p class="notice-text">
-            启用 IPinfo 或 ip-api 后，访客 IP 会随查询发送给第三方服务商。查询结果按 IP 缓存在内存中，原始 IP
-            不会写入数据库。对隐私敏感或面向内网的部署请保持“本地数据库”。
-          </p>
-        </div>
+              <div class="geoip-download">
+                <button
+                  class="btn btn-primary"
+                  type="button"
+                  :disabled="downloadStarting || downloadActive || downloadAction === 'current'"
+                  @click="startPrimaryDownload"
+                >
+                  {{ primaryDownloadLabel }}
+                </button>
+                <button
+                  v-if="downloadAction === 'current'"
+                  class="btn btn-ghost"
+                  type="button"
+                  :disabled="downloadActive"
+                  @click="redownload"
+                >
+                  {{ t('systemSettings.download.redownload') }}
+                </button>
+                <span class="field-hint">{{ t('systemSettings.download.hint') }}</span>
+              </div>
+
+              <div
+                v-if="downloadActive || downloadState?.state === 'failed'"
+                class="geoip-progress"
+              >
+                <div
+                  class="geoip-progress-track"
+                  role="progressbar"
+                  :aria-valuenow="downloadPercent ?? undefined"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                >
+                  <i
+                    class="geoip-progress-fill"
+                    :class="{
+                      'is-indeterminate': downloadPercent === null,
+                      'is-failed': downloadState?.state === 'failed',
+                    }"
+                    :style="downloadPercent !== null ? { width: `${downloadPercent}%` } : undefined"
+                  />
+                </div>
+                <p class="small muted">{{ progressLabel }}</p>
+              </div>
+
+              <p v-if="resumeLabel && !downloadActive" class="field-hint geoip-resume">
+                {{ t('systemSettings.download.resumePending', { detail: resumeLabel }) }}
+              </p>
+
+              <div class="geoip-upload">
+                <span class="field-label">{{ t('systemSettings.upload.title') }}</span>
+                <FileDrop
+                  v-model="uploadFile"
+                  :accept="['.mmdb', '.gz']"
+                  :max-bytes="UPLOAD_MAX_BYTES"
+                  :disabled="downloadActive"
+                  :busy="uploading"
+                  :progress="uploadProgress"
+                  :label="t('systemSettings.upload.dropLabel')"
+                  :hint="t('systemSettings.upload.dropHint')"
+                  @error="onDropError"
+                />
+                <div class="geoip-inline">
+                  <button
+                    class="btn"
+                    type="button"
+                    :disabled="!uploadFile || uploading || downloadActive"
+                    @click="uploadSelected"
+                  >
+                    {{
+                      uploading
+                        ? t('systemSettings.upload.uploading')
+                        : t('systemSettings.upload.submit')
+                    }}
+                  </button>
+                  <button
+                    v-if="uploading"
+                    class="btn btn-ghost"
+                    type="button"
+                    @click="cancelUpload"
+                  >
+                    {{ t('systemSettings.upload.cancel') }}
+                  </button>
+                  <span v-else-if="uploadFile" class="field-hint">
+                    {{ t('systemSettings.upload.confirmHint') }}
+                  </span>
+                </div>
+              </div>
+
+              <p v-if="localActionError" class="form-error" role="alert">{{ localActionError }}</p>
+
+              <div class="form-actions">
+                <button
+                  class="btn btn-ghost"
+                  type="button"
+                  :disabled="removing || !local?.managed"
+                  @click="removeOpen = true"
+                >
+                  {{ t('systemSettings.remove.title') }}
+                </button>
+              </div>
+
+              <details class="geoip-advanced">
+                <summary>{{ t('systemSettings.advanced.title') }}</summary>
+                <form class="geoip-inline geoip-advanced-row" @submit.prevent="startMonthDownload">
+                  <input
+                    v-model="monthInput"
+                    class="input"
+                    type="text"
+                    inputmode="numeric"
+                    spellcheck="false"
+                    :placeholder="t('systemSettings.download.monthPlaceholder')"
+                    :aria-label="t('systemSettings.download.monthAria')"
+                    :disabled="downloadActive"
+                  />
+                  <button class="btn" type="submit" :disabled="downloadStarting || downloadActive">
+                    {{ t('systemSettings.download.version') }}
+                  </button>
+                </form>
+                <form class="geoip-inline geoip-advanced-row" @submit.prevent="saveSource">
+                  <input
+                    v-model="sourceInput"
+                    class="input mono"
+                    type="text"
+                    spellcheck="false"
+                    :aria-label="t('systemSettings.source.aria')"
+                  />
+                  <button class="btn" type="submit" :disabled="savingSource">
+                    {{
+                      savingSource
+                        ? t('systemSettings.source.saving')
+                        : t('systemSettings.source.save')
+                    }}
+                  </button>
+                </form>
+                <p class="field-hint">
+                  {{ t('systemSettings.source.hintPrefix') }}<code>{month}</code
+                  >{{ t('systemSettings.source.hintMiddle') }}<code>https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz</code
+                  >{{ t('systemSettings.source.hintSuffix') }}
+                </p>
+              </details>
+            </template>
+          </div>
+        </section>
+
+        <section v-show="section === 'test'" class="settings-section">
+          <header class="settings-head">
+            <div>
+              <h2 class="section-title">{{ t('systemSettings.test.title') }}</h2>
+              <p class="field-hint">{{ t('systemSettings.test.description') }}</p>
+            </div>
+          </header>
+          <div class="settings-body">
+            <form class="geoip-test-form" @submit.prevent="runTest">
+              <input
+                v-model="testIp"
+                class="input"
+                type="text"
+                inputmode="text"
+                spellcheck="false"
+                :aria-label="t('systemSettings.test.ipAria')"
+                placeholder="8.8.8.8"
+              />
+              <button class="btn" type="submit" :disabled="testing">
+                {{ testing ? t('systemSettings.test.testing') : t('systemSettings.test.run') }}
+              </button>
+            </form>
+
+            <p v-if="testError" class="form-error" role="alert">{{ testError }}</p>
+
+            <dl v-if="testResult" class="detail-grid detail-grid-compact geoip-test-result">
+              <div>
+                <dt>IP</dt>
+                <dd class="mono">{{ testResult.ip }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.test.source') }}</dt>
+                <dd>{{ sourceLabel(testResult.source) }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.test.country') }}</dt>
+                <dd>{{ countryDisplay(testResult.country) }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.test.region') }}</dt>
+                <dd>{{ testResult.region || '—' }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.test.city') }}</dt>
+                <dd>{{ testResult.city || '—' }}</dd>
+              </div>
+              <div>
+                <dt>{{ t('systemSettings.test.latency') }}</dt>
+                <dd class="num">{{ testResult.latencyMs }} ms</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
       </div>
-    </template>
+
+      <nav class="settings-toc" :aria-label="t('systemSettings.toc.aria')">
+        <a
+          v-for="item in SECTIONS"
+          :key="item.id"
+          class="settings-toc-item"
+          :class="{ 'is-active': section === item.id }"
+          :href="`#/settings/${item.id}`"
+          :aria-current="section === item.id ? 'page' : undefined"
+        >
+          <span class="settings-toc-label">
+            {{ t(item.labelKey) }}
+            <span
+              v-if="item.id === 'local' && local?.updateAvailable"
+              class="settings-toc-dot"
+              :aria-label="t('systemSettings.toc.updateAria')"
+            />
+          </span>
+          <span class="settings-toc-hint">{{ t(item.hintKey) }}</span>
+        </a>
+      </nav>
+    </div>
+
+    <OverlayPanel
+      :open="removeOpen"
+      :title="t('systemSettings.remove.title')"
+      @close="removeOpen = false"
+    >
+      <div class="confirm-body">
+        <p>
+          {{ t('systemSettings.remove.bodyPrefix') }}<code class="mono">{{ local?.path }}</code
+          >{{ t('systemSettings.remove.bodySuffix') }}
+        </p>
+        <p class="field-hint">{{ t('systemSettings.remove.hint') }}</p>
+      </div>
+      <template #footer>
+        <button class="btn" type="button" :disabled="removing" @click="removeOpen = false">
+          {{ t('systemSettings.cancel') }}
+        </button>
+        <button class="btn btn-danger" type="button" :disabled="removing" @click="removeLocal">
+          {{ removing ? t('systemSettings.remove.removing') : t('systemSettings.remove.confirm') }}
+        </button>
+      </template>
+    </OverlayPanel>
   </div>
 </template>

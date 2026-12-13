@@ -3,12 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { errorMessage } from '../lib/errors'
 import { SITE_NAV, usesDateRange } from '../lib/nav'
 import { toast } from '../lib/toast'
+import { t } from '../i18n'
 import { navigate, useRoute } from '../router'
+import type { RouteName } from '../router'
 import { auth } from '../stores/auth'
 import { websites } from '../stores/websites'
 import BrandMark from './BrandMark.vue'
 import CreateSiteDialog from './CreateSiteDialog.vue'
 import DateRangePicker from './DateRangePicker.vue'
+import LocaleToggle from './LocaleToggle.vue'
 import SelectMenu from './SelectMenu.vue'
 import ThemeToggle from './ThemeToggle.vue'
 
@@ -23,10 +26,18 @@ const currentSite = computed(() =>
   currentId.value ? (websites.find(currentId.value) ?? websites.get(currentId.value)) : undefined,
 )
 const showRange = computed(() => usesDateRange(route.value.name) && currentId.value !== '')
-const sitesActive = computed(
-  () => route.value.name !== 'account' && route.value.name !== 'system-settings',
-)
-const username = computed(() => auth.state.user?.username ?? '管理员')
+/** Routes that belong to a website, i.e. everything the "网站" tab covers. */
+const SITE_ROUTES: readonly RouteName[] = [
+  'websites',
+  'overview',
+  'realtime',
+  'events',
+  'sessions',
+  'settings',
+]
+const sitesActive = computed(() => SITE_ROUTES.includes(route.value.name))
+const systemActive = computed(() => route.value.name === 'system-settings')
+const username = computed(() => auth.state.user?.username ?? t('shell.admin'))
 const initial = computed(() => (username.value.trim().charAt(0) || 'T').toUpperCase())
 const siteInList = computed(() =>
   websites.state.items.some((site) => site.id === currentId.value),
@@ -45,7 +56,7 @@ const siteOptions = computed(() => {
   if (currentSite.value && !siteInList.value) {
     options.unshift({ value: currentId.value, label: currentSite.value.name })
   }
-  options.push({ value: '', label: '全部网站' })
+  options.push({ value: '', label: t('shell.allSites') })
   return options
 })
 
@@ -56,11 +67,6 @@ function switchSite(value: string): void {
 function openAccount(): void {
   userMenuOpen.value = false
   navigate('/account')
-}
-
-function openSystemSettings(): void {
-  userMenuOpen.value = false
-  navigate('/settings')
 }
 
 /** Closes the account menu when a pointer lands outside of it. */
@@ -101,9 +107,9 @@ async function handleLogout(): Promise<void> {
     await auth.logout()
     websites.clear()
     navigate('/login', { replace: true })
-    toast.info('已退出登录')
+    toast.info(t('shell.logoutSuccess'))
   } catch (error) {
-    toast.error(errorMessage(error, '退出登录失败'))
+    toast.error(errorMessage(error, 'shell.logoutFailed'))
   } finally {
     loggingOut.value = false
   }
@@ -113,13 +119,26 @@ async function handleLogout(): Promise<void> {
 <template>
   <div class="app-shell">
     <header class="topnav">
-      <a class="topnav-brand" href="#/" aria-label="Trickle 站点列表">
+      <a class="topnav-brand" href="#/" :aria-label="t('shell.siteListAria')">
         <BrandMark class="logo" :size="26" />
         <span class="topnav-brand-name">Trickle</span>
       </a>
 
-      <nav class="topnav-links" aria-label="主导航">
-        <a href="#/" :class="{ selected: sitesActive }">网站</a>
+      <nav class="topnav-links" :aria-label="t('shell.mainNav')">
+        <a
+          href="#/"
+          :class="{ selected: sitesActive }"
+          :aria-current="sitesActive ? 'page' : undefined"
+        >
+          {{ t('shell.sites') }}
+        </a>
+        <a
+          href="#/settings"
+          :class="{ selected: systemActive }"
+          :aria-current="systemActive ? 'page' : undefined"
+        >
+          {{ t('shell.systemSettings') }}
+        </a>
       </nav>
 
       <div class="topnav-actions">
@@ -129,13 +148,13 @@ async function handleLogout(): Promise<void> {
           :model-value="currentId"
           :options="siteOptions"
           :menu-width="220"
-          aria-label="切换站点"
+          :aria-label="t('shell.switchSite')"
           @update:model-value="switchSite"
         />
         <button
           class="btn btn-sm topnav-new"
           type="button"
-          title="新建站点"
+          :title="t('shell.newSite')"
           @click="createOpen = true"
         >
           <svg
@@ -150,8 +169,9 @@ async function handleLogout(): Promise<void> {
           >
             <path d="M12 5v14M5 12h14" />
           </svg>
-          <span class="topnav-new-label">新建站点</span>
+          <span class="topnav-new-label">{{ t('shell.newSite') }}</span>
         </button>
+        <LocaleToggle />
         <ThemeToggle />
         <div ref="userMenu" class="user-menu">
           <button
@@ -179,12 +199,14 @@ async function handleLogout(): Promise<void> {
             </svg>
           </button>
           <Transition name="menu-pop">
-            <div v-if="userMenuOpen" class="user-popover" role="menu" aria-label="账户">
+            <div
+              v-if="userMenuOpen"
+              class="user-popover"
+              role="menu"
+              :aria-label="t('shell.accountMenuAria')"
+            >
               <button class="user-item" type="button" role="menuitem" @click="openAccount">
-                账户设置
-              </button>
-              <button class="user-item" type="button" role="menuitem" @click="openSystemSettings">
-                系统设置
+                {{ t('shell.accountSettings') }}
               </button>
               <button
                 class="user-item"
@@ -193,7 +215,7 @@ async function handleLogout(): Promise<void> {
                 :disabled="loggingOut"
                 @click="handleLogout"
               >
-                {{ loggingOut ? '退出中…' : '退出登录' }}
+                {{ loggingOut ? t('shell.loggingOut') : t('shell.logout') }}
               </button>
             </div>
           </Transition>
@@ -205,7 +227,7 @@ async function handleLogout(): Promise<void> {
       <div class="container">
         <header v-if="currentId" class="site-head">
           <div class="site-head-main">
-            <h1 class="site-title">{{ currentSite?.name ?? '站点加载中…' }}</h1>
+            <h1 class="site-title">{{ currentSite?.name ?? t('shell.siteLoading') }}</h1>
             <span v-if="currentSite?.domain" class="site-domain">{{ currentSite.domain }}</span>
           </div>
           <div class="site-head-actions">
@@ -213,7 +235,7 @@ async function handleLogout(): Promise<void> {
           </div>
         </header>
 
-        <nav v-if="currentId" class="site-tabs" aria-label="站点导航">
+        <nav v-if="currentId" class="site-tabs" :aria-label="t('shell.siteNavAria')">
           <a
             v-for="item in siteNav"
             :key="item.name"
@@ -221,7 +243,7 @@ async function handleLogout(): Promise<void> {
             :class="{ active: item.active }"
             :aria-current="item.active ? 'page' : undefined"
           >
-            {{ item.label }}
+            {{ t(item.labelKey) }}
           </a>
         </nav>
 

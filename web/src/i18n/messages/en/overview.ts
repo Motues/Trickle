@@ -1,0 +1,22 @@
+export const overviewEn = {
+  'overview.kpi.pageviews': 'Pageviews',
+  'overview.kpi.visitors': 'Visitors',
+  'overview.kpi.visits': 'Visits',
+  'overview.kpi.bounceRate': 'Bounce rate',
+  'overview.kpi.avgDuration': 'Average visit time',
+  'overview.kpiAria': 'Key metrics',
+  'overview.empty.title': 'No data in the selected time range',
+  'overview.empty.description':
+    'Make sure the tracking code is installed on your website, or switch to another time range.',
+  'overview.empty.viewSnippet': 'View tracking code',
+  'overview.map.title': 'Visitor locations',
+  'overview.map.loading': 'Loading…',
+  'overview.map.failed': 'Failed to load',
+  'overview.map.empty': 'No country/region data yet',
+  'overview.map.count': 'Countries/regions: {count} · click to filter',
+  'overview.mapLoadFailed': 'Failed to load map data',
+  'overview.metricLoadFailed': 'Failed to load',
+  'overview.statsLoadFailed': 'Failed to load metrics',
+  'overview.trendLoadFailed': 'Failed to load the trend',
+  'overview.breakdownAria': 'Breakdowns',
+}

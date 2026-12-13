@@ -15,20 +15,21 @@ import {
   startOfDay,
   startOfMonth,
   timeFieldValue,
+  weekdayLabels,
 } from '../lib/date-picker'
 import { formatDateTimeMinute } from '../lib/format'
 import type { RangePreset } from '../lib/range'
 import {
-  RANGE_PRESETS,
   currentRange,
   customRange,
   rangePreset,
+  rangePresets,
   setCustomRange,
   setRangePreset,
 } from '../lib/range'
+import { locale, localeTag, t } from '../i18n'
 import SelectMenu from './SelectMenu.vue'
 
-const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'] as const
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
 const popoverId = `range-calendar-${uid}`
@@ -76,7 +77,17 @@ const rangeTitle = computed(() => {
   if (visibleMonths.value.length === 1) return monthTitle(first)
   const second = visibleMonths.value[1]
   if (first.getFullYear() === second.getFullYear()) {
-    return `${first.getFullYear()}年${first.getMonth() + 1}月 – ${second.getMonth() + 1}月`
+    const tag = localeTag()
+    try {
+      const firstLabel = new Intl.DateTimeFormat(tag, {
+        year: 'numeric',
+        month: 'long',
+      }).format(first)
+      const secondLabel = new Intl.DateTimeFormat(tag, { month: 'long' }).format(second)
+      return `${firstLabel} – ${secondLabel}`
+    } catch {
+      return `${monthTitle(first)} – ${monthTitle(second)}`
+    }
   }
   return `${monthTitle(first)} – ${monthTitle(second)}`
 })
@@ -168,7 +179,8 @@ function commitTime(endpoint: 'start' | 'end'): boolean {
   const raw = endpoint === 'start' ? startTimeInput.value : endTimeInput.value
   const minutes = parseTimeInput(raw)
   if (minutes === null) {
-    error.value = `请输入有效的${endpoint === 'start' ? '开始' : '结束'}时间（HH:mm）`
+    error.value =
+      endpoint === 'start' ? t('dateRange.error.startTime') : t('dateRange.error.endTime')
     return false
   }
 
@@ -310,11 +322,21 @@ function inRange(cellKey: string): boolean {
 
 function dayLabel(day: Date): string {
   const key = dateKey(day)
-  const parts = [`${day.getFullYear()}年${day.getMonth() + 1}月${day.getDate()}日`]
-  if (key === startKey.value) parts.push('开始')
-  if (key === endKey.value) parts.push('结束')
-  if (key === dateKey(new Date())) parts.push('今天')
-  return parts.join('，')
+  let dayText: string
+  try {
+    dayText = new Intl.DateTimeFormat(localeTag(), {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(day)
+  } catch {
+    dayText = dateFieldValue(day.getTime())
+  }
+  const parts = [dayText]
+  if (key === startKey.value) parts.push(t('dateRange.start'))
+  if (key === endKey.value) parts.push(t('dateRange.end'))
+  if (key === dateKey(new Date())) parts.push(t('dateRange.today'))
+  return parts.join(locale.value === 'en' ? ', ' : '，')
 }
 
 function applyCustomRange(): void {
@@ -322,11 +344,11 @@ function applyCustomRange(): void {
 
   const result = setCustomRange(draftStart.value, draftEnd.value)
   if (result === 'order') {
-    error.value = '结束时间必须晚于开始时间'
+    error.value = t('dateRange.error.order')
     return
   }
   if (result === 'span') {
-    error.value = '时间范围不能超过 5 年'
+    error.value = t('dateRange.error.span')
     return
   }
   closePicker(true)
@@ -380,15 +402,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="range-picker">
-    <label class="sr-only" for="range-preset">时间范围</label>
+    <label class="sr-only" for="range-preset">{{ t('dateRange.aria') }}</label>
     <SelectMenu
       id="range-preset"
       class="range-select"
       size="sm"
       :model-value="rangePreset"
-      :options="RANGE_PRESETS"
+      :options="rangePresets()"
       :menu-width="168"
-      aria-label="时间范围"
+      :aria-label="t('dateRange.aria')"
       @update:model-value="onPresetChange"
     />
 
@@ -400,7 +422,7 @@ onBeforeUnmount(() => {
       aria-haspopup="dialog"
       :aria-expanded="open"
       :aria-controls="open ? popoverId : undefined"
-      :title="`自定义时间范围：${rangeText}`"
+      :title="t('dateRange.customTitle', { range: rangeText })"
       @click="togglePicker"
     >
       <svg
@@ -445,7 +467,7 @@ onBeforeUnmount(() => {
           :style="popoverStyle"
           role="dialog"
           aria-modal="false"
-          aria-label="自定义时间范围"
+          :aria-label="t('dateRange.customAria')"
           tabindex="-1"
           @keydown="onPopoverKeydown"
         >
@@ -455,7 +477,7 @@ onBeforeUnmount(() => {
                 <button
                   class="calendar-icon-btn"
                   type="button"
-                  aria-label="上一年"
+                  :aria-label="t('dateRange.prevYear')"
                   @click="shiftView(-12)"
                 >
                   <svg
@@ -475,7 +497,7 @@ onBeforeUnmount(() => {
                 <button
                   class="calendar-icon-btn"
                   type="button"
-                  aria-label="上个月"
+                  :aria-label="t('dateRange.prevMonth')"
                   @click="shiftView(-1)"
                 >
                   <svg
@@ -498,7 +520,7 @@ onBeforeUnmount(() => {
                 <button
                   class="calendar-icon-btn"
                   type="button"
-                  aria-label="下个月"
+                  :aria-label="t('dateRange.nextMonth')"
                   @click="shiftView(1)"
                 >
                   <svg
@@ -518,7 +540,7 @@ onBeforeUnmount(() => {
                 <button
                   class="calendar-icon-btn"
                   type="button"
-                  aria-label="下一年"
+                  :aria-label="t('dateRange.nextYear')"
                   @click="shiftView(12)"
                 >
                   <svg
@@ -545,18 +567,18 @@ onBeforeUnmount(() => {
                   class="calendar-endpoint-main"
                   @click="setActive('start')"
                 >
-                  <span class="calendar-endpoint-label">开始</span>
+                  <span class="calendar-endpoint-label">{{ t('dateRange.start') }}</span>
                   <span class="calendar-endpoint-date num">{{ dateFieldValue(draftStart) }}</span>
                 </button>
                 <label class="calendar-time-field">
-                  <span class="sr-only">开始时间</span>
+                  <span class="sr-only">{{ t('dateRange.startLabel') }}</span>
                   <input
                     v-model="startTimeInput"
                     class="calendar-time-input"
                     type="text"
                     inputmode="numeric"
                     maxlength="5"
-                    aria-label="开始时间（HH:mm）"
+                    :aria-label="t('dateRange.startTime')"
                     @focus="setActive('start')"
                     @blur="commitTime('start')"
                     @keydown.enter.prevent="commitTime('start')"
@@ -566,18 +588,18 @@ onBeforeUnmount(() => {
 
               <div class="calendar-endpoint" :class="{ 'is-active': activeEndpoint === 'end' }">
                 <button type="button" class="calendar-endpoint-main" @click="setActive('end')">
-                  <span class="calendar-endpoint-label">结束</span>
+                  <span class="calendar-endpoint-label">{{ t('dateRange.end') }}</span>
                   <span class="calendar-endpoint-date num">{{ dateFieldValue(draftEnd) }}</span>
                 </button>
                 <label class="calendar-time-field">
-                  <span class="sr-only">结束时间</span>
+                  <span class="sr-only">{{ t('dateRange.endLabel') }}</span>
                   <input
                     v-model="endTimeInput"
                     class="calendar-time-input"
                     type="text"
                     inputmode="numeric"
                     maxlength="5"
-                    aria-label="结束时间（HH:mm）"
+                    :aria-label="t('dateRange.endTime')"
                     @focus="setActive('end')"
                     @blur="commitTime('end')"
                     @keydown.enter.prevent="commitTime('end')"
@@ -595,7 +617,7 @@ onBeforeUnmount(() => {
               >
                 <h3 class="calendar-month-title">{{ monthTitle(month) }}</h3>
                 <div class="calendar-weekdays" aria-hidden="true">
-                  <span v-for="label in WEEKDAYS" :key="label" class="calendar-weekday">
+                  <span v-for="label in weekdayLabels()" :key="label" class="calendar-weekday">
                     {{ label }}
                   </span>
                 </div>
@@ -631,24 +653,26 @@ onBeforeUnmount(() => {
               <button
                 class="calendar-now"
                 type="button"
-                title="将结束时间设为现在"
+                :title="t('dateRange.setEndNow')"
                 @click="setEndNow"
               >
-                现在
+                {{ t('dateRange.now') }}
               </button>
               <p v-if="error" class="calendar-error" role="alert">{{ error }}</p>
-              <p v-else class="calendar-hint">时间按浏览器时区 {{ browserZone }} 显示</p>
+              <p v-else class="calendar-hint">
+                {{ t('dateRange.browserZone', { zone: browserZone }) }}
+              </p>
             </div>
             <div class="calendar-actions">
               <button class="btn btn-sm btn-ghost" type="button" @click="closePicker(true)">
-                取消
+                {{ t('dateRange.cancel') }}
               </button>
               <button
                 class="btn btn-sm btn-primary calendar-apply"
                 type="button"
                 @click="applyCustomRange"
               >
-                应用
+                {{ t('dateRange.apply') }}
               </button>
             </div>
           </div>

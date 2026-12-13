@@ -46,9 +46,12 @@ Trickle is built for personal sites and small teams that want useful traffic ana
   regions/cities/devices, events, sessions, filters, CSV export, account
   settings, and a dark theme.
 - **Country data included.** A country-level GeoIP database (DB-IP Lite, CC BY
-  4.0) is compiled into the binary, so the map works without mounting anything;
-  point `TRICKLE_GEOIP_DB` at a city database, or enable IPinfo / ip-api in
-  **System settings** (off by default) for region and city detail.
+  4.0) is compiled into the binary, so the map works without mounting anything.
+  For region and city detail download a city database from **System settings**,
+  which skips the download when the newest release is already mounted and
+  resumes interrupted transfers; drop an offline file instead, mount
+  `TRICKLE_GEOIP_DB`, or enable IPinfo / ip-api (off by default). The visitor map
+  ships with the nine-dash line and the South China Sea island groups marked.
 - **Boring deployment.** Multi-arch Docker images, a Compose example, automatic
   migrations on startup, and graceful shutdown with queue draining.
 
@@ -56,10 +59,12 @@ Trickle is built for personal sites and small teams that want useful traffic ana
 
 ![Trickle overview](docs/screenshots/overview.jpg)
 
-[Login page](docs/screenshots/login.jpg) · [Dark mode](docs/screenshots/overview-dark.jpg) · [Custom selects](docs/screenshots/select-menu.jpg)
+[Login page](docs/screenshots/login.jpg) · [Dark mode](docs/screenshots/overview-dark.jpg) · [Custom selects](docs/screenshots/select-menu.jpg) · [English UI](docs/screenshots/overview-en.jpg)
 
-The dashboard UI is currently in Chinese. The HTTP API, configuration, and
-release documentation are available in English and Chinese.
+The dashboard ships in Simplified Chinese and English. It follows the browser
+language on first visit and can be switched at any time from the top bar; the
+choice is remembered per browser. The HTTP API, configuration, and release
+documentation are available in both languages.
 
 ## Quick start
 
@@ -169,15 +174,16 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_TRUSTED_PROXIES` | loopback + private CIDRs | Proxies allowed to supply the client IP header |
 | `TRICKLE_GEOIP_DB` | empty | Optional city-level MaxMind database for region/city |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary |
+| `TRICKLE_GEOIP_DIR` | `geoip/` next to the database | Where a city database downloaded from the settings page is stored |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 
 The complete reference, including queue tuning and data lifecycle notes, is in
 [Configuration](docs/en/configuration.md). The Chinese version is
 [配置](docs/zh-CN/configuration.md).
 
-Online geolocation providers (IPinfo, ip-api) are configured from the user
-menu's **System settings** page, not through environment variables; changes
-apply immediately.
+Online geolocation providers (IPinfo, ip-api) and the local city database are
+configured from the top bar's **System settings** page, not through environment
+variables; changes and downloads apply immediately.
 
 ## Deployment notes
 
@@ -261,7 +267,7 @@ intentionally out of scope for now:
 - funnels, goals, heatmaps, session replay, and error tracking
 - automatic data retention and scheduled backups
 - horizontal scaling or multiple replicas sharing one SQLite file
-- a fully translated dashboard UI
+- dashboard languages beyond Simplified Chinese and English
 
 ## License
 

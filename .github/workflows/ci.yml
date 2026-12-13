@@ -76,6 +76,9 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+      - name: Check i18n catalogs
+        run: pnpm run check:i18n
+
       - name: Build
         run: pnpm run build
 

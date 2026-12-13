@@ -5,10 +5,11 @@ import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import SelectMenu from '../components/SelectMenu.vue'
+import { t } from '../i18n'
 import { copyText } from '../lib/clipboard'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime, formatDateTimeMinute } from '../lib/format'
-import { TIMEZONES } from '../lib/nav'
+import { timezones } from '../lib/nav'
 import { currentRange } from '../lib/range'
 import { toast } from '../lib/toast'
 import { useSite } from '../lib/useSite'
@@ -49,7 +50,7 @@ const dirty = computed(() => {
 })
 
 const timezoneOptions = computed(() => {
-  const options = TIMEZONES.map((zone) => ({ ...zone }))
+  const options = timezones().map((zone) => ({ ...zone }))
   const current = website.value?.timezone
   if (current && !options.some((zone) => zone.value === current)) {
     options.unshift({ value: current, label: current })
@@ -62,7 +63,7 @@ async function save(): Promise<void> {
   if (!site || saving.value) return
   const name = form.name.trim()
   if (!name) {
-    saveError.value = '站点名称不能为空'
+    saveError.value = t('siteSettings.nameRequired')
     return
   }
   saving.value = true
@@ -73,9 +74,9 @@ async function save(): Promise<void> {
       domain: form.domain.trim(),
       timezone: form.timezone,
     })
-    toast.success('站点信息已保存')
+    toast.success(t('siteSettings.saved'))
   } catch (error) {
-    saveError.value = errorMessage(error, '保存失败')
+    saveError.value = errorMessage(error, 'siteSettings.saveFailed')
   } finally {
     saving.value = false
   }
@@ -104,14 +105,14 @@ const snippet = computed(() => {
 
 async function copySnippet(): Promise<void> {
   const ok = await copyText(snippet.value)
-  if (ok) toast.success('跟踪代码已复制')
-  else toast.error('复制失败，请手动选择文本复制')
+  if (ok) toast.success(t('siteSettings.tracking.copied'))
+  else toast.error(t('siteSettings.copyFailed'))
 }
 
 async function copyId(): Promise<void> {
   const ok = await copyText(id.value)
-  if (ok) toast.success('站点 ID 已复制')
-  else toast.error('复制失败，请手动选择文本复制')
+  if (ok) toast.success(t('siteSettings.idCopied'))
+  else toast.error(t('siteSettings.copyFailed'))
 }
 
 const exportHref = computed(() => {
@@ -131,9 +132,15 @@ type DangerAction = 'reset' | 'delete'
 const dangerAction = ref<DangerAction | null>(null)
 const dangerBusy = ref(false)
 
-const dangerTitle = computed(() => (dangerAction.value === 'delete' ? '删除站点' : '重置数据'))
+const dangerTitle = computed(() =>
+  dangerAction.value === 'delete'
+    ? t('siteSettings.danger.delete.action')
+    : t('siteSettings.danger.reset.action'),
+)
 const dangerConfirmLabel = computed(() =>
-  dangerAction.value === 'delete' ? '确认删除' : '确认重置',
+  dangerAction.value === 'delete'
+    ? t('siteSettings.danger.delete.confirm')
+    : t('siteSettings.danger.reset.confirm'),
 )
 
 function closeDanger(): void {
@@ -149,16 +156,23 @@ async function runDanger(): Promise<void> {
   try {
     if (action === 'reset') {
       await websites.resetData(site.id)
-      toast.success('站点数据已重置')
+      toast.success(t('siteSettings.danger.reset.success'))
       dangerAction.value = null
       return
     }
     await websites.remove(site.id)
-    toast.success('站点已删除')
+    toast.success(t('siteSettings.danger.delete.success'))
     dangerAction.value = null
     navigate('/')
   } catch (error) {
-    toast.error(errorMessage(error, action === 'reset' ? '重置失败' : '删除失败'))
+    toast.error(
+      errorMessage(
+        error,
+        action === 'reset'
+          ? 'siteSettings.danger.reset.failed'
+          : 'siteSettings.danger.delete.failed',
+      ),
+    )
   } finally {
     dangerBusy.value = false
   }
@@ -169,7 +183,7 @@ async function runDanger(): Promise<void> {
   <div class="page settings-page">
     <ErrorState
       v-if="detailError && !website"
-      title="站点加载失败"
+      :title="t('sites.loadTitle')"
       :message="detailError"
       @retry="websites.ensure(id)"
     />
@@ -178,18 +192,18 @@ async function runDanger(): Promise<void> {
       <section class="settings-section">
         <header class="settings-head">
           <div>
-            <h2 class="section-title">站点信息</h2>
-            <p class="field-hint">名称、域名与时区随时可以修改，不影响已有数据。</p>
+            <h2 class="section-title">{{ t('siteSettings.info.title') }}</h2>
+            <p class="field-hint">{{ t('siteSettings.info.hint') }}</p>
           </div>
         </header>
         <div class="settings-body">
           <form class="settings-form" @submit.prevent="save">
             <label class="field">
-              <span class="field-label">站点名称</span>
+              <span class="field-label">{{ t('siteSettings.form.name') }}</span>
               <input v-model="form.name" class="input" type="text" maxlength="100" />
             </label>
             <label class="field">
-              <span class="field-label">域名</span>
+              <span class="field-label">{{ t('siteSettings.form.domain') }}</span>
               <input
                 v-model="form.domain"
                 class="input"
@@ -199,26 +213,27 @@ async function runDanger(): Promise<void> {
                 spellcheck="false"
               />
               <span class="field-hint">
-                用于展示与按域名识别站点，可留空。支持逗号分隔多个域名，<code>*.example.com</code>
-                匹配子域名。
+                {{ t('siteSettings.form.domainHintPrefix') }}<code>*.example.com</code>{{
+                  t('siteSettings.form.domainHintSuffix')
+                }}
               </span>
             </label>
             <div class="field">
-              <span class="field-label">时区</span>
+              <span class="field-label">{{ t('siteSettings.form.timezone') }}</span>
               <SelectMenu
                 v-model="form.timezone"
                 class="select-block"
                 :options="timezoneOptions"
-                aria-label="时区"
+                :aria-label="t('siteSettings.form.timezone')"
               />
-              <span class="field-hint">报表的日/小时分桶按此时区计算。</span>
+              <span class="field-hint">{{ t('siteSettings.form.timezoneHint') }}</span>
             </div>
 
             <p v-if="saveError" class="form-error" role="alert">{{ saveError }}</p>
 
             <div class="form-actions">
               <button class="btn btn-primary" type="submit" :disabled="saving || !dirty">
-                {{ saving ? '保存中…' : '保存修改' }}
+                {{ saving ? t('common.saving') : t('siteSettings.save') }}
               </button>
               <button
                 v-if="dirty"
@@ -227,15 +242,23 @@ async function runDanger(): Promise<void> {
                 :disabled="saving"
                 @click="resetForm"
               >
-                撤销修改
+                {{ t('siteSettings.revert') }}
               </button>
             </div>
           </form>
 
           <div class="meta-footer">
-            <span>站点 ID：<code>{{ website.id }}</code></span>
-            <button class="btn btn-sm btn-ghost" type="button" @click="copyId">复制 ID</button>
-            <span class="meta-time">创建于 {{ formatDateTime(website.createdAt * 1000, timezone) }}</span>
+            <span>{{ t('siteSettings.siteId') }}<code>{{ website.id }}</code></span>
+            <button class="btn btn-sm btn-ghost" type="button" @click="copyId">
+              {{ t('siteSettings.copyId') }}
+            </button>
+            <span class="meta-time">
+              {{
+                t('siteSettings.createdAt', {
+                  date: formatDateTime(website.createdAt * 1000, timezone),
+                })
+              }}
+            </span>
           </div>
         </div>
       </section>
@@ -243,24 +266,34 @@ async function runDanger(): Promise<void> {
       <section class="settings-section">
         <header class="settings-head">
           <div>
-            <h2 class="section-title">跟踪代码</h2>
-            <p class="field-hint">把这段代码放到网站每个页面的 &lt;head&gt; 中。</p>
+            <h2 class="section-title">{{ t('siteSettings.tracking.title') }}</h2>
+            <p class="field-hint">{{ t('siteSettings.tracking.hint') }}</p>
           </div>
-          <button class="btn btn-sm" type="button" @click="copySnippet">复制代码</button>
+          <button class="btn btn-sm" type="button" @click="copySnippet">
+            {{ t('siteSettings.tracking.copy') }}
+          </button>
         </header>
         <div class="settings-body">
           <div class="snippet-toolbar">
-            <div class="snippet-modes" role="tablist" aria-label="站点识别方式">
+            <div
+              class="snippet-modes"
+              role="tablist"
+              :aria-label="t('siteSettings.tracking.modeAria')"
+            >
               <button
                 class="snippet-mode"
                 type="button"
                 role="tab"
                 :aria-selected="effectiveSnippetMode === 'domain'"
                 :disabled="!website.domain"
-                :title="website.domain ? '由服务端按页面域名匹配站点' : '请先在站点信息中填写域名'"
+                :title="
+                  website.domain
+                    ? t('siteSettings.tracking.byDomainTitle')
+                    : t('siteSettings.tracking.byDomainDisabled')
+                "
                 @click="snippetMode = 'domain'"
               >
-                按域名识别
+                {{ t('siteSettings.tracking.byDomain') }}
               </button>
               <button
                 class="snippet-mode"
@@ -269,24 +302,30 @@ async function runDanger(): Promise<void> {
                 :aria-selected="effectiveSnippetMode === 'id'"
                 @click="snippetMode = 'id'"
               >
-                按站点 ID
+                {{ t('siteSettings.tracking.byId') }}
               </button>
             </div>
             <span class="snippet-mode-note">
-              {{ effectiveSnippetMode === 'domain' ? '无需 data-website-id' : '精确指定站点' }}
+              {{
+                effectiveSnippetMode === 'domain'
+                  ? t('siteSettings.tracking.byDomainNote')
+                  : t('siteSettings.tracking.byIdNote')
+              }}
             </span>
           </div>
           <pre class="code-block code-block-snippet">{{ snippet }}</pre>
           <p class="field-hint tracking-hint">
             <template v-if="effectiveSnippetMode === 'domain'">
-              脚本不含 <code>data-website-id</code>，服务端会用页面 hostname 匹配站点域名
-              <strong>{{ website.domain }}</strong
-              >。域名修改后最多 60 秒生效。
+              {{ t('siteSettings.tracking.domainPrefix') }}<code>data-website-id</code>{{
+                t('siteSettings.tracking.domainMiddle')
+              }}<strong>{{ website.domain }}</strong>{{ t('siteSettings.tracking.domainSuffix') }}
             </template>
             <template v-else>
-              脚本用 <code>data-website-id</code> 精确指定站点，适合同一域名下有多个站点，或页面部署在未填写的域名下。
+              {{ t('siteSettings.tracking.idPrefix') }}<code>data-website-id</code>{{
+                t('siteSettings.tracking.idSuffix')
+              }}
             </template>
-            脚本会自动采集页面浏览、自定义事件与性能数据。
+            {{ t('siteSettings.tracking.autoCollect') }}
           </p>
         </div>
       </section>
@@ -294,43 +333,45 @@ async function runDanger(): Promise<void> {
       <section class="settings-section">
         <header class="settings-head">
           <div>
-            <h2 class="section-title">数据</h2>
-            <p class="field-hint">按当前时间范围导出事件明细。</p>
+            <h2 class="section-title">{{ t('siteSettings.data.title') }}</h2>
+            <p class="field-hint">{{ t('siteSettings.data.hint') }}</p>
           </div>
         </header>
         <div class="settings-body data-row">
           <div class="data-info">
-            <p class="data-range">导出范围：<span class="num">{{ exportRangeLabel }}</span></p>
-            <p class="field-hint">CSV 带 UTF-8 BOM，可直接用 Excel 打开；导出不受分页限制。</p>
+            <p class="data-range">
+              {{ t('siteSettings.data.range') }}<span class="num">{{ exportRangeLabel }}</span>
+            </p>
+            <p class="field-hint">{{ t('siteSettings.data.hintDetail') }}</p>
           </div>
-          <a class="btn" :href="exportHref">导出 CSV</a>
+          <a class="btn" :href="exportHref">{{ t('siteSettings.data.export') }}</a>
         </div>
       </section>
 
       <section class="settings-section danger-zone">
         <header class="settings-head">
           <div>
-            <h2 class="section-title">危险操作</h2>
-            <p class="field-hint">以下操作不可撤销，请谨慎执行。</p>
+            <h2 class="section-title">{{ t('siteSettings.danger.title') }}</h2>
+            <p class="field-hint">{{ t('siteSettings.danger.hint') }}</p>
           </div>
         </header>
         <div class="settings-body danger-rows">
           <div class="danger-row">
             <div>
-              <p class="danger-title">重置数据</p>
-              <p class="field-hint">清空该站点的全部事件与会话，站点本身保留。</p>
+              <p class="danger-title">{{ t('siteSettings.danger.reset.title') }}</p>
+              <p class="field-hint">{{ t('siteSettings.danger.reset.hint') }}</p>
             </div>
             <button class="btn btn-sm btn-danger-outline" type="button" @click="dangerAction = 'reset'">
-              重置数据
+              {{ t('siteSettings.danger.reset.action') }}
             </button>
           </div>
           <div class="danger-row">
             <div>
-              <p class="danger-title">删除站点</p>
-              <p class="field-hint">站点将被软删除，数据保留 30 天后物理清除。</p>
+              <p class="danger-title">{{ t('siteSettings.danger.delete.title') }}</p>
+              <p class="field-hint">{{ t('siteSettings.danger.delete.hint') }}</p>
             </div>
             <button class="btn btn-sm btn-danger" type="button" @click="dangerAction = 'delete'">
-              删除站点
+              {{ t('siteSettings.danger.delete.action') }}
             </button>
           </div>
         </div>
@@ -339,18 +380,28 @@ async function runDanger(): Promise<void> {
       <OverlayPanel :open="dangerAction !== null" :title="dangerTitle" @close="closeDanger">
         <div class="confirm-body">
           <template v-if="dangerAction === 'reset'">
-            <p>将永久删除站点「<strong>{{ website.name }}</strong>」的全部事件与会话数据。</p>
-            <p class="field-hint">站点配置和跟踪代码保持有效，但历史统计无法恢复。</p>
+            <p>
+              {{ t('siteSettings.danger.reset.prefix') }}<strong>{{ website.name }}</strong>{{
+                t('siteSettings.danger.reset.suffix')
+              }}
+            </p>
+            <p class="field-hint">{{ t('siteSettings.danger.reset.note') }}</p>
           </template>
           <template v-else>
-            <p>确定要删除站点「<strong>{{ website.name }}</strong>」吗？</p>
-            <p class="field-hint">删除后该站点会从列表中移除，数据保留 30 天后物理清除。</p>
+            <p>
+              {{ t('siteSettings.danger.delete.prefix') }}<strong>{{ website.name }}</strong>{{
+                t('siteSettings.danger.delete.suffix')
+              }}
+            </p>
+            <p class="field-hint">{{ t('siteSettings.danger.delete.note') }}</p>
           </template>
         </div>
         <template #footer>
-          <button class="btn" type="button" :disabled="dangerBusy" @click="closeDanger">取消</button>
+          <button class="btn" type="button" :disabled="dangerBusy" @click="closeDanger">
+            {{ t('common.cancel') }}
+          </button>
           <button class="btn btn-danger" type="button" :disabled="dangerBusy" @click="runDanger">
-            {{ dangerBusy ? '处理中…' : dangerConfirmLabel }}
+            {{ dangerBusy ? t('siteSettings.working') : dangerConfirmLabel }}
           </button>
         </template>
       </OverlayPanel>
@@ -358,8 +409,8 @@ async function runDanger(): Promise<void> {
 
     <EmptyState
       v-else-if="!detailError"
-      title="站点加载中"
-      description="正在获取站点配置，请稍候。"
+      :title="t('siteSettings.loading')"
+      :description="t('siteSettings.loadingHint')"
     />
   </div>
 </template>

@@ -1,4 +1,6 @@
 import { computed, reactive, ref } from 'vue'
+import type { MessageKey } from '../i18n'
+import { t } from '../i18n'
 
 export type RangePreset = 'today' | '24h' | '7d' | '30d' | 'month' | 'custom'
 
@@ -13,14 +15,19 @@ export interface RangePresetOption {
   label: string
 }
 
-export const RANGE_PRESETS: readonly RangePresetOption[] = [
-  { value: 'today', label: '今日' },
-  { value: '24h', label: '最近 24 小时' },
-  { value: '7d', label: '最近 7 天' },
-  { value: '30d', label: '最近 30 天' },
-  { value: 'month', label: '本月' },
-  { value: 'custom', label: '自定义' },
+const PRESET_LABEL_KEYS: readonly { value: RangePreset; labelKey: MessageKey }[] = [
+  { value: 'today', labelKey: 'dateRange.preset.today' },
+  { value: '24h', labelKey: 'dateRange.preset.24h' },
+  { value: '7d', labelKey: 'dateRange.preset.7d' },
+  { value: '30d', labelKey: 'dateRange.preset.30d' },
+  { value: 'month', labelKey: 'dateRange.preset.month' },
+  { value: 'custom', labelKey: 'dateRange.preset.custom' },
 ]
+
+/** Built lazily so preset labels follow the active language. */
+export function rangePresets(): readonly RangePresetOption[] {
+  return PRESET_LABEL_KEYS.map((item) => ({ value: item.value, label: t(item.labelKey) }))
+}
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR

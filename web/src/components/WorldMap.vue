@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { MetricValue } from '../api/types'
-import { WORLD_MAP_PATHS, WORLD_MAP_VIEWBOX } from '../assets/world-map'
+import {
+  WORLD_MAP_ISLANDS,
+  WORLD_MAP_PATHS,
+  WORLD_MAP_SEA_LINE,
+  WORLD_MAP_VIEWBOX,
+} from '../assets/world-map'
+import { t } from '../i18n'
 import { countryLabel, isCountryCode } from '../lib/countries'
 import { formatNumber } from '../lib/format'
 import type { MapSelection } from '../lib/map'
-import { CHINA_GROUP, CHINA_NOTE, CHINA_REGIONS } from '../lib/map'
+import { CHINA_GROUP, CHINA_REGIONS, chinaNote } from '../lib/map'
 
 const props = withDefaults(
   defineProps<{
@@ -27,7 +33,8 @@ interface HoverInfo {
   visitors: number
   pageviews: number
   hasData: boolean
-  note?: string
+  /** China is drawn with Taiwan, Hong Kong and Macao, which the tooltip notes. */
+  isChina?: boolean
   x: number
   y: number
 }
@@ -118,8 +125,16 @@ function hasValue(code: string): boolean {
 
 function describe(code: string): string {
   const value = metrics.value.get(code)
-  if (!value) return `${countryLabel(code)}：暂无访客`
-  return `${countryLabel(code)}：访客 ${formatNumber(value.visitors)}，浏览量 ${formatNumber(value.count)}`
+  if (!value) return t('components.map.noVisitors', { country: countryLabel(code) })
+  return t('components.map.visitorsDetail', {
+    country: countryLabel(code),
+    visitors: formatNumber(value.visitors),
+    pageviews: formatNumber(value.count),
+  })
+}
+
+function describeAria(code: string): string {
+  return t('components.map.countryAria', { summary: describe(code) })
 }
 
 const zoomPercent = computed(() => Math.round(zoom.value * 100))
@@ -272,7 +287,7 @@ function setHover(code: string, event: MouseEvent): void {
     visitors: value?.visitors ?? 0,
     pageviews: value?.count ?? 0,
     hasData: value !== undefined,
-    note: code === CHINA_CODE ? CHINA_NOTE : undefined,
+    isChina: code === CHINA_CODE,
     x: point.x,
     y: point.y,
   }
@@ -305,7 +320,9 @@ function select(code: string): void {
 
     <div v-else-if="error && values.length === 0" class="world-map-state">
       <p class="small">{{ error }}</p>
-      <button class="btn btn-sm" type="button" @click="emit('retry')">重试</button>
+      <button class="btn btn-sm" type="button" @click="emit('retry')">
+        {{ t('common.retry') }}
+      </button>
     </div>
 
     <template v-else>
@@ -315,7 +332,7 @@ function select(code: string): void {
           class="world-map-svg"
           :viewBox="WORLD_MAP_VIEWBOX"
           role="img"
-          aria-label="按国家/地区着色的访客分布地图，可滚轮缩放、拖动平移"
+          :aria-label="t('components.map.aria')"
           :data-zoom="zoomPercent"
           @wheel.prevent="onWheel"
           @pointerdown="onPointerDown"
@@ -335,22 +352,37 @@ function select(code: string): void {
               :fill-opacity="hasValue(shape.code) ? fillOpacity(shape.code) : undefined"
               :tabindex="hasValue(shape.code) ? 0 : undefined"
               :role="hasValue(shape.code) ? 'button' : undefined"
-              :aria-label="hasValue(shape.code) ? `${describe(shape.code)}，点击按国家筛选` : undefined"
+              :aria-label="hasValue(shape.code) ? describeAria(shape.code) : undefined"
               @mouseenter="setHover(shape.code, $event)"
               @mousemove="moveHover"
               @click="select(shape.code)"
               @keydown.enter.prevent="select(shape.code)"
               @keydown.space.prevent="select(shape.code)"
             />
+            <!--
+              The nine-dash line and the South China Sea islets are part of the
+              map's completeness, not a data layer: they never take hover or
+              clicks away from the country fills underneath.
+            -->
+            <path class="world-map-sea-line" :d="WORLD_MAP_SEA_LINE" aria-hidden="true" />
+            <circle
+              v-for="island in WORLD_MAP_ISLANDS"
+              :key="island.label"
+              class="world-map-island"
+              :cx="island.x"
+              :cy="island.y"
+              :r="island.r / zoom"
+              aria-hidden="true"
+            />
           </g>
         </svg>
 
-        <div class="world-map-controls" role="group" aria-label="地图缩放">
+        <div class="world-map-controls" role="group" :aria-label="t('components.map.zoomGroup')">
           <button
             class="world-map-control"
             type="button"
-            title="放大"
-            aria-label="放大地图"
+            :title="t('components.map.zoomIn')"
+            :aria-label="t('components.map.zoomInAria')"
             :disabled="zoom >= MAX_ZOOM"
             @click="zoomBy(ZOOM_STEP)"
           >
@@ -359,8 +391,8 @@ function select(code: string): void {
           <button
             class="world-map-control"
             type="button"
-            title="缩小"
-            aria-label="缩小地图"
+            :title="t('components.map.zoomOut')"
+            :aria-label="t('components.map.zoomOutAria')"
             :disabled="zoom <= MIN_ZOOM"
             @click="zoomBy(1 / ZOOM_STEP)"
           >
@@ -369,12 +401,12 @@ function select(code: string): void {
           <button
             class="world-map-control world-map-control-reset"
             type="button"
-            title="重置视图"
-            aria-label="重置地图视图"
+            :title="t('components.map.reset')"
+            :aria-label="t('components.map.resetAria')"
             :disabled="zoom === 1 && panX === 0 && panY === 0"
             @click="resetZoom"
           >
-            重置
+            {{ t('components.map.resetShort') }}
           </button>
           <span class="world-map-zoom-label num">{{ zoomPercent }}%</span>
         </div>
@@ -389,19 +421,23 @@ function select(code: string): void {
         <span class="world-map-tooltip-name">{{ hovered.name }}</span>
         <template v-if="hovered.hasData">
           <span class="world-map-tooltip-row">
-            访客<span class="num">{{ formatNumber(hovered.visitors) }}</span>
+            {{ t('components.metric.visitors')
+            }}<span class="num">{{ formatNumber(hovered.visitors) }}</span>
           </span>
           <span class="world-map-tooltip-row">
-            浏览量<span class="num">{{ formatNumber(hovered.pageviews) }}</span>
+            {{ t('components.metric.pageviews')
+            }}<span class="num">{{ formatNumber(hovered.pageviews) }}</span>
           </span>
-          <span v-if="hovered.note" class="world-map-tooltip-note">{{ hovered.note }}</span>
+          <span v-if="hovered.isChina" class="world-map-tooltip-note">{{ chinaNote() }}</span>
         </template>
-        <span v-else class="world-map-tooltip-row muted">暂无访客</span>
+        <span v-else class="world-map-tooltip-row muted">{{
+          t('components.metric.noVisitors')
+        }}</span>
       </div>
 
       <div class="world-map-footer">
         <div class="world-map-legend" aria-hidden="true">
-          <span class="small muted">少</span>
+          <span class="small muted">{{ t('components.map.legendLow') }}</span>
           <span class="world-map-scale">
             <i
               v-for="step in 5"
@@ -409,16 +445,16 @@ function select(code: string): void {
               :style="{ opacity: 0.18 + step * 0.164 }"
             />
           </span>
-          <span class="small muted">多</span>
+          <span class="small muted">{{ t('components.map.legendHigh') }}</span>
         </div>
         <p v-if="!hasData" class="world-map-note muted small">
-          所选时间范围内还没有国家/地区数据。内网或本地访问无法解析地理位置。
+          {{ t('components.map.emptyNote') }}
         </p>
         <p v-else-if="unmappedVisitors > 0" class="world-map-note muted small">
-          另有 {{ formatNumber(unmappedVisitors) }} 位访客的国家未知（未收录的 IP 或内网访问）。
+          {{ t('components.map.unmappedNote', { count: formatNumber(unmappedVisitors) }) }}
         </p>
         <p v-else class="world-map-note muted small">
-          点击国家/地区可按国家筛选；滚轮缩放，拖动平移。
+          {{ t('components.map.hintNote') }}
         </p>
       </div>
     </template>

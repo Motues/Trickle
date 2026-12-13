@@ -34,10 +34,18 @@ function push(kind: ToastKind, message: string, timeout = 4000): number {
   return id
 }
 
+/** Drops every toast, e.g. when the UI language changes mid-toast. */
+function clear(): void {
+  for (const timer of timers.values()) window.clearTimeout(timer)
+  timers.clear()
+  items.splice(0, items.length)
+}
+
 export const toast = {
   items,
   push,
   dismiss,
+  clear,
   success(message: string): number {
     return push('success', message)
   },

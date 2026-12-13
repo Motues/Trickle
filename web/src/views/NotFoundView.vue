@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import { t } from '../i18n'
+</script>
+
 <template>
   <div class="page">
     <div class="state state-empty">
@@ -16,10 +20,10 @@
           <path d="M9.5 20v-6h5v6" />
         </svg>
       </span>
-      <p class="state-title">页面不存在</p>
-      <p class="state-desc">链接可能已失效，或者该页面从未存在。</p>
+      <p class="state-title">{{ t('shell.notFound.title') }}</p>
+      <p class="state-desc">{{ t('shell.notFound.description') }}</p>
       <div class="state-actions">
-        <a class="btn btn-primary" href="#/">返回站点列表</a>
+        <a class="btn btn-primary" href="#/">{{ t('shell.notFound.back') }}</a>
       </div>
     </div>
   </div>

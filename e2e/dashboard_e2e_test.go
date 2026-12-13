@@ -6,9 +6,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +181,23 @@ func TestDashboardRenders(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	waitString := func(expression, want string) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			got, err := chromedp.Run(runCtx, chromedp.Evaluate[string](expression))
+			if err != nil {
+				t.Fatalf("evaluate %q: %v", expression, err)
+			}
+			if got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %q from %q, have %q", want, expression, got)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	assertLeftAligned := func(selector, label string) {
 		t.Helper()
 		aligned, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](fmt.Sprintf(`(() => {
@@ -231,9 +250,37 @@ func TestDashboardRenders(t *testing.T) {
 			t.Fatalf("layout shifted on %s: container left %.1f -> %.1f (scrollbar gutter not reserved?)", label, want, got)
 		}
 	}
+	chooseLocale := func(label string) {
+		t.Helper()
+		if _, err := chromedp.Run(runCtx, chromedp.Click(chromedp.CSS(`.locale-trigger`))); err != nil {
+			t.Fatalf("open the language menu: %v", err)
+		}
+		if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.locale-popover`))); err != nil {
+			t.Fatalf("wait for the language menu: %v", err)
+		}
+		if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](fmt.Sprintf(`(() => {
+			const option = [...document.querySelectorAll('.locale-popover .locale-item')]
+				.find((el) => el.textContent.trim() === %q);
+			if (!option) throw new Error('language option not found');
+			option.click();
+		})()`, label))); err != nil {
+			t.Fatalf("choose language %q: %v", label, err)
+		}
+	}
 
 	if _, err := chromedp.Run(runCtx, chromedp.Navigate(srv.URL)); err != nil {
 		t.Fatalf("navigate: %v", err)
+	}
+	// Pin the language before asserting copy: the dashboard follows the browser
+	// language on a first visit, and a headless Chrome profile may report either
+	// English or Chinese depending on the host.
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`localStorage.setItem('trickle.locale', 'zh-CN')`,
+	)); err != nil {
+		t.Fatalf("pin dashboard language: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.Reload()); err != nil {
+		t.Fatalf("reload with pinned language: %v", err)
 	}
 	waitText("登录")
 	saveShot := func(name string) {
@@ -249,6 +296,30 @@ func TestDashboardRenders(t *testing.T) {
 		t.Logf("%s screenshot: %s", name, out)
 	}
 	saveShot("login")
+	// The sign-in page has its own language menu, so an English visitor can
+	// switch before authenticating.
+	chooseLocale("English")
+	waitText("Sign in")
+	waitString(`document.documentElement.lang`, "en")
+	saveShot("login-en")
+	chooseLocale("简体中文")
+	waitText("登录")
+	// A rejected sign-in is a server error mapped to localized copy by the
+	// dashboard, so exercise that path before the successful login.
+	if err := chromedp.Do(runCtx,
+		chromedp.SetValue(`input[name="username"]`, "admin"),
+		chromedp.SetValue(`input[name="password"]`, "wrong-password"),
+		chromedp.Click(`button[type="submit"]`),
+	); err != nil {
+		t.Fatalf("submit a rejected login: %v", err)
+	}
+	waitText("用户名或密码错误")
+	if _, err := chromedp.Run(runCtx, chromedp.SetValue(`input[name="username"]`, "")); err != nil {
+		t.Fatalf("clear username after a rejected login: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.SetValue(`input[name="password"]`, "")); err != nil {
+		t.Fatalf("clear password after a rejected login: %v", err)
+	}
 	if err := chromedp.Do(runCtx,
 		chromedp.WaitVisible(`input[name="username"]`),
 		chromedp.SendKeys(`input[name="username"]`, "admin"),
@@ -616,16 +687,159 @@ func TestDashboardRenders(t *testing.T) {
 		t.Fatalf("undo timezone change: %v", err)
 	}
 
-	// Instance-wide settings (not the per-site page above) configure GeoIP.
-	gotoHash("#/settings")
+	// Instance-wide settings are a top-bar tab now: the account menu must no
+	// longer offer them, and the tab has to drive the navigation.
+	if err := chromedp.Do(runCtx, chromedp.Click(chromedp.CSS(`.user-trigger`))); err != nil {
+		t.Fatalf("open account menu: %v", err)
+	}
+	waitCount(`[...document.querySelectorAll('.user-popover .user-item')]
+		.filter((el) => el.textContent.trim() === '系统设置').length`, 0)
+	waitCount(`[...document.querySelectorAll('.user-popover .user-item')]
+		.filter((el) => el.textContent.trim() === '账户设置').length`, 1)
+
+	// A local release host makes the city-database flow deterministic: the page
+	// probes it, downloads from it, and reports the mounted month without
+	// touching the network.
+	payload, err := os.ReadFile(filepath.Join("..", "internal", "collect", "data", "dbip-country-lite.mmdb.gz"))
+	if err != nil {
+		t.Fatalf("read test geoip database: %v", err)
+	}
+	release := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer release.Close()
+	if status, err := chromedp.Run(runCtx, chromedp.Evaluate[int](fmt.Sprintf(`(() => {
+		return fetch('/api/settings/geoip/local/source', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', 'X-Trickle-Client': 'dashboard' },
+			body: JSON.stringify({ urlTemplate: %q }),
+		}).then((response) => response.status)
+	})()`, release.URL+"/dbip-city-lite-{month}.mmdb.gz"), chromedp.EvalAwaitPromise)); err != nil || status != 200 {
+		t.Fatalf("point the download at the test release host: %d (%v)", status, err)
+	}
+
+	if err := chromedp.Do(runCtx, chromedp.Click(chromedp.CSS(`.topnav-links a[href="#/settings"]`))); err != nil {
+		t.Fatalf("open system settings from the top bar: %v", err)
+	}
 	waitText("IP 归属地")
-	waitText("测试查询")
+	if selected, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](
+		`document.querySelector('.topnav-links a[href="#/settings"]').classList.contains('selected')`,
+	)); err != nil || !selected {
+		t.Fatalf("system settings tab is not selected after navigating: %v", err)
+	}
 	saveShot("system-settings")
+
+	// The page is split into one section per address; the index on the right
+	// switches between them instead of one long scroll.
+	if err := chromedp.Do(runCtx, chromedp.WaitVisible(chromedp.CSS(`.settings-toc`))); err != nil {
+		t.Fatalf("wait for the settings index: %v", err)
+	}
+	waitCount(`document.querySelectorAll('.settings-toc-item').length`, 3)
+	waitCount(`document.querySelectorAll('.settings-toc-item.is-active').length`, 1)
+
+	if err := chromedp.Do(runCtx,
+		chromedp.Click(chromedp.CSS(`.settings-toc-item[href="#/settings/local"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`.file-drop`)),
+	); err != nil {
+		t.Fatalf("switch to the local city database section: %v", err)
+	}
+	if href, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.settings-toc-item.is-active').getAttribute('href')`,
+	)); err != nil || href != "#/settings/local" {
+		t.Fatalf("active section = %q (%v), want the city database", href, err)
+	}
+	// Only one section is rendered at a time.
+	if visible, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](
+		`document.querySelector('.geoip-test-form').offsetParent !== null`,
+	)); err != nil || visible {
+		t.Fatalf("the test form is visible on another section (%v)", err)
+	}
+
+	// The newest release is the current month and nothing is mounted yet, so the
+	// primary button downloads it; afterwards it reports the mounted month and
+	// refuses to download the same release again.
+	if err := chromedp.Do(runCtx,
+		chromedp.WaitVisible(chromedp.CSS(`.geoip-download .btn-primary`)),
+		chromedp.Click(chromedp.CSS(`.geoip-download .btn-primary`)),
+	); err != nil {
+		t.Fatalf("start the city database download: %v", err)
+	}
+	wantMonth := time.Now().UTC().Format("2006-01")
+	const installedExpr = `(() => {
+		const section = [...document.querySelectorAll('.settings-section')]
+			.find((el) => el.querySelector('.file-drop'));
+		return section?.querySelector('.geoip-status dd')?.textContent.trim() ?? '';
+	})()`
+	waitString(installedExpr, wantMonth)
+	// Once that release is mounted the primary action refuses to download it
+	// again, which the label states instead of hiding it.
+	waitCount(`[...document.querySelectorAll('.geoip-download .btn')]
+		.filter((el) => el.textContent.trim() === '已是最新版本').length`, 1)
+	saveShot("system-settings-local")
+
+	// On a narrow viewport the index turns into a strip above the content.
+	if _, err := chromedp.Run(runCtx, chromedp.EmulateViewport(390, 900)); err != nil {
+		t.Fatalf("mobile viewport: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if stacked, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](`(() => {
+		const nav = document.querySelector('.settings-toc');
+		const main = document.querySelector('.settings-main');
+		if (!nav || !main) return false;
+		return nav.getBoundingClientRect().bottom <= main.getBoundingClientRect().top + 1;
+	})()`)); err != nil || !stacked {
+		t.Fatalf("settings index is not stacked above the content on a narrow viewport: %v (%v)", stacked, err)
+	}
+	saveShot("system-settings-mobile")
+	if _, err := chromedp.Run(runCtx, chromedp.EmulateViewport(1440, 1000)); err != nil {
+		t.Fatalf("desktop viewport: %v", err)
+	}
+
+	if err := chromedp.Do(runCtx,
+		chromedp.Click(chromedp.CSS(`.settings-toc-item[href="#/settings/test"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`.geoip-test-form`)),
+	); err != nil {
+		t.Fatalf("switch to the test section: %v", err)
+	}
+
+	// A deep link opens its own section, and the top bar stays selected.
+	gotoHash("#/settings/local")
+	if err := chromedp.Do(runCtx, chromedp.WaitVisible(chromedp.CSS(`.file-drop`))); err != nil {
+		t.Fatalf("open the city database section by link: %v", err)
+	}
+	if selected, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](
+		`document.querySelector('.topnav-links a[href="#/settings"]').classList.contains('selected')`,
+	)); err != nil || !selected {
+		t.Fatalf("system settings tab lost its selection on a section link: %v", err)
+	}
+
+	// Release the mapped database before the temporary directory goes away:
+	// Windows keeps an open map from being deleted.
+	if status, err := chromedp.Run(runCtx, chromedp.Evaluate[int](
+		`fetch('/api/settings/geoip/local/remove', {
+			method: 'POST',
+			headers: { 'X-Trickle-Client': 'dashboard' },
+		}).then((response) => response.status)`, chromedp.EvalAwaitPromise,
+	)); err != nil || status != 200 {
+		t.Fatalf("remove the managed geoip database: %d (%v)", status, err)
+	}
 
 	// Scrollbar gutter: a long page and a short page must center the container
 	// at the same x, otherwise switching views shifts the whole layout.
 	gotoHash(fmt.Sprintf("#/websites/%s", site.ID))
 	waitText("访客分布")
+	if err := chromedp.Do(runCtx, chromedp.WaitVisible(chromedp.CSS(`.world-map-svg`))); err != nil {
+		t.Fatalf("wait for the visitor map: %v", err)
+	}
+	// The South China Sea layers are part of the map's completeness.
+	waitCount(`document.querySelectorAll('.world-map-island').length`, 3)
+	if dashes, err := chromedp.Run(runCtx, chromedp.Evaluate[int](
+		`document.querySelectorAll('.world-map-sea-line').length`,
+	)); err != nil || dashes != 1 {
+		t.Fatalf("nine-dash line layer missing: %d (%v)", dashes, err)
+	}
 	longPageLeft := containerLeft("overview (long page)")
 
 	// Account settings: rename the user, check that the top bar follows, restore.
@@ -667,6 +881,145 @@ func TestDashboardRenders(t *testing.T) {
 		t.Fatalf("submit rename back: %v", err)
 	}
 	waitText("账户设置")
+
+	// Language switching: the top-bar menu changes every label immediately,
+	// updates <html lang>, and the choice survives a reload. Switch back to
+	// leave the browser profile in its default state.
+	chooseLocale("English")
+	waitText("Account settings")
+	waitString(`document.documentElement.lang`, "en")
+	waitString(`document.title`, "Trickle · Web Analytics")
+	waitCount(`[...document.querySelectorAll('.topnav-links a')]
+		.filter((el) => el.textContent.trim() === 'Websites').length`, 1)
+	if stored, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`localStorage.getItem('trickle.locale') ?? ''`,
+	)); err != nil || stored != "en" {
+		t.Fatalf("stored language = %q (%v), want en", stored, err)
+	}
+	saveShot("account-en")
+
+	// English copy is longer than Chinese; the dashboard must not gain a
+	// horizontal scrollbar at desktop or phone widths.
+	expectNoOverflow := func(label string) {
+		t.Helper()
+		overflow, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](
+			`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`,
+		))
+		if err != nil {
+			t.Fatalf("measure overflow on %s: %v", label, err)
+		}
+		if overflow {
+			t.Fatalf("%s overflows horizontally in English", label)
+		}
+	}
+	gotoHash(fmt.Sprintf("#/websites/%s", site.ID))
+	waitText("Visitor locations")
+	waitCount(`document.querySelectorAll('.world-map-country.has-data').length`, len(sessions))
+	expectNoOverflow("overview (en, desktop)")
+	saveShot("overview-en")
+
+	// The custom calendar follows the language too: English month title and
+	// Monday-first weekday headings.
+	chooseRangePreset("Custom")
+	if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.calendar-popover`))); err != nil {
+		t.Fatalf("open the custom calendar in English: %v", err)
+	}
+	waitText("Mon")
+	waitText("Start time")
+	waitText("Apply")
+	saveShot("custom-range-en")
+	if _, err := chromedp.Run(runCtx, chromedp.KeyEvent("\x1b")); err != nil {
+		t.Fatalf("close the custom calendar: %v", err)
+	}
+
+	gotoHash("#/settings")
+	waitText("IP geolocation")
+	expectNoOverflow("system settings (en, desktop)")
+	saveShot("system-settings-en")
+
+	gotoHash(fmt.Sprintf("#/websites/%s/events", site.ID))
+	waitText("Event name")
+	expectNoOverflow("events (en, desktop)")
+	saveShot("events-en")
+
+	gotoHash(fmt.Sprintf("#/websites/%s/sessions", site.ID))
+	waitText("First visit")
+	expectNoOverflow("sessions (en, desktop)")
+	saveShot("sessions-en")
+
+	gotoHash(fmt.Sprintf("#/websites/%s/settings", site.ID))
+	waitText("Tracking code")
+	expectNoOverflow("site settings (en, desktop)")
+	saveShot("settings-en")
+
+	gotoHash("#/")
+	waitText("All websites")
+	expectNoOverflow("websites (en, desktop)")
+	saveShot("websites-en")
+
+	if _, err := chromedp.Run(runCtx, chromedp.EmulateViewport(390, 900)); err != nil {
+		t.Fatalf("English mobile viewport: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	expectNoOverflow("system settings (en, mobile)")
+	// The provider badge must keep its full label instead of being flexed down
+	// to an unreadable fragment on a phone.
+	if clipped, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](`(() => {
+		const badge = document.querySelector('.settings-head .badge');
+		return badge ? badge.scrollWidth > badge.clientWidth + 1 : false;
+	})()`)); err != nil || clipped {
+		t.Fatalf("provider badge is truncated on a narrow English viewport: %v (%v)", clipped, err)
+	}
+	if clipped, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](`(() => {
+		const toc = document.querySelector('.settings-toc');
+		return toc ? toc.scrollWidth > toc.clientWidth + 1 : false;
+	})()`)); err != nil || clipped {
+		t.Fatalf("settings index is clipped on a narrow English viewport: %v (%v)", clipped, err)
+	}
+	saveShot("system-settings-en-mobile")
+	// A hash change is deterministic here; the index itself was already
+	// exercised at desktop width above.
+	gotoHash("#/settings/local")
+	if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.file-drop`))); err != nil {
+		t.Fatalf("open the local city database section on a phone: %v", err)
+	}
+	expectNoOverflow("system settings local (en, mobile)")
+	saveShot("system-settings-en-local-mobile")
+	gotoHash(fmt.Sprintf("#/websites/%s/events", site.ID))
+	waitText("Event name")
+	expectNoOverflow("events (en, mobile)")
+	saveShot("events-en-mobile")
+	gotoHash(fmt.Sprintf("#/websites/%s/sessions", site.ID))
+	waitText("First visit")
+	expectNoOverflow("sessions (en, mobile)")
+	saveShot("sessions-en-mobile")
+	gotoHash(fmt.Sprintf("#/websites/%s/realtime", site.ID))
+	waitText("Current visitors")
+	expectNoOverflow("realtime (en, mobile)")
+	saveShot("realtime-en-mobile")
+	gotoHash(fmt.Sprintf("#/websites/%s/settings", site.ID))
+	waitText("Tracking code")
+	expectNoOverflow("site settings (en, mobile)")
+	saveShot("settings-en-mobile")
+	gotoHash(fmt.Sprintf("#/websites/%s", site.ID))
+	waitText("Visitor locations")
+	expectNoOverflow("overview (en, mobile)")
+	saveShot("overview-en-mobile")
+	if _, err := chromedp.Run(runCtx, chromedp.EmulateViewport(1440, 1000)); err != nil {
+		t.Fatalf("restore desktop viewport: %v", err)
+	}
+	gotoHash("#/account")
+	waitText("Account settings")
+
+	if _, err := chromedp.Run(runCtx, chromedp.Reload()); err != nil {
+		t.Fatalf("reload in English: %v", err)
+	}
+	waitText("Account settings")
+	waitString(`document.documentElement.lang`, "en")
+
+	chooseLocale("简体中文")
+	waitText("账户设置")
+	waitString(`document.documentElement.lang`, "zh-CN")
 }
 
 func bodyText(ctx context.Context) string {

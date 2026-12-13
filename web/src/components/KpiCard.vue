@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { t } from '../i18n'
 import type { Delta } from '../lib/format'
 
 const props = withDefaults(
@@ -41,7 +42,7 @@ const arrow = computed(() => {
           <span class="kpi-arrow" aria-hidden="true">{{ arrow }}</span>
           <span class="num">{{ delta.text }}</span>
         </span>
-        <span v-if="delta" class="kpi-vs">较上一周期</span>
+        <span v-if="delta" class="kpi-vs">{{ t('components.kpi.vsPrevious') }}</span>
       </div>
     </template>
   </div>

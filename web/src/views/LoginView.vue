@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue'
 import { ApiError } from '../api/client'
 import BrandMark from '../components/BrandMark.vue'
+import LocaleToggle from '../components/LocaleToggle.vue'
+import { t } from '../i18n'
 import { navigate } from '../router'
 import { auth } from '../stores/auth'
 
@@ -21,7 +23,7 @@ async function submit(): Promise<void> {
 
   const name = username.value.trim()
   if (!name || !password.value) {
-    error.value = '请输入用户名和密码'
+    error.value = t('auth.error.required')
     return
   }
 
@@ -34,17 +36,17 @@ async function submit(): Promise<void> {
     if (err instanceof ApiError) {
       if (err.status === 429) {
         error.value = err.retryAfter
-          ? `登录失败次数过多，请在 ${err.retryAfter} 秒后重试`
-          : '登录失败次数过多，请稍后重试'
+          ? t('auth.error.rateLimitRetry', { seconds: err.retryAfter })
+          : t('auth.error.rateLimit')
       } else if (err.status === 401) {
-        error.value = '用户名或密码错误'
+        error.value = t('auth.error.invalid')
       } else if (err.status === 0) {
-        error.value = '无法连接服务器，请确认 Trickle 服务正在运行'
+        error.value = t('auth.error.network')
       } else {
         error.value = err.message
       }
     } else {
-      error.value = '登录失败，请稍后重试'
+      error.value = t('auth.error.generic')
     }
   } finally {
     loading.value = false
@@ -54,18 +56,21 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="login-screen">
+    <div class="login-locale">
+      <LocaleToggle />
+    </div>
     <div class="login-card">
       <div class="login-brand">
         <BrandMark class="login-mark" :size="34" />
         <p class="login-brand-name">Trickle</p>
       </div>
 
-      <h1 class="login-title">登录</h1>
-      <p class="login-sub">使用管理员账号访问你的分析仪表盘。</p>
+      <h1 class="login-title">{{ t('auth.title') }}</h1>
+      <p class="login-sub">{{ t('auth.sub') }}</p>
 
       <form class="login-form" @submit.prevent="submit">
         <label class="field">
-          <span class="field-label">用户名</span>
+          <span class="field-label">{{ t('auth.username') }}</span>
           <input
             ref="usernameInput"
             v-model="username"
@@ -79,7 +84,7 @@ async function submit(): Promise<void> {
         </label>
 
         <label class="field">
-          <span class="field-label">密码</span>
+          <span class="field-label">{{ t('auth.password') }}</span>
           <input
             v-model="password"
             class="input"
@@ -93,15 +98,13 @@ async function submit(): Promise<void> {
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
 
         <button class="btn btn-primary login-submit" type="submit" :disabled="loading">
-          {{ loading ? '登录中…' : '登录' }}
+          {{ loading ? t('auth.loading') : t('auth.submit') }}
         </button>
       </form>
 
-      <p class="login-hint">
-        首次启动时，管理员初始密码会打印在服务端日志中。若已修改密码，请使用新密码登录。
-      </p>
+      <p class="login-hint">{{ t('auth.hint.initial') }}</p>
       <p v-if="!auth.state.hasUsers" class="login-warning" role="alert">
-        尚未检测到管理员账号，请查看服务端启动日志。
+        {{ t('auth.hint.missing') }}
       </p>
     </div>
   </div>

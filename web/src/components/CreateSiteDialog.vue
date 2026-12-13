@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { reactive, ref, useId, watch } from 'vue'
+import { computed, reactive, ref, useId, watch } from 'vue'
+import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
-import { TIMEZONES } from '../lib/nav'
+import { timezones } from '../lib/nav'
 import { toast } from '../lib/toast'
 import { navigate } from '../router'
 import { websites } from '../stores/websites'
@@ -15,6 +16,8 @@ const formId = useId()
 const form = reactive({ name: '', domain: '', timezone: 'Asia/Shanghai' })
 const submitting = ref(false)
 const formError = ref<string | null>(null)
+
+const timezoneOptions = computed(() => timezones())
 
 watch(
   () => props.open,
@@ -36,7 +39,7 @@ async function submit(): Promise<void> {
   if (submitting.value) return
   const name = form.name.trim()
   if (!name) {
-    formError.value = '请填写站点名称'
+    formError.value = t('sites.nameRequired')
     return
   }
   submitting.value = true
@@ -48,10 +51,10 @@ async function submit(): Promise<void> {
       timezone: form.timezone,
     })
     emit('close')
-    toast.success('站点已创建，请安装跟踪代码')
+    toast.success(t('sites.created'))
     navigate(`/websites/${website.id}`)
   } catch (error) {
-    formError.value = errorMessage(error, '创建站点失败')
+    formError.value = errorMessage(error, 'sites.createFailed')
   } finally {
     submitting.value = false
   }
@@ -59,51 +62,54 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <OverlayPanel :open="open" title="新建站点" @close="close">
+  <OverlayPanel :open="open" :title="t('shell.newSite')" @close="close">
     <form :id="formId" class="form-stack" @submit.prevent="submit">
       <label class="field">
-        <span class="field-label">站点名称</span>
+        <span class="field-label">{{ t('sites.form.name') }}</span>
         <input
           v-model="form.name"
           class="input"
           type="text"
           maxlength="100"
-          placeholder="例如：我的博客"
+          :placeholder="t('sites.form.namePlaceholder')"
           data-autofocus
         />
       </label>
       <label class="field">
-        <span class="field-label">域名</span>
+        <span class="field-label">{{ t('sites.form.domain') }}</span>
         <input
           v-model="form.domain"
           class="input"
           type="text"
           maxlength="500"
-          placeholder="例如：example.com"
+          :placeholder="t('sites.form.domainPlaceholder')"
           spellcheck="false"
         />
         <span class="field-hint">
-          可选。用于展示与按域名识别站点，支持逗号分隔多个域名；<code>*.example.com</code>
-          匹配子域名。
+          {{ t('sites.form.domainHintPrefix') }}<code>*.example.com</code>{{
+            t('sites.form.domainHintSuffix')
+          }}
         </span>
       </label>
       <div class="field">
-        <span class="field-label">时区</span>
+        <span class="field-label">{{ t('sites.form.timezone') }}</span>
         <SelectMenu
           v-model="form.timezone"
           class="select-block"
-          :options="TIMEZONES"
-          aria-label="时区"
+          :options="timezoneOptions"
+          :aria-label="t('sites.form.timezone')"
         />
-        <span class="field-hint">报表按站点时区分桶，默认 Asia/Shanghai。</span>
+        <span class="field-hint">{{ t('sites.form.timezoneHint') }}</span>
       </div>
       <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
     </form>
 
     <template #footer>
-      <button class="btn" type="button" :disabled="submitting" @click="close">取消</button>
+      <button class="btn" type="button" :disabled="submitting" @click="close">
+        {{ t('common.cancel') }}
+      </button>
       <button class="btn btn-primary" type="submit" :form="formId" :disabled="submitting">
-        {{ submitting ? '创建中…' : '创建站点' }}
+        {{ submitting ? t('sites.creating') : t('sites.create') }}
       </button>
     </template>
   </OverlayPanel>

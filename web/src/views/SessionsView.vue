@@ -6,6 +6,7 @@ import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import { t } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import {
@@ -84,7 +85,7 @@ async function load(): Promise<void> {
       if (response.total > 0) void load()
     }
   } catch (err) {
-    if (current === requestId) error.value = errorMessage(err, '会话加载失败')
+    if (current === requestId) error.value = errorMessage(err, 'sessions.listLoadFailed')
   } finally {
     if (current === requestId) loading.value = false
   }
@@ -116,7 +117,9 @@ async function openSession(row: SessionRow): Promise<void> {
     if (selected.value?.id !== row.id) return
     detailState.data = detail
   } catch (err) {
-    if (selected.value?.id === row.id) detailState.error = errorMessage(err, '会话详情加载失败')
+    if (selected.value?.id === row.id) {
+      detailState.error = errorMessage(err, 'sessions.detailLoadFailed')
+    }
   } finally {
     if (selected.value?.id === row.id) detailState.loading = false
   }
@@ -178,20 +181,20 @@ const sessionMeta = computed(() => {
   const session = detailState.data?.session
   if (!session) return []
   return [
-    { label: '浏览器', value: session.browser || '—' },
-    { label: '操作系统', value: session.os || '—' },
-    { label: '设备', value: session.device || '—' },
-    { label: '屏幕', value: session.screen || '—' },
-    { label: '语言', value: session.language || '—' },
+    { label: t('sessions.browser'), value: session.browser || '—' },
+    { label: t('sessions.os'), value: session.os || '—' },
+    { label: t('sessions.device'), value: session.device || '—' },
+    { label: t('sessions.screen'), value: session.screen || '—' },
+    { label: t('sessions.language'), value: session.language || '—' },
     {
-      label: '地区',
+      label: t('sessions.region'),
       value:
         [session.city, session.region, session.country ? countryLabel(session.country) : '']
           .filter(Boolean)
           .join(', ') || '—',
     },
-    { label: '标识 ID', value: session.distinctId || '—' },
-    { label: '创建时间', value: formatDateTime(session.createdAt * 1000, timezone.value) },
+    { label: t('sessions.distinctId'), value: session.distinctId || '—' },
+    { label: t('sessions.createdAt'), value: formatDateTime(session.createdAt * 1000, timezone.value) },
   ]
 })
 
@@ -221,7 +224,7 @@ onBeforeUnmount(() => {
   <div class="page">
     <ErrorState
       v-if="detailError && !loading && rows.length === 0"
-      title="站点加载失败"
+      :title="t('sessions.siteLoadFailed')"
       :message="detailError"
       @retry="retrySite"
     />
@@ -229,7 +232,7 @@ onBeforeUnmount(() => {
     <template v-else>
       <div class="list-toolbar">
         <label class="search-field">
-          <span class="sr-only">搜索会话</span>
+          <span class="sr-only">{{ t('sessions.searchAria') }}</span>
           <svg
             class="search-icon"
             viewBox="0 0 24 24"
@@ -248,25 +251,29 @@ onBeforeUnmount(() => {
             v-model="searchInput"
             class="input search-input"
             type="search"
-            placeholder="搜索浏览器、地区或会话 ID"
+            :placeholder="t('sessions.searchPlaceholder')"
             @keydown.enter.prevent="applySearch"
           />
         </label>
-        <button class="btn" type="button" @click="applySearch">查询</button>
+        <button class="btn" type="button" @click="applySearch">
+          {{ t('sessions.searchAction') }}
+        </button>
         <button
           v-if="appliedSearch"
           class="btn btn-ghost"
           type="button"
           @click="clearSearch"
         >
-          清除
+          {{ t('common.clear') }}
         </button>
       </div>
 
       <section class="list-section">
         <header class="list-header">
-          <h2 class="section-title">会话</h2>
-          <span class="section-meta num">{{ formatNumber(total) }} 条</span>
+          <h2 class="section-title">{{ t('sessions.title') }}</h2>
+          <span class="section-meta num">
+            {{ t('sessions.total', { count: formatNumber(total) }) }}
+          </span>
         </header>
 
         <div v-if="loading && rows.length === 0" class="table-skeleton">
@@ -277,8 +284,8 @@ onBeforeUnmount(() => {
 
         <EmptyState
           v-else-if="rows.length === 0"
-          title="没有匹配的会话"
-          description="换个时间范围，或清除搜索条件后重试。"
+          :title="t('sessions.emptyTitle')"
+          :description="t('sessions.emptyDescription')"
         />
 
         <template v-else>
@@ -286,14 +293,14 @@ onBeforeUnmount(() => {
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>首次访问</th>
-                  <th>时长</th>
-                  <th>页面</th>
-                  <th>事件</th>
-                  <th>访问</th>
-                  <th>地区</th>
-                  <th>客户端</th>
-                  <th class="col-session">会话</th>
+                  <th>{{ t('sessions.colFirstVisit') }}</th>
+                  <th>{{ t('sessions.colDuration') }}</th>
+                  <th>{{ t('sessions.colPages') }}</th>
+                  <th>{{ t('sessions.colEvents') }}</th>
+                  <th>{{ t('sessions.colVisits') }}</th>
+                  <th>{{ t('sessions.colLocation') }}</th>
+                  <th>{{ t('sessions.colClient') }}</th>
+                  <th class="col-session">{{ t('sessions.colSession') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -303,7 +310,7 @@ onBeforeUnmount(() => {
                   class="clickable-row"
                   tabindex="0"
                   role="button"
-                  title="查看会话详情"
+                  :title="t('sessions.rowAction')"
                   @click="openSession(row)"
                   @keydown.enter.prevent="openSession(row)"
                   @keydown.space.prevent="openSession(row)"
@@ -325,7 +332,9 @@ onBeforeUnmount(() => {
 
           <div v-if="error" class="inline-error" role="alert">
             {{ error }}
-            <button class="btn btn-sm" type="button" @click="load">重试</button>
+            <button class="btn btn-sm" type="button" @click="load">
+              {{ t('common.retry') }}
+            </button>
           </div>
 
           <PaginationBar
@@ -342,46 +351,50 @@ onBeforeUnmount(() => {
       <OverlayPanel
         :open="selected !== null"
         variant="drawer"
-        :title="selected ? `会话 ${selected.id.slice(0, 8)}` : '会话详情'"
+        :title="
+          selected
+            ? t('sessions.drawerTitle', { id: selected.id.slice(0, 8) })
+            : t('sessions.drawerFallbackTitle')
+        "
         @close="closeDrawer"
       >
         <div v-if="selected" class="drawer-content">
           <section class="detail-section">
-            <h3 class="detail-heading">概览</h3>
+            <h3 class="detail-heading">{{ t('sessions.overviewHeading') }}</h3>
             <dl class="detail-grid detail-grid-compact">
               <div>
-                <dt>首次访问</dt>
+                <dt>{{ t('sessions.colFirstVisit') }}</dt>
                 <dd class="num">{{ formatDateTime(selected.createdAt * 1000, timezone) }}</dd>
               </div>
               <div>
-                <dt>最后活动</dt>
+                <dt>{{ t('sessions.lastActivity') }}</dt>
                 <dd class="num">{{ formatDateTime(selected.lastAt * 1000, timezone) }}</dd>
               </div>
               <div>
-                <dt>停留时长</dt>
+                <dt>{{ t('sessions.durationLabel') }}</dt>
                 <dd class="num">{{ formatDuration(selected.duration) }}</dd>
               </div>
               <div>
-                <dt>访问次数</dt>
+                <dt>{{ t('sessions.visitsLabel') }}</dt>
                 <dd class="num">{{ formatNumber(selected.visits) }}</dd>
               </div>
               <div>
-                <dt>页面数</dt>
+                <dt>{{ t('sessions.pagesLabel') }}</dt>
                 <dd class="num">{{ formatNumber(selected.pageviews) }}</dd>
               </div>
               <div>
-                <dt>事件数</dt>
+                <dt>{{ t('sessions.eventsLabel') }}</dt>
                 <dd class="num">{{ formatNumber(selected.events) }}</dd>
               </div>
               <div class="detail-wide">
-                <dt>会话 ID</dt>
+                <dt>{{ t('sessions.sessionId') }}</dt>
                 <dd class="mono">{{ selected.id }}</dd>
               </div>
             </dl>
           </section>
 
           <section v-if="sessionMeta.length" class="detail-section">
-            <h3 class="detail-heading">访客环境</h3>
+            <h3 class="detail-heading">{{ t('sessions.environmentHeading') }}</h3>
             <dl class="detail-grid detail-grid-compact">
               <div v-for="field in sessionMeta" :key="field.label">
                 <dt>{{ field.label }}</dt>
@@ -391,12 +404,12 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="detail-section">
-            <h3 class="detail-heading">会话属性</h3>
+            <h3 class="detail-heading">{{ t('sessions.propsHeading') }}</h3>
             <pre class="code-block">{{ prettyProps(detailState.data?.session.props) }}</pre>
           </section>
 
           <section class="detail-section">
-            <h3 class="detail-heading">访问时间线</h3>
+            <h3 class="detail-heading">{{ t('sessions.timelineHeading') }}</h3>
 
             <div v-if="detailState.loading" class="timeline-skeleton">
               <div v-for="index in 4" :key="index" class="skeleton skeleton-row" />
@@ -404,31 +417,40 @@ onBeforeUnmount(() => {
 
             <div v-else-if="detailState.error" class="detail-error">
               <p>{{ detailState.error }}</p>
-              <button class="btn btn-sm" type="button" @click="openSession(selected)">重试</button>
+              <button class="btn btn-sm" type="button" @click="openSession(selected)">
+                {{ t('common.retry') }}
+              </button>
             </div>
 
             <EmptyState
               v-else-if="timeline.length === 0"
-              title="该会话没有可展示的事件"
-              description="事件可能已超出当前时间范围。"
+              :title="t('sessions.timelineEmptyTitle')"
+              :description="t('sessions.timelineEmptyDescription')"
             />
 
             <ol v-else class="visit-list">
               <li v-for="group in timeline" :key="group.key" class="visit-group">
                 <header class="visit-head">
-                  <span class="visit-index">访问 {{ group.index }}</span>
+                  <span class="visit-index">
+                    {{ t('sessions.visitIndex', { index: group.index }) }}
+                  </span>
                   <span class="visit-time num">
                     {{ formatEventTime(group.visit.startAt, timezone) }} –
                     {{ formatEventTime(group.visit.endAt, timezone) }}
                   </span>
                   <span class="visit-meta num">
-                    {{ group.visit.pageviews }} 页面 · {{ group.visit.events }} 事件
+                    {{
+                      t('sessions.visitMeta', {
+                        pageviews: group.visit.pageviews,
+                        events: group.visit.events,
+                      })
+                    }}
                   </span>
                 </header>
                 <p class="visit-pages">
-                  入口 <code>{{ group.visit.entry || '—' }}</code>
+                  {{ t('sessions.entry') }} <code>{{ group.visit.entry || '—' }}</code>
                   <span class="visit-arrow" aria-hidden="true">→</span>
-                  退出 <code>{{ group.visit.exit || '—' }}</code>
+                  {{ t('sessions.exit') }} <code>{{ group.visit.exit || '—' }}</code>
                 </p>
 
                 <ol class="timeline">
@@ -455,7 +477,7 @@ onBeforeUnmount(() => {
             </ol>
           </section>
 
-          <p class="drawer-footnote">时间线按访问分组，组内事件按时间升序排列。</p>
+          <p class="drawer-footnote">{{ t('sessions.timelineNote') }}</p>
         </div>
       </OverlayPanel>
     </template>

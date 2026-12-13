@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { toast } from '../lib/toast'
 </script>
 
@@ -14,7 +15,7 @@ import { toast } from '../lib/toast'
           <button
             class="toast-close"
             type="button"
-            aria-label="关闭提示"
+            :aria-label="t('components.toast.closeAria')"
             @click="toast.dismiss(item.id)"
           >
             ×

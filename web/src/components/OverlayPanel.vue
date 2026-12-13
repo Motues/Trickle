@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { t } from '../i18n'
 
 const props = withDefaults(
   defineProps<{
@@ -93,7 +94,12 @@ onBeforeUnmount(() => {
         >
           <header class="panel-header">
             <h2 class="panel-title">{{ title }}</h2>
-            <button class="icon-btn" type="button" aria-label="关闭" @click="emit('close')">
+            <button
+              class="icon-btn"
+              type="button"
+              :aria-label="t('common.close')"
+              @click="emit('close')"
+            >
               <svg
                 viewBox="0 0 24 24"
                 width="18"

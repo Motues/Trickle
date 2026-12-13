@@ -51,7 +51,7 @@ export interface GeoIPSettings {
   provider: GeoIPProvider
   tokenConfigured: boolean
   tokenHint: string
-  /** "embedded" (country only), "file" (MaxMind file) or "none". */
+  /** "embedded" (country only), "file" (MaxMind file mounted by env), "managed" (downloaded here) or "none". */
   localSource: string
   localCityAvailable: boolean
   updatedAt: number
@@ -72,6 +72,63 @@ export interface GeoIPTestResult {
   /** "local", "ipinfo" or "ipapi". */
   source: string
   latencyMs: number
+}
+
+export type GeoIPDownloadState = 'idle' | 'downloading' | 'validating' | 'ready' | 'failed'
+
+/** Progress of the managed city-database download job. */
+export interface GeoIPDownloadProgress {
+  state: GeoIPDownloadState
+  /** YYYY-MM of the release being downloaded, empty when idle. */
+  month: string
+  downloadedBytes: number
+  /** 0 when the server did not announce a length. */
+  totalBytes: number
+  /** unix seconds, 0 when unknown */
+  startedAt: number
+  /** unix seconds, 0 when unknown */
+  finishedAt: number
+  error: string
+}
+
+/** A partially downloaded archive that a retry continues. */
+export interface GeoIPResumeState {
+  /** YYYY-MM of the release the partial file belongs to. */
+  month: string
+  /** Bytes already on disk. */
+  bytes: number
+  /** Announced archive size; 0 when the server did not say. */
+  totalBytes: number
+}
+
+/** State of the local (offline) geolocation database. */
+export interface GeoIPLocalStatus {
+  /** "embedded" (compiled-in countries), "file" (TRICKLE_GEOIP_DB), "managed" (downloaded) or "none". */
+  source: string
+  /** True when the active database came from the settings page and can be removed. */
+  managed: boolean
+  path: string
+  cityAvailable: boolean
+  databaseType: string
+  /** Database build time, unix seconds; 0 when unknown. */
+  buildTime: number
+  sizeBytes: number
+  /** Active download template, with the {month} placeholder. */
+  urlTemplate: string
+  defaultUrlTemplate: string
+  /** Release month of the managed database; empty when uploaded or unmanaged. */
+  installedMonth: string
+  /** Newest published release found by the last check. */
+  latestMonth: string
+  /** Unix seconds of the last check; 0 when never checked. */
+  latestCheckedAt: number
+  /** Why the last check failed, when it did. */
+  latestError?: string
+  /** True when a newer release than the installed one exists. */
+  updateAvailable: boolean
+  /** Interrupted download that a retry continues instead of starting over. */
+  resume?: GeoIPResumeState
+  download: GeoIPDownloadProgress
 }
 
 export interface RangeInfo {
