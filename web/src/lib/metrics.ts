@@ -8,9 +8,9 @@ export interface OverviewMetric {
 }
 
 /**
- * The eight breakdowns on the overview page. Entry/exit pages are deliberately
+ * The ten breakdowns on the overview page. Entry/exit pages are deliberately
  * absent because the API does not accept them as filter fields. The order also
- * drives the two/three/three column rhythm of the ranking grid.
+ * drives the two/three/three/two column rhythm of the ranking grid.
  */
 export const OVERVIEW_METRICS: readonly OverviewMetric[] = [
   { type: 'path', title: '页面', filterField: 'path' },
@@ -19,6 +19,8 @@ export const OVERVIEW_METRICS: readonly OverviewMetric[] = [
   { type: 'os', title: '操作系统', filterField: 'os' },
   { type: 'device', title: '设备', filterField: 'device' },
   { type: 'country', title: '国家/地区', filterField: 'country' },
+  { type: 'region', title: '地区', filterField: 'region' },
+  { type: 'city', title: '城市', filterField: 'city' },
   { type: 'channel', title: '渠道', filterField: 'channel' },
   { type: 'event', title: '自定义事件', filterField: 'event' },
 ]

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Filter } from '../api/types'
-import { countryLabel } from '../lib/countries'
+import { countryFilterLabel } from '../lib/countries'
 import { FILTER_FIELD_LABELS } from '../lib/metrics'
 
 defineProps<{ filters: Filter[] }>()
@@ -12,7 +12,7 @@ const emit = defineEmits<{
 
 /** Country values arrive as ISO codes; show the same label as the map. */
 function valueLabel(filter: Filter): string {
-  return filter.field === 'country' ? countryLabel(filter.value) : filter.value
+  return filter.field === 'country' ? countryFilterLabel(filter.value) : filter.value
 }
 </script>
 

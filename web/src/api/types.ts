@@ -44,6 +44,36 @@ export interface WebsiteInput {
   timezone?: string
 }
 
+export type GeoIPProvider = 'local' | 'ipinfo' | 'ipapi'
+
+/** Instance-wide geolocation configuration. Secrets are never returned. */
+export interface GeoIPSettings {
+  provider: GeoIPProvider
+  tokenConfigured: boolean
+  tokenHint: string
+  /** "embedded" (country only), "file" (MaxMind file) or "none". */
+  localSource: string
+  localCityAvailable: boolean
+  updatedAt: number
+}
+
+export interface GeoIPSettingsInput {
+  provider: GeoIPProvider
+  /** Empty or omitted keeps the stored token. */
+  token?: string
+  clearToken?: boolean
+}
+
+export interface GeoIPTestResult {
+  ip: string
+  country: string
+  region: string
+  city: string
+  /** "local", "ipinfo" or "ipapi". */
+  source: string
+  latencyMs: number
+}
+
 export interface RangeInfo {
   startAt: number
   endAt: number

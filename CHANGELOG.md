@@ -6,6 +6,37 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-13
+
+### Added
+
+- System settings page (`#/settings`) for instance-wide IP geolocation. It can
+  switch between the local database, IPinfo, and ip-api.com, store an IPinfo
+  token server-side, and test a lookup with the saved configuration.
+  `GET`/`PUT /api/settings/geoip` and `POST /api/settings/geoip/test` back it.
+- Online geolocation lookups can fill region and city when the local database is
+  country-only. Results are cached per IP, requests time out quickly, and any
+  provider failure falls back to the local database.
+- Overview rankings for region and city, so province/city data is visible and
+  filterable alongside the existing dimensions.
+
+### Changed
+
+- The visitor world map uses a flat equirectangular projection and supports
+  wheel/button zoom and drag panning. Taiwan, Hong Kong, and Macao are drawn as
+  part of China, their metrics are aggregated into CN, and their labels use the
+  "中国台湾/中国香港/中国澳门" wording.
+- Custom time ranges now use an in-house calendar popover with one clickable
+  range trigger, start/end date selection, minute-precise time fields, and
+  keyboard navigation. The browser's native `datetime-local` pickers are gone.
+- All dashboard tables (events, sessions, and websites) share the same
+  left-aligned header and cell layout, padding, hover treatment, and numeric
+  typography.
+- Region and city values are truncated at 64/96 bytes instead of 20/50, so
+  Chinese province names are no longer cut mid-name.
+- A collection request whose hostname matches no configured website domain logs
+  one warning per host every 30 seconds, with the host, page path, and client IP.
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

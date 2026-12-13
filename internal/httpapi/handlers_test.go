@@ -61,6 +61,13 @@ func newTestServerConfig(t *testing.T, mutate func(*config.Config)) *testServer 
 // assert on the lines the server emits.
 func newTestServerLogging(t *testing.T, mutate func(*config.Config), log *slog.Logger) *testServer {
 	t.Helper()
+	return newTestServerWithOptions(t, mutate, log, nil)
+}
+
+// newTestServerWithOptions also lets a test adjust the collector options, e.g.
+// to point the online GeoIP providers at an httptest server.
+func newTestServerWithOptions(t *testing.T, mutate func(*config.Config), log *slog.Logger, configureCollector func(*collect.Options)) *testServer {
+	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "api.db")
 	st, err := store.Open(dbPath, store.DefaultOptions())
@@ -80,11 +87,15 @@ func newTestServerLogging(t *testing.T, mutate func(*config.Config), log *slog.L
 	ing := ingest.New(st, ingest.Options{QueueSize: 256, BatchSize: 32, FlushInterval: 5 * time.Millisecond, Logger: log})
 	ing.Start()
 
-	col := collect.New(st, ing, nil, collect.Options{
+	collectorOptions := collect.Options{
 		Secret:       []byte("test-secret"),
 		SaltRotation: "month",
 		Logger:       log,
-	})
+	}
+	if configureCollector != nil {
+		configureCollector(&collectorOptions)
+	}
+	col := collect.New(st, ing, nil, collectorOptions)
 
 	cfg := config.Config{
 		Addr:           ":0",

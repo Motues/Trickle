@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 
 	"github.com/oschwald/maxminddb-golang/v2"
 )
@@ -78,6 +79,43 @@ func OpenEmbeddedGeo() (*Geo, error) {
 
 // Embedded reports whether this Geo uses the compiled-in database.
 func (g *Geo) Embedded() bool { return g != nil && g.embedded }
+
+// Source describes where the database came from: "embedded", "file" or "none".
+// It is safe to call on a nil Geo and is surfaced in the settings UI.
+func (g *Geo) Source() string {
+	if g == nil || g.db == nil {
+		return "none"
+	}
+	if g.embedded {
+		return "embedded"
+	}
+	return "file"
+}
+
+// HasCity reports whether region and city lookups can be expected to return
+// data. The compiled-in database is country-level only. For a mounted file the
+// database type decides: a country database is not city-capable even though it
+// is a file. Unknown types fall back to probing a well-known public address,
+// because an empty result may simply mean an address is not covered.
+func (g *Geo) HasCity() bool {
+	if g == nil || g.db == nil || g.embedded {
+		return false
+	}
+	databaseType := strings.ToLower(g.db.Metadata.DatabaseType)
+	switch {
+	case strings.Contains(databaseType, "city"):
+		return true
+	case strings.Contains(databaseType, "country"):
+		return false
+	}
+
+	var rec geoRecord
+	addr := netip.MustParseAddr("8.8.8.8")
+	if result := g.db.Lookup(addr); result.Found() && result.Decode(&rec) == nil {
+		return len(rec.Subdivisions) > 0 || len(rec.City.Names) > 0
+	}
+	return true
+}
 
 // Close releases the database.
 func (g *Geo) Close() error {

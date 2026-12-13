@@ -145,13 +145,17 @@ func run() error {
 	})
 	ing.Start()
 
+	geoConfig := loadGeoConfig(st, logger)
 	col := collect.New(st, ing, geo, collect.Options{
 		Secret:          secret,
 		SaltRotation:    cfg.SaltRotation,
 		DisableBotCheck: cfg.DisableBotCheck,
 		IgnoreLocalhost: cfg.IgnoreLocalhost,
 		Logger:          logger,
+		GeoProvider:     geoConfig.Provider,
+		GeoToken:        geoConfig.Token,
 	})
+	logger.Info("geoip provider", "provider", geoConfig.Provider)
 
 	authMgr := auth.NewManager(secret, auth.DefaultTTL)
 	analyticsSvc := analytics.New(st, analytics.Options{Logger: logger})
@@ -247,6 +251,34 @@ func openGeo(logger *slog.Logger, cfg config.Config) *collect.Geo {
 	}
 	logger.Info("geoip enabled", "source", "embedded", "scope", "country")
 	return geo
+}
+
+// loadGeoConfig reads the persisted geoip provider. The token is intentionally
+// never logged: only the provider name is reported at startup. Missing or
+// invalid configurations fall back to the local database so the server always
+// starts.
+func loadGeoConfig(st *store.Store, logger *slog.Logger) collect.GeoConfiguration {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	raw, err := st.GetSetting(ctx, collect.GeoSettingKey)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			logger.Warn("read geoip setting; using the local database", "err", err)
+		}
+		return collect.GeoConfiguration{Provider: collect.GeoProviderLocal}
+	}
+
+	conf, err := collect.ParseGeoConfiguration(raw)
+	if err != nil {
+		logger.Warn("invalid geoip setting; using the local database", "err", err)
+		return collect.GeoConfiguration{Provider: collect.GeoProviderLocal}
+	}
+	if conf.Provider == collect.GeoProviderIPInfo && conf.Token == "" {
+		logger.Warn("geoip provider ipinfo has no token; using the local database")
+		return collect.GeoConfiguration{Provider: collect.GeoProviderLocal}
+	}
+	return conf
 }
 
 // resolveSecret returns the HMAC key, generating and persisting one on first

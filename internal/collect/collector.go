@@ -2,10 +2,12 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Motues/trickle/internal/ingest"
@@ -33,6 +35,15 @@ type Options struct {
 	Now func() time.Time
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+	// GeoProvider selects the online geolocation provider: "local", "ipinfo"
+	// or "ipapi". Empty means local-only.
+	GeoProvider string
+	// GeoToken is the credential for the online provider. It is never logged.
+	GeoToken string
+	// GeoIPInfoURL and GeoIPAPIURL override the provider endpoints. They are
+	// injectable for tests; empty values use the public services.
+	GeoIPInfoURL string
+	GeoIPAPIURL  string
 }
 
 // Collector turns a tracker request into database work.
@@ -43,8 +54,15 @@ type Collector struct {
 	ident  *identity
 	sites  *SiteCache
 	ing    *ingest.Ingester
-	geo    *Geo
+	geo    *GeoResolver
 	log    *slog.Logger
+
+	// domainMisses deduplicates the warning about an unconfigured hostname so
+	// a tracker on a misconfigured site cannot flood the log.
+	domainMissMu    sync.Mutex
+	domainMisses    map[string]time.Time
+	domainMissTTL   time.Duration
+	domainMissLimit int
 }
 
 // New builds a collector. geo may be nil.
@@ -55,16 +73,53 @@ func New(st *store.Store, ing *ingest.Ingester, geo *Geo, opts Options) *Collect
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	geoResolver := newGeoResolver(geo, opts.GeoProvider, opts.GeoToken, geoEndpoints{
+		IPInfo: opts.GeoIPInfoURL,
+		IPAPI:  opts.GeoIPAPIURL,
+	}, opts.Logger)
 	return &Collector{
-		opts:   opts,
-		now:    opts.Now,
-		signer: newSigner(opts.Secret),
-		ident:  newIdentity(opts.Secret, opts.SaltRotation),
-		sites:  NewSiteCache(st, opts.Logger),
-		ing:    ing,
-		geo:    geo,
-		log:    opts.Logger,
+		opts:            opts,
+		now:             opts.Now,
+		signer:          newSigner(opts.Secret),
+		ident:           newIdentity(opts.Secret, opts.SaltRotation),
+		sites:           NewSiteCache(st, opts.Logger),
+		ing:             ing,
+		geo:             geoResolver,
+		log:             opts.Logger,
+		domainMisses:    make(map[string]time.Time, 16),
+		domainMissTTL:   unconfiguredDomainLogTTL,
+		domainMissLimit: unconfiguredDomainLogLimit,
 	}
+}
+
+// ConfigureGeo switches the online geolocation provider at runtime. It is safe
+// on a nil collector and invalid configurations fall back to local-only.
+func (c *Collector) ConfigureGeo(provider, token string) {
+	if c == nil || c.geo == nil {
+		return
+	}
+	c.geo.Configure(provider, token)
+}
+
+// GeoStatus reports the local database source and the active provider so the
+// HTTP layer can render the settings page.
+func (c *Collector) GeoStatus() GeoStatus {
+	if c == nil || c.geo == nil {
+		return GeoStatus{LocalSource: "none", Provider: GeoProviderLocal}
+	}
+	return c.geo.Status()
+}
+
+// TestGeo runs a settings test lookup. Unlike the collection path it bypasses
+// the online cache and reports errors.
+func (c *Collector) TestGeo(ctx context.Context, ip string) (GeoResult, error) {
+	if c == nil || c.geo == nil {
+		if !IsPublicIP(ip) {
+			return GeoResult{}, ErrGeoInvalidIP
+		}
+		return GeoResult{Source: GeoProviderLocal}, nil
+	}
+	return c.geo.Fresh(ctx, ip)
 }
 
 // InvalidateWebsite drops cached website metadata after a dashboard edit. The
@@ -103,6 +158,13 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 
 	site, err := c.siteFor(ctx, payload)
 	if err != nil {
+		// An unknown domain usually means the dashboard has no website covering
+		// the page host, which is a configuration error the operator wants to
+		// see. A request that carries data-website-id has already identified
+		// its site, so its failure is not actionable this way.
+		if errors.Is(err, ErrWebsiteNotFound) && strings.TrimSpace(payload.Website) == "" {
+			c.logUnconfiguredDomain(payloadHost(payload), payload.URL, client.IP)
+		}
 		return nil, err
 	}
 
@@ -128,16 +190,19 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 	country, region, city := c.geo.Lookup(client.IP)
 
 	session := &store.Session{
-		ID:         sessionID,
-		WebsiteID:  site.ID,
-		Browser:    ua.Browser,
-		OS:         ua.OS,
-		Device:     ua.Device,
-		Screen:     trunc(payload.Screen, 11),
-		Language:   trunc(payload.Language, 35),
-		Country:    country,
-		Region:     trunc(region, 20),
-		City:       trunc(city, 50),
+		ID:        sessionID,
+		WebsiteID: site.ID,
+		Browser:   ua.Browser,
+		OS:        ua.OS,
+		Device:    ua.Device,
+		Screen:    trunc(payload.Screen, 11),
+		Language:  trunc(payload.Language, 35),
+		Country:   country,
+		// These limits are bytes, and Chinese province/city names are multi-byte
+		// UTF-8: the old 20/50 byte limits cut them to a few characters. 64/96
+		// bytes leave room for full names while still bounding the column.
+		Region:     trunc(region, 64),
+		City:       trunc(city, 96),
 		DistinctID: trunc(payload.ID, 50),
 		Props:      props,
 		CreatedAt:  now.Unix(),
@@ -316,4 +381,60 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+const (
+	// unconfiguredDomainLogTTL is the window in which a hostname is logged
+	// once, no matter how many page views it produces.
+	unconfiguredDomainLogTTL = 30 * time.Second
+	// unconfiguredDomainLogLimit bounds the deduplication map.
+	unconfiguredDomainLogLimit = 2048
+)
+
+// logUnconfiguredDomain warns once per hostname per window. It never changes
+// the collection response: the HTTP layer still answers "website not found".
+func (c *Collector) logUnconfiguredDomain(host, rawURL, ip string) {
+	host = NormalizeHost(host)
+	if host == "" {
+		return
+	}
+	now := c.now()
+
+	c.domainMissMu.Lock()
+	if seen, ok := c.domainMisses[host]; ok && now.Sub(seen) < c.domainMissTTL {
+		c.domainMissMu.Unlock()
+		return
+	}
+	if len(c.domainMisses) >= c.domainMissLimit {
+		for key, seen := range c.domainMisses {
+			if now.Sub(seen) >= c.domainMissTTL {
+				delete(c.domainMisses, key)
+			}
+		}
+		if len(c.domainMisses) >= c.domainMissLimit {
+			c.domainMisses = make(map[string]time.Time, 16)
+		}
+	}
+	c.domainMisses[host] = now
+	c.domainMissMu.Unlock()
+
+	c.log.Warn("unconfigured website domain",
+		"host", host,
+		"path", pagePath(rawURL),
+		"ip", ip,
+	)
+}
+
+// pagePath extracts the path without the query string, so logged parameters
+// (utm_*, tokens) never end up in the log. An unparsable or empty URL yields
+// an empty path.
+func pagePath(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Path
 }

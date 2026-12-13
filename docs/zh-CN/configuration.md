@@ -118,6 +118,26 @@ make build                     # 重新编译，让 //go:embed 生效
 DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发的 `NOTICE.md` 中；
 转发该数据时请遵守同样的署名要求。
 
+### 设置页：在线 IP 归属地
+
+仪表盘右上角用户菜单 → **系统设置** 可以配置实例级的 IP 归属地来源，不需要环境
+变量。保存后立即生效，适用于所有站点：
+
+- **本地数据库**：默认选项。内置 DB-IP 国家库；`TRICKLE_GEOIP_DB` 指向城市库时
+  优先使用本地省市，不会发起外部请求。
+- **IPinfo**：需要支持城市级查询的 token。免费 Lite 套餐只返回国家；token 保存在
+  `app_setting` 表，接口只返回 `••••` 掩码，不会回显明文。
+- **ip-api.com**：免费、不需要 token，返回中文省市；免费额度约 45 次/分钟。服务端
+  通过 HTTP 调用，超出额度或请求失败时自动回退到本地库。
+
+在线查询默认关闭。启用后，访客 IP 会发送给对应服务商，请先确认隐私要求。查询结果
+按 IP 缓存在内存中 24 小时（失败缓存 10 分钟），单次请求超时 1.2 秒；只有公网 IP
+会外发。设置页的“测试查询”可以验证 token、额度与省市返回，并显示实际数据来源。
+
+本地库已经返回省份和城市时不会调用在线服务。设置损坏、provider 不受支持或 IPinfo
+缺少 token 时，启动或保存会回退到本地库并记录 warning。配置只影响之后采集的会话，
+已有历史数据不会回填。
+
 ### `TRICKLE_QUEUE_SIZE`、`TRICKLE_BATCH_SIZE`、`TRICKLE_FLUSH_INTERVAL`
 
 采集处理器把事件放入有界 channel。队列满时 HTTP 处理器会等待，而不是丢弃事件，
@@ -194,6 +214,9 @@ docker compose exec trickle trickle -version
 - 启动与关闭、首次启动生成的密码，以及所有 warning / error；
 - 失败的请求（`4xx`/`5xx`）或耗时超过 1 秒的请求，包含方法、路径、状态码、耗时和
   解析后的客户端 IP；
+- 采集请求的 hostname 没有匹配任何站点域名时，输出一次
+  `unconfigured website domain` warning，包含 host、页面路径（不含查询参数）和客户端
+  IP；同一 host 30 秒内只记录一次；
 - 成功请求只在 `debug` 级别输出。
 
 ```bash

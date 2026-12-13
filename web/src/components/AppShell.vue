@@ -23,6 +23,9 @@ const currentSite = computed(() =>
   currentId.value ? (websites.find(currentId.value) ?? websites.get(currentId.value)) : undefined,
 )
 const showRange = computed(() => usesDateRange(route.value.name) && currentId.value !== '')
+const sitesActive = computed(
+  () => route.value.name !== 'account' && route.value.name !== 'system-settings',
+)
 const username = computed(() => auth.state.user?.username ?? '管理员')
 const initial = computed(() => (username.value.trim().charAt(0) || 'T').toUpperCase())
 const siteInList = computed(() =>
@@ -53,6 +56,11 @@ function switchSite(value: string): void {
 function openAccount(): void {
   userMenuOpen.value = false
   navigate('/account')
+}
+
+function openSystemSettings(): void {
+  userMenuOpen.value = false
+  navigate('/settings')
 }
 
 /** Closes the account menu when a pointer lands outside of it. */
@@ -111,7 +119,7 @@ async function handleLogout(): Promise<void> {
       </a>
 
       <nav class="topnav-links" aria-label="主导航">
-        <a href="#/" :class="{ selected: route.name !== 'account' }">网站</a>
+        <a href="#/" :class="{ selected: sitesActive }">网站</a>
       </nav>
 
       <div class="topnav-actions">
@@ -174,6 +182,9 @@ async function handleLogout(): Promise<void> {
             <div v-if="userMenuOpen" class="user-popover" role="menu" aria-label="账户">
               <button class="user-item" type="button" role="menuitem" @click="openAccount">
                 账户设置
+              </button>
+              <button class="user-item" type="button" role="menuitem" @click="openSystemSettings">
+                系统设置
               </button>
               <button
                 class="user-item"

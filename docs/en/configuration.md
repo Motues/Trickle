@@ -133,6 +133,35 @@ DB-IP Lite is licensed CC BY 4.0. Its attribution is recorded in `NOTICE.md`,
 which ships with the container and release archives; follow the same requirement
 if you redistribute the data.
 
+### System settings: online geolocation
+
+The user menu's **System settings** page configures the instance-wide
+geolocation source without environment variables. Changes apply immediately to
+every website:
+
+- **Local database** (default): the embedded DB-IP country database. When
+  `TRICKLE_GEOIP_DB` points at a city database, its region and city values are
+  preferred and no external request is made.
+- **IPinfo**: requires a token with city-level access. The free Lite plan
+  returns country only. The token is stored in `app_setting`; the API returns a
+  masked hint and never the token itself.
+- **ip-api.com**: free and tokenless, returns Chinese region/city names, and is
+  limited to roughly 45 requests per minute. Requests use HTTP; the collector
+  falls back to the local database on errors or rate limits.
+
+Online lookups are off by default. When enabled, visitor IPs are sent to the
+provider, so review your privacy requirements first. Results are cached in
+memory for 24 hours per IP (failures for 10 minutes), each request times out
+after 1.2 seconds, and only public IPs leave the process. The settings page's
+test action verifies the token, quota and province/city response and shows the
+source that answered.
+
+The online provider is skipped when the local database already returns both
+region and city. An unreadable setting, an unsupported provider or an IPinfo
+entry without a token falls back to the local database and logs a warning. The
+configuration only affects sessions collected afterwards; existing data is not
+backfilled.
+
 ### `TRICKLE_QUEUE_SIZE`, `TRICKLE_BATCH_SIZE`, `TRICKLE_FLUSH_INTERVAL`
 
 Collection handlers enqueue events into a bounded channel. When the queue is
@@ -219,6 +248,9 @@ and stays deliberately quiet, so an operator only sees what needs attention:
   error;
 - a request that fails (`4xx`/`5xx`) or takes longer than one second, with
   method, path, status, duration and the resolved client IP;
+- a collection request whose hostname matches no website domain, as one
+  `unconfigured website domain` warning with the host, page path (query string
+  removed) and client IP; each host is logged at most once every 30 seconds;
 - successful requests, at `debug` only.
 
 ```bash

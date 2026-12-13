@@ -117,6 +117,10 @@ func (s *Server) routes() http.Handler {
 			r.Patch("/auth/me", s.handleUpdateUsername)
 			r.Post("/auth/password", s.handleChangePassword)
 
+			r.Get("/settings/geoip", s.handleGetGeoIPSettings)
+			r.Put("/settings/geoip", s.handleUpdateGeoIPSettings)
+			r.Post("/settings/geoip/test", s.handleTestGeoIP)
+
 			r.Get("/websites", s.handleListWebsites)
 			r.Post("/websites", s.handleCreateWebsite)
 			r.Get("/websites/{websiteID}", s.handleGetWebsite)

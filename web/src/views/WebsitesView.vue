@@ -47,21 +47,22 @@ function openSite(id: string): void {
     </EmptyState>
 
     <div v-else class="table-scroll">
-      <table class="site-table">
+      <table class="data-table site-table">
         <thead>
           <tr>
             <th>名称</th>
             <th>域名</th>
             <th>时区</th>
-            <th class="align-end">今日浏览量</th>
-            <th class="align-end">今日访客</th>
-            <th class="align-end">操作</th>
+            <th>今日浏览量</th>
+            <th>今日访客</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
           <tr
             v-for="site in websites.state.items"
             :key="site.id"
+            class="clickable-row"
             tabindex="0"
             role="link"
             :aria-label="`打开站点 ${site.name}`"
@@ -78,9 +79,9 @@ function openSite(id: string): void {
             <td>
               <span class="site-timezone">{{ site.timezone }}</span>
             </td>
-            <td class="num align-end">{{ formatNumber(site.pageviews) }}</td>
-            <td class="num align-end">{{ formatNumber(site.visitors) }}</td>
-            <td class="align-end">
+            <td class="num">{{ formatNumber(site.pageviews) }}</td>
+            <td class="num">{{ formatNumber(site.visitors) }}</td>
+            <td>
               <a
                 class="site-action"
                 :href="`#/websites/${site.id}`"

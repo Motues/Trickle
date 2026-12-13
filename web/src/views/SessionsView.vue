@@ -287,10 +287,10 @@ onBeforeUnmount(() => {
               <thead>
                 <tr>
                   <th>首次访问</th>
-                  <th class="align-end">时长</th>
-                  <th class="align-end">页面</th>
-                  <th class="align-end">事件</th>
-                  <th class="align-end">访问</th>
+                  <th>时长</th>
+                  <th>页面</th>
+                  <th>事件</th>
+                  <th>访问</th>
                   <th>地区</th>
                   <th>客户端</th>
                   <th class="col-session">会话</th>
@@ -311,10 +311,10 @@ onBeforeUnmount(() => {
                   <td class="num nowrap">
                     {{ formatDateTimeShort(row.createdAt * 1000, timezone) }}
                   </td>
-                  <td class="num align-end">{{ formatDuration(row.duration) }}</td>
-                  <td class="num align-end">{{ formatNumber(row.pageviews) }}</td>
-                  <td class="num align-end">{{ formatNumber(row.events) }}</td>
-                  <td class="num align-end">{{ formatNumber(row.visits) }}</td>
+                  <td class="num">{{ formatDuration(row.duration) }}</td>
+                  <td class="num">{{ formatNumber(row.pageviews) }}</td>
+                  <td class="num">{{ formatNumber(row.events) }}</td>
+                  <td class="num">{{ formatNumber(row.visits) }}</td>
                   <td>{{ locationLabel(row) }}</td>
                   <td>{{ clientLabel(row) }}</td>
                   <td class="mono nowrap">{{ row.id.slice(0, 8) }}</td>

@@ -105,7 +105,63 @@ X-Trickle-Client: dashboard
 - `400` 新密码短于 8 位。
 - `401` 当前密码错误。
 
-## 2. 站点
+## 2. 站点与实例设置
+
+### 2.1 实例设置（IP 归属地）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/settings/geoip` | 当前 IP 归属地配置与本地数据库状态 |
+| PUT | `/api/settings/geoip` | 修改来源或 IPinfo token，立即生效 |
+| POST | `/api/settings/geoip/test` | 用已保存的配置查询一个公网 IP |
+
+`GET` 返回（token 只返回是否存在和掩码，不回显明文）：
+
+```json
+{
+  "provider": "local",
+  "tokenConfigured": false,
+  "tokenHint": "",
+  "localSource": "embedded",
+  "localCityAvailable": false,
+  "updatedAt": 0
+}
+```
+
+- `provider`：`local`、`ipinfo` 或 `ipapi`。
+- `localSource`：`embedded`（内置国家库）、`file`（挂载的 MaxMind 文件）或 `none`。
+- `localCityAvailable`：本地库是否提供省市；本地已经返回省市时不会调用在线服务。
+
+`PUT` body：
+
+```json
+{"provider":"ipinfo","token":"可选","clearToken":false}
+```
+
+- `token` 省略或为空时保留已保存的 token，仪表盘不需要回传密钥。
+- `clearToken=true` 清除 token 并把来源重置为 `local`。
+- `400`：provider 不受支持、IPinfo 缺少 token，或 token 超过 512 字节。
+- token 保存在 `app_setting` 表；响应只包含 `tokenConfigured` 和
+  `tokenHint`（例如 `••••abcd`）。
+
+`POST /api/settings/geoip/test` body `{"ip":"8.8.8.8"}` 返回：
+
+```json
+{
+  "ip": "8.8.8.8",
+  "country": "US",
+  "region": "California",
+  "city": "Los Angeles",
+  "source": "local",
+  "latencyMs": 3
+}
+```
+
+- `source`：`local`、`ipinfo` 或 `ipapi`。
+- `400`：IP 非法或不是公网地址。
+- `502`：配置的在线来源查询失败；错误信息不会包含 token。
+
+### 2.2 站点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

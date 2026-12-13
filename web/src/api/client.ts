@@ -3,6 +3,9 @@ import type {
   AuthStatus,
   EventsQuery,
   EventsResponse,
+  GeoIPSettings,
+  GeoIPSettingsInput,
+  GeoIPTestResult,
   MetricType,
   MetricsQuery,
   MetricsResponse,
@@ -67,7 +70,7 @@ function buildQuery(params: QueryParams): string {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   query?: QueryParams
 }
@@ -182,6 +185,20 @@ export const api = {
     return request<void>('/api/auth/password', {
       method: 'POST',
       body: { currentPassword, newPassword },
+    })
+  },
+
+  // -- instance settings --------------------------------------------------
+  geoipSettings(): Promise<GeoIPSettings> {
+    return request<GeoIPSettings>('/api/settings/geoip')
+  },
+  updateGeoipSettings(input: GeoIPSettingsInput): Promise<GeoIPSettings> {
+    return request<GeoIPSettings>('/api/settings/geoip', { method: 'PUT', body: input })
+  },
+  testGeoip(ip: string): Promise<GeoIPTestResult> {
+    return request<GeoIPTestResult>('/api/settings/geoip/test', {
+      method: 'POST',
+      body: { ip },
     })
   },
 

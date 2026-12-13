@@ -256,10 +256,6 @@ html {
   white-space: nowrap;
 }
 
-.align-end {
-  text-align: right;
-}
-
 /* ------------------------------- buttons -------------------------------- */
 
 .btn {
@@ -1025,11 +1021,6 @@ select.input {
   justify-content: flex-end;
 }
 
-.range-icon {
-  display: inline-flex;
-  color: var(--text-muted);
-}
-
 .range-select {
   width: auto;
 }
@@ -1040,15 +1031,45 @@ select.input {
   font-size: 13px;
 }
 
-.range-input {
-  width: auto;
+.range-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
   height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
   font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.range-sep {
+.range-trigger:hover {
+  border-color: var(--base400);
+  background: var(--base75);
+}
+
+.range-trigger:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.range-trigger-icon,
+.range-trigger-chevron {
+  flex: 0 0 auto;
   color: var(--text-subtle);
-  font-size: 12px;
+}
+
+.range-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 .range-summary {
@@ -1057,19 +1078,347 @@ select.input {
   white-space: nowrap;
 }
 
-.range-error {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 40;
-  padding: 5px 8px;
-  border: 1px solid var(--danger-border);
+/* ---------------------------- calendar popover --------------------------- */
+
+.calendar-popover {
+  position: fixed;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  width: 640px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  overscroll-behavior: contain;
+}
+
+.calendar-popover:focus {
+  outline: none;
+}
+
+.calendar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-right: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.calendar-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.calendar-nav-group {
+  display: flex;
+  gap: 2px;
+}
+
+.calendar-nav-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.calendar-icon-btn:hover {
+  background: var(--base100);
+  color: var(--text);
+}
+
+.calendar-icon-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.calendar-endpoints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.calendar-endpoint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--base75);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.calendar-endpoint.is-active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.calendar-endpoint-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.calendar-endpoint-main:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.calendar-endpoint-label {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.calendar-endpoint-date {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-time-field {
+  flex: 0 0 auto;
+}
+
+.calendar-time-input {
+  width: 54px;
+  height: 28px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.calendar-time-input:hover {
+  border-color: var(--base400);
+}
+
+.calendar-time-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.calendar-months {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.calendar-month {
+  min-width: 0;
+}
+
+.calendar-month--secondary {
+  padding-left: 18px;
+  border-left: 1px solid var(--border);
+}
+
+.calendar-month-title {
+  margin: 0 0 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.calendar-weekdays,
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.calendar-weekdays {
+  margin-bottom: 2px;
+}
+
+.calendar-weekday {
+  padding: 4px 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  text-align: center;
+}
+
+.calendar-grid {
+  gap: 2px;
+}
+
+.calendar-day {
+  position: relative;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.calendar-day:hover {
+  background: var(--base100);
+}
+
+.calendar-day.is-outside {
+  color: var(--text-subtle);
+}
+
+.calendar-day.is-today {
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.calendar-day.is-in-range {
+  border-radius: 0;
+  background: var(--primary-soft);
+}
+
+.calendar-day.is-start,
+.calendar-day.is-end {
+  color: var(--primary-contrast);
+  font-weight: 700;
+  background: var(--primary);
+}
+
+.calendar-day.is-start {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.calendar-day.is-end {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.calendar-day.is-start.is-end {
+  border-radius: var(--radius);
+}
+
+.calendar-day:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.calendar-footer {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.calendar-footer-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.calendar-now {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.calendar-now:hover {
+  border-color: var(--border-strong);
+  background: var(--base75);
+  color: var(--text);
+}
+
+.calendar-hint {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-error {
+  margin: 0;
   color: var(--danger);
   font-size: 12px;
-  box-shadow: var(--shadow-popover);
-  white-space: nowrap;
+  line-height: 1.35;
+}
+
+.calendar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.calendar-pop-enter-active,
+.calendar-pop-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.calendar-pop-enter-from,
+.calendar-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 /* --------------------------------- KPIs --------------------------------- */
@@ -1320,12 +1669,80 @@ select.input {
   margin: 0 auto;
 }
 
+.world-map-canvas {
+  position: relative;
+}
+
 .world-map-svg {
   display: block;
   width: 100%;
   height: auto;
-  overflow: visible;
+  /* Zoom scales the inner group past the viewBox; clip it so the map cannot
+     paint over the surrounding page. */
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   transition: opacity 0.15s ease;
+}
+
+.world-map.is-dragging .world-map-svg {
+  cursor: grabbing;
+}
+
+.world-map-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.world-map-control {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.world-map-control:hover:not(:disabled) {
+  background: var(--surface-sunken);
+  color: var(--text);
+}
+
+.world-map-control:disabled {
+  color: var(--text-subtle);
+  cursor: default;
+  opacity: 0.55;
+}
+
+.world-map-control-reset {
+  min-width: 40px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+  border-radius: 0 3px 3px 0;
+  font-size: 12px;
+}
+
+.world-map-zoom-label {
+  min-width: 38px;
+  padding: 0 6px;
+  color: var(--text-subtle);
+  font-size: 11px;
+  text-align: right;
 }
 
 /* Keep the previous map visible (dimmed) while a new range or filter loads. */
@@ -1352,6 +1769,11 @@ select.input {
 
 .world-map-country.has-data:hover {
   fill-opacity: 1;
+}
+
+.world-map.is-dragging .world-map-country.has-data,
+.world-map.is-dragging .world-map-country {
+  cursor: grabbing;
 }
 
 .world-map-country:focus-visible {
@@ -1409,6 +1831,12 @@ select.input {
 .world-map-tooltip-row .num {
   color: var(--text);
   font-weight: 600;
+}
+
+.world-map-tooltip-note {
+  margin-top: 2px;
+  color: var(--text-subtle);
+  font-size: 11px;
 }
 
 .world-map-footer {
@@ -1469,12 +1897,19 @@ select.input {
 
 .metric-card:nth-child(1),
 .metric-card:nth-child(3),
-.metric-card:nth-child(6) {
+.metric-card:nth-child(6),
+.metric-card:nth-child(9) {
   border-left: 0;
 }
 
 .metric-card:nth-child(n + 3) {
   border-top: 1px solid var(--border);
+}
+
+/* The overview shows ten rankings: 2 + 3 + 3 + 2 keeps the last row balanced. */
+.metric-card:nth-child(9),
+.metric-card:nth-child(10) {
+  grid-column: span 3;
 }
 
 .metric-grid-3 {
@@ -1777,6 +2212,7 @@ select.input {
   padding: 12px;
   border-bottom: 1px solid var(--border);
   color: var(--text);
+  text-align: left;
   vertical-align: middle;
 }
 
@@ -2448,12 +2884,6 @@ select.input {
 
 /* ------------------------------ websites list --------------------------- */
 
-.site-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
 .site-table-skeleton {
   display: flex;
   flex-direction: column;
@@ -2467,38 +2897,7 @@ select.input {
 }
 
 .site-table th {
-  padding: 12px 10px;
   border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 700;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.site-table td {
-  padding: 15px 10px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-
-.site-table th:first-child,
-.site-table td:first-child {
-  padding-left: 0;
-}
-
-.site-table th:last-child,
-.site-table td:last-child {
-  padding-right: 0;
-}
-
-.site-table tbody tr:hover td {
-  background: var(--base75);
-}
-
-.site-table tbody tr {
-  cursor: pointer;
 }
 
 .site-name {
@@ -2549,6 +2948,39 @@ select.input {
 
 .settings-body {
   margin-top: 18px;
+}
+
+.settings-loading {
+  display: grid;
+  gap: 10px;
+  padding: 24px 0;
+  border-top: 1px solid var(--border);
+}
+
+.geoip-status {
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--base75);
+}
+
+.geoip-test-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.geoip-test-form .input {
+  width: min(280px, 100%);
+}
+
+.geoip-test-result {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .settings-form {
@@ -2916,6 +3348,15 @@ select.input {
 }
 
 @media (max-width: 720px) {
+  /* The overlay would cover a large share of a phone-width map; move the
+     controls below it instead. */
+  .world-map-controls {
+    position: static;
+    width: max-content;
+    margin: 6px 0 0 auto;
+    box-shadow: none;
+  }
+
   .topnav {    height: auto;
     min-height: var(--topnav-h);
     padding: 10px 14px;
@@ -2978,6 +3419,41 @@ select.input {
 
   .site-head-actions .range-picker {
     justify-content: flex-start;
+  }
+
+  .range-trigger {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .range-trigger-chevron {
+    margin-left: auto;
+  }
+
+  .calendar-popover {
+    padding: 12px;
+  }
+
+  .calendar-months {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .calendar-month--secondary {
+    padding-top: 12px;
+    padding-left: 0;
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
+
+  .calendar-footer {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .calendar-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 
   .site-tabs {
@@ -3106,6 +3582,10 @@ select.input {
 
   .page-head .btn {
     width: 100%;
+  }
+
+  .calendar-endpoints {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .metric-row {

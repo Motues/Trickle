@@ -329,7 +329,7 @@ marked as a pre-release.
 
 For a manual build, run **Actions → Release → Run workflow**. Leave the version
 empty to publish `sha-<short>` and skip the GitHub release, or enter a version
-such as `0.1.1` to publish that version together with its binary archives.
+such as `0.1.2` to publish that version together with its binary archives.
 Enable "Also update the latest tag" only when you intend to promote that build.
 
 Verify both registries:

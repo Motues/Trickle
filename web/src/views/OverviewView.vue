@@ -11,6 +11,8 @@ import { isCountryCode, countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import type { Delta } from '../lib/format'
 import { computeDelta, formatDuration, formatNumber, formatRatio } from '../lib/format'
+import type { MapSelection } from '../lib/map'
+import { CHINA_REGIONS } from '../lib/map'
 import { OVERVIEW_METRICS } from '../lib/metrics'
 import type { OverviewMetric } from '../lib/metrics'
 import { currentRange } from '../lib/range'
@@ -183,9 +185,15 @@ const showEmptyHint = computed(
 )
 
 const countryMetric = OVERVIEW_METRICS.find((metric) => metric.type === 'country')
-const mapCountries = computed(
-  () => mapState.values.filter((value) => isCountryCode(value.value.trim())).length,
-)
+const mapCountries = computed(() => {
+  const codes = new Set<string>()
+  for (const value of mapState.values) {
+    const code = value.value.trim().toUpperCase()
+    if (!isCountryCode(code)) continue
+    codes.add((CHINA_REGIONS as readonly string[]).includes(code) ? 'CN' : code)
+  }
+  return codes.size
+})
 const mapMeta = computed(() => {
   if (mapState.loading && mapState.values.length === 0) return '加载中…'
   if (mapState.error && mapState.values.length === 0) return '加载失败'
@@ -193,8 +201,21 @@ const mapMeta = computed(() => {
   return `${mapCountries.value} 个国家/地区 · 点击可筛选`
 })
 
-function onMapSelect(value: string): void {
-  if (countryMetric) onMetricSelect(countryMetric, value)
+function onMapSelect(selection: MapSelection): void {
+  if (!countryMetric) return
+  const value =
+    selection.op === 'in'
+      ? (selection.values ?? [selection.value]).join(',')
+      : selection.value
+  const exists = filters.value.some(
+    (filter) => filter.field === countryMetric.filterField && filter.value === value,
+  )
+  if (exists) return
+  filters.value = [
+    ...filters.value,
+    { field: countryMetric.filterField, op: selection.op, value },
+  ]
+  void load()
 }
 
 function onMetricSelect(metric: OverviewMetric, value: string): void {

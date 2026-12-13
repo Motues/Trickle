@@ -198,19 +198,3 @@ export function formatBucketLabel(
 export function formatEventTime(seconds: number, timeZone: string): string {
   return formatDateTimeShort(seconds * 1000, timeZone)
 }
-
-/** Converts unix milliseconds to a `datetime-local` input value (browser zone). */
-export function toDatetimeLocal(milliseconds: number): string {
-  const date = new Date(milliseconds)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`
-}
-
-/** Parses a `datetime-local` value as browser-local time. */
-export function fromDatetimeLocal(value: string): number | null {
-  if (!value) return null
-  const parsed = new Date(value).getTime()
-  return Number.isFinite(parsed) ? parsed : null
-}

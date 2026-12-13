@@ -179,6 +179,40 @@ func TestDashboardRenders(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	assertLeftAligned := func(selector, label string) {
+		t.Helper()
+		aligned, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](fmt.Sprintf(`(() => {
+			const table = document.querySelector(%q);
+			if (!table) return false;
+			const cells = [...table.querySelectorAll('th, td')];
+			return cells.length > 0 && cells.every((cell) => getComputedStyle(cell).textAlign === 'left');
+		})()`, selector)))
+		if err != nil {
+			t.Fatalf("check %s table alignment: %v", label, err)
+		}
+		if !aligned {
+			t.Fatalf("%s table is not fully left-aligned", label)
+		}
+	}
+	chooseRangePreset := func(label string) {
+		t.Helper()
+		if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+			`document.querySelector('.range-select .select-trigger').click()`,
+		)); err != nil {
+			t.Fatalf("open range preset: %v", err)
+		}
+		if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.select-popover`))); err != nil {
+			t.Fatalf("wait for range preset: %v", err)
+		}
+		if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](fmt.Sprintf(`(() => {
+			const option = [...document.querySelectorAll('.select-option')]
+				.find((el) => el.textContent.trim() === %q);
+			if (!option) throw new Error('range preset not found');
+			option.click();
+		})()`, label))); err != nil {
+			t.Fatalf("choose range preset %q: %v", label, err)
+		}
+	}
 	// The root reserves the scrollbar gutter, so the centered container must not
 	// move when the page gets shorter than the viewport or an overlay locks it.
 	containerLeft := func(label string) float64 {
@@ -226,6 +260,7 @@ func TestDashboardRenders(t *testing.T) {
 
 	waitText("全部站点")
 	waitText("E2E 博客")
+	assertLeftAligned(".site-table", "websites")
 	saveShot("websites")
 
 	// Creating a site no longer requires opening the site switcher: the top bar
@@ -246,6 +281,18 @@ func TestDashboardRenders(t *testing.T) {
 	gotoHash(fmt.Sprintf("#/websites/%s", site.ID))
 	waitText("页面浏览量")
 	waitText("/pricing")
+	// The range picker is fully custom: no standalone icon and no native
+	// datetime-local input is rendered.
+	if icons, err := chromedp.Run(runCtx, chromedp.Evaluate[int](
+		`document.querySelectorAll('.range-icon').length`,
+	)); err != nil || icons != 0 {
+		t.Fatalf("range calendar icon count = %d (%v), want 0", icons, err)
+	}
+	if nativePickers, err := chromedp.Run(runCtx, chromedp.Evaluate[int](
+		`document.querySelectorAll('input[type="datetime-local"]').length`,
+	)); err != nil || nativePickers != 0 {
+		t.Fatalf("native datetime-local count = %d (%v), want 0", nativePickers, err)
+	}
 	chartCount, err := chromedp.Run(runCtx, chromedp.Evaluate[int](`document.querySelectorAll("svg").length`))
 	if err != nil {
 		t.Fatalf("count svg: %v", err)
@@ -284,6 +331,152 @@ func TestDashboardRenders(t *testing.T) {
 		t.Fatalf("remove country filter: %v", err)
 	}
 	waitCount(`document.querySelectorAll('.world-map-country.has-data').length`, len(sessions))
+
+	// China is one shape that includes Taiwan, Hong Kong, and Macao; its click
+	// filters all four codes and the chip uses the readable group label.
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.world-map-country[data-country="CN"]')
+			.dispatchEvent(new MouseEvent('click', { bubbles: true }))`,
+	)); err != nil {
+		t.Fatalf("click China on the map: %v", err)
+	}
+	waitCount(`document.querySelectorAll('.chip').length`, 1)
+	chipText, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.chip .chip-value').textContent`,
+	))
+	if err != nil {
+		t.Fatalf("read China filter chip: %v", err)
+	}
+	if strings.TrimSpace(chipText) != "中国（含台港澳）" {
+		t.Fatalf("China filter chip = %q, want 中国（含台港澳）", chipText)
+	}
+	waitCount(`document.querySelectorAll('.world-map-country.has-data').length`, 1)
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.chip-remove').click()`,
+	)); err != nil {
+		t.Fatalf("remove China filter: %v", err)
+	}
+	waitCount(`document.querySelectorAll('.world-map-country.has-data').length`, len(sessions))
+
+	// The map supports zoom; the button must change the rendered scale and the
+	// reset control must bring it back to 100%.
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.world-map-control').click()`,
+	)); err != nil {
+		t.Fatalf("zoom map in: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	zoomed, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.world-map-svg').dataset.zoom`,
+	))
+	if err != nil || zoomed == "100" || zoomed == "" {
+		t.Fatalf("map zoom after click = %q (%v), want above 100", zoomed, err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.world-map-control-reset').click()`,
+	)); err != nil {
+		t.Fatalf("reset map zoom: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	reset, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.world-map-svg').dataset.zoom`,
+	))
+	if err != nil || reset != "100" {
+		t.Fatalf("map zoom after reset = %q (%v), want 100", reset, err)
+	}
+
+	// The wheel zooms around the pointer as well.
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`(() => {
+			const svg = document.querySelector('.world-map-svg');
+			const rect = svg.getBoundingClientRect();
+			svg.dispatchEvent(new WheelEvent('wheel', {
+				deltaY: -120,
+				clientX: rect.left + rect.width / 2,
+				clientY: rect.top + rect.height / 2,
+				bubbles: true,
+				cancelable: true,
+			}));
+		})()`,
+	)); err != nil {
+		t.Fatalf("wheel zoom map: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	wheeled, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.world-map-svg').dataset.zoom`,
+	))
+	if err != nil || wheeled == "100" || wheeled == "" {
+		t.Fatalf("map zoom after wheel = %q (%v), want above 100", wheeled, err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.world-map-control-reset').click()`,
+	)); err != nil {
+		t.Fatalf("reset map zoom after wheel: %v", err)
+	}
+
+	// Custom ranges use the in-house calendar. Open it from the preset menu,
+	// confirm both months and the minute fields render, then apply the seeded
+	// range so the fixture data stays visible.
+	chooseRangePreset("自定义")
+	if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.calendar-popover`))); err != nil {
+		t.Fatalf("custom range calendar did not open: %v", err)
+	}
+	waitCount(`document.querySelectorAll('.calendar-day').length`, 84)
+	if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.calendar-time-input`))); err != nil {
+		t.Fatalf("custom range time input missing: %v", err)
+	}
+	if nativePickers, err := chromedp.Run(runCtx, chromedp.Evaluate[int](
+		`document.querySelectorAll('input[type="datetime-local"]').length`,
+	)); err != nil || nativePickers != 0 {
+		t.Fatalf("native datetime-local count = %d (%v), want 0", nativePickers, err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	saveShot("custom-range")
+	initialRange, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.range-trigger-text').textContent`,
+	))
+	if err != nil {
+		t.Fatalf("read initial custom range: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](`(() => {
+		const month = document.querySelectorAll('.calendar-month')[0];
+		const days = [...month.querySelectorAll('.calendar-day:not(.is-outside)')];
+		days[0].click();
+		days[days.length - 1].click();
+	})()`)); err != nil {
+		t.Fatalf("select custom range days: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.SetValue(
+		`.calendar-endpoint:first-child .calendar-time-input`,
+		"00:05",
+	)); err != nil {
+		t.Fatalf("set custom range start time: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.calendar-apply').click()`,
+	)); err != nil {
+		t.Fatalf("apply custom range: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.WaitNotPresent(chromedp.CSS(`.calendar-popover`))); err != nil {
+		t.Fatalf("custom range calendar did not close: %v", err)
+	}
+	waitCount(`document.querySelectorAll('.range-trigger').length`, 1)
+	updatedRange, err := chromedp.Run(runCtx, chromedp.Evaluate[string](
+		`document.querySelector('.range-trigger-text').textContent`,
+	))
+	if err != nil {
+		t.Fatalf("read updated custom range: %v", err)
+	}
+	if strings.TrimSpace(updatedRange) == strings.TrimSpace(initialRange) {
+		t.Fatalf("custom range did not change after selecting days: %q", updatedRange)
+	}
+	if !strings.Contains(updatedRange, "00:05") {
+		t.Fatalf("custom range lost the minute-precise start time: %q", updatedRange)
+	}
+
+	// Restore the default preset for the remaining theme and page checks.
+	chooseRangePreset("最近 24 小时")
+	waitText("页面浏览量")
 
 	// Drive the real theme toggle, not just the data attribute: the toggle is
 	// what users click, and it is where the grey transition used to appear.
@@ -325,6 +518,31 @@ func TestDashboardRenders(t *testing.T) {
 		t.Fatalf("mobile viewport: %v", err)
 	}
 	saveShot("overview-mobile")
+	chooseRangePreset("自定义")
+	if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.calendar-popover`))); err != nil {
+		t.Fatalf("mobile custom range calendar did not open: %v", err)
+	}
+	fitsViewport, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](`(() => {
+		const panel = document.querySelector('.calendar-popover');
+		if (!panel) return false;
+		const rect = panel.getBoundingClientRect();
+		return rect.left >= 0 && rect.right <= window.innerWidth + 0.5;
+	})()`))
+	if err != nil || !fitsViewport {
+		t.Fatalf("mobile calendar is outside the viewport: %v (%v)", fitsViewport, err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	saveShot("custom-range-mobile")
+	if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](
+		`document.querySelector('.calendar-apply').click()`,
+	)); err != nil {
+		t.Fatalf("apply mobile custom range: %v", err)
+	}
+	if _, err := chromedp.Run(runCtx, chromedp.WaitNotPresent(chromedp.CSS(`.calendar-popover`))); err != nil {
+		t.Fatalf("mobile custom range calendar did not close: %v", err)
+	}
+	chooseRangePreset("最近 24 小时")
+	waitText("页面浏览量")
 	if _, err := chromedp.Run(runCtx, chromedp.EmulateViewport(1440, 1000)); err != nil {
 		t.Fatalf("desktop viewport: %v", err)
 	}
@@ -335,10 +553,12 @@ func TestDashboardRenders(t *testing.T) {
 
 	gotoHash(fmt.Sprintf("#/websites/%s/events", site.ID))
 	waitText("signup")
+	assertLeftAligned(".data-table", "events")
 	saveShot("events")
 
 	gotoHash(fmt.Sprintf("#/websites/%s/sessions", site.ID))
 	waitText("会话")
+	assertLeftAligned(".data-table", "sessions")
 	saveShot("sessions")
 
 	gotoHash(fmt.Sprintf("#/websites/%s/settings", site.ID))
@@ -395,6 +615,12 @@ func TestDashboardRenders(t *testing.T) {
 	if _, err := chromedp.Run(runCtx, chromedp.Click(chromedp.CSS(`.form-actions .btn-ghost`))); err != nil {
 		t.Fatalf("undo timezone change: %v", err)
 	}
+
+	// Instance-wide settings (not the per-site page above) configure GeoIP.
+	gotoHash("#/settings")
+	waitText("IP 归属地")
+	waitText("测试查询")
+	saveShot("system-settings")
 
 	// Scrollbar gutter: a long page and a short page must center the container
 	// at the same x, otherwise switching views shifts the whole layout.

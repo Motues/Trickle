@@ -41,12 +41,14 @@ Trickle is built for personal sites and small teams that want useful traffic ana
   implements its `/api/send` and `/api/batch` protocols.
 - **Optional website IDs.** `data-website-id` can be omitted when the site has a
   domain configured; Trickle resolves the website from the page hostname.
-- **Practical dashboard.** Overview KPIs, trend chart, a visitor world map,
-  realtime visitors, pages/referrers/channels/countries/devices, events,
-  sessions, filters, CSV export, account settings, and a dark theme.
+- **Practical dashboard.** Overview KPIs, trend chart, a flat visitor world map
+  with zoom and pan, realtime visitors, pages/referrers/channels/countries/
+  regions/cities/devices, events, sessions, filters, CSV export, account
+  settings, and a dark theme.
 - **Country data included.** A country-level GeoIP database (DB-IP Lite, CC BY
   4.0) is compiled into the binary, so the map works without mounting anything;
-  point `TRICKLE_GEOIP_DB` at a city database for region and city detail.
+  point `TRICKLE_GEOIP_DB` at a city database, or enable IPinfo / ip-api in
+  **System settings** (off by default) for region and city detail.
 - **Boring deployment.** Multi-arch Docker images, a Compose example, automatic
   migrations on startup, and graceful shutdown with queue draining.
 
@@ -172,6 +174,10 @@ All settings are environment variables; the most important ones are:
 The complete reference, including queue tuning and data lifecycle notes, is in
 [Configuration](docs/en/configuration.md). The Chinese version is
 [配置](docs/zh-CN/configuration.md).
+
+Online geolocation providers (IPinfo, ip-api) are configured from the user
+menu's **System settings** page, not through environment variables; changes
+apply immediately.
 
 ## Deployment notes
 

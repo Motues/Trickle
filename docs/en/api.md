@@ -113,7 +113,69 @@ X-Trickle-Client: dashboard
 - `400` when the new password is shorter than 8 characters.
 - `401` when the current password is wrong.
 
-## 2. Websites
+## 2. Websites and instance settings
+
+### 2.1 Instance settings (GeoIP)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/settings/geoip` | Current geolocation configuration and local database status |
+| PUT | `/api/settings/geoip` | Change the provider or IPinfo token; applies immediately |
+| POST | `/api/settings/geoip/test` | Look up one public IP with the saved configuration |
+
+`GET` returns; the stored token is never included, only whether one exists and
+a masked hint:
+
+```json
+{
+  "provider": "local",
+  "tokenConfigured": false,
+  "tokenHint": "",
+  "localSource": "embedded",
+  "localCityAvailable": false,
+  "updatedAt": 0
+}
+```
+
+- `provider` is `local`, `ipinfo`, or `ipapi`.
+- `localSource` is `embedded` (country only), `file` (a MaxMind file), or
+  `none`.
+- `localCityAvailable` is true when a mounted city database provides region and
+  city. Online lookups are skipped when the local database already answers both.
+
+`PUT` body:
+
+```json
+{"provider":"ipinfo","token":"optional","clearToken":false}
+```
+
+- An omitted or empty `token` keeps the stored token, so the dashboard never has
+  to round-trip the secret.
+- `clearToken=true` removes the token and resets the provider to `local`.
+- `400` for an unknown provider, an IPinfo provider without a token, or a token
+  longer than 512 bytes.
+- The token is stored in the `app_setting` table. Responses only expose
+  `tokenConfigured` and `tokenHint` (for example `••••abcd`).
+
+`POST /api/settings/geoip/test` body `{"ip":"8.8.8.8"}` returns:
+
+```json
+{
+  "ip": "8.8.8.8",
+  "country": "US",
+  "region": "California",
+  "city": "Los Angeles",
+  "source": "local",
+  "latencyMs": 3
+}
+```
+
+- `source` is `local`, `ipinfo`, or `ipapi`.
+- `400` when the IP is malformed or not public.
+- `502` when the configured provider fails; the message never contains the
+  token.
+
+### 2.2 Websites
 
 | Method | Path | Description |
 |---|---|---|

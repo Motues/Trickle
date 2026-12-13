@@ -14,6 +14,7 @@ import OverviewView from './views/OverviewView.vue'
 import RealtimeView from './views/RealtimeView.vue'
 import SessionsView from './views/SessionsView.vue'
 import SettingsView from './views/SettingsView.vue'
+import SystemSettingsView from './views/SystemSettingsView.vue'
 import WebsitesView from './views/WebsitesView.vue'
 
 const route = useRoute()
@@ -36,6 +37,8 @@ const currentView = computed(() => {
       return SettingsView
     case 'account':
       return AccountView
+    case 'system-settings':
+      return SystemSettingsView
     default:
       return NotFoundView
   }

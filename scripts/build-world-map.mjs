@@ -1,13 +1,17 @@
 #!/usr/bin/env node
-// Builds web/src/assets/world-map.ts: country outlines projected with Robinson,
-// clipped to 84°N..56°S, simplified with Ramer–Douglas–Peucker and normalised to
-// a 1000-unit-wide viewBox.
+// Builds web/src/assets/world-map.ts: country outlines projected with a plain
+// equirectangular projection (a rectangular plane, no curved graticule),
+// clipped to 84°N..56°S, simplified with Ramer–Douglas–Peucker and normalised
+// to a 1000-unit-wide viewBox.
 //
 //   node scripts/build-world-map.mjs
 //
 // Source: Natural Earth 110m admin-0 countries (public domain).
 // Singapore, Hong Kong and Macao are absent from the 110m layer (too small), so
 // those three features are read from Natural Earth 50m as a supplement.
+//
+// Set WORLD_MAP_110M / WORLD_MAP_50M to local GeoJSON paths to regenerate
+// offline, for example behind a proxy that blocks Node's HTTPS client.
 //
 // No dependencies outside Node's standard library.
 
@@ -23,6 +27,8 @@ const SOURCE_110M =
   'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson'
 const SOURCE_50M =
   'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson'
+const LOCAL_110M = process.env.WORLD_MAP_110M || ''
+const LOCAL_50M = process.env.WORLD_MAP_50M || ''
 
 const VIEWBOX_WIDTH = 1000
 const LAT_NORTH = 84
@@ -59,22 +65,6 @@ const REQUIRED_CODES = [
   'GR', 'IE', 'IS', 'CZ', 'HU', 'RO', 'BG', 'RS', 'HR', 'SI', 'SK', 'LT', 'LV', 'EE',
   'BY', 'KZ', 'PK', 'BD', 'LK', 'NP', 'MM', 'KH', 'LA', 'MN', 'TW', 'HK', 'MO',
 ]
-
-// Standard Robinson projection table, 5° steps from the equator to the pole.
-// X is the length coefficient, Y the distance-from-equator coefficient.
-const ROBINSON_LAT = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90]
-const ROBINSON_X = [
-  1.0, 0.9986, 0.9954, 0.99, 0.9822, 0.973, 0.96, 0.9427, 0.9216, 0.8962,
-  0.8679, 0.835, 0.7986, 0.7597, 0.7186, 0.6732, 0.6213, 0.5722, 0.5322,
-]
-const ROBINSON_Y = [
-  0.0, 0.062, 0.124, 0.186, 0.248, 0.31, 0.372, 0.434, 0.4958, 0.5571,
-  0.6176, 0.6769, 0.7346, 0.7903, 0.8435, 0.8936, 0.9394, 0.9761, 1.0,
-]
-// PROJ's Robinson normalisation constants; together they give the familiar
-// ~1.97:1 world aspect ratio.
-const ROBINSON_X_SCALE = 0.8487
-const ROBINSON_Y_SCALE = 1.3523
 
 const log = message => process.stdout.write(`[world-map] ${message}\n`)
 
@@ -132,17 +122,11 @@ async function downloadWithRetry(url, attempts = 3) {
   throw lastError
 }
 
+// Equirectangular (plate carrée): longitude maps linearly to x and latitude
+// linearly to y. The result is a flat rectangle rather than the curved outline
+// of a pseudocylindrical projection; the dashboard adds zoom/pan on top.
 function project(lon, lat) {
-  const absLat = Math.min(Math.abs(lat), 90)
-  let index = Math.min(Math.floor(absLat / 5), ROBINSON_LAT.length - 2)
-  if (index < 0) index = 0
-  const t = (absLat - ROBINSON_LAT[index]) / 5
-  const xCoefficient = ROBINSON_X[index] + (ROBINSON_X[index + 1] - ROBINSON_X[index]) * t
-  const yCoefficient = ROBINSON_Y[index] + (ROBINSON_Y[index + 1] - ROBINSON_Y[index]) * t
-  return [
-    ROBINSON_X_SCALE * ((lon * Math.PI) / 180) * xCoefficient,
-    ROBINSON_Y_SCALE * yCoefficient * Math.sign(lat),
-  ]
+  return [(lon * Math.PI) / 180, (Math.max(-90, Math.min(90, lat)) * Math.PI) / 180]
 }
 
 function samePoint(a, b) {
@@ -535,16 +519,23 @@ function validateOutput(tsSource) {
 }
 
 async function main() {
-  log(`downloading ${SOURCE_110M}`)
-  const source110m = JSON.parse(await downloadWithRetry(SOURCE_110M))
+  log(LOCAL_110M ? `reading ${LOCAL_110M}` : `downloading ${SOURCE_110M}`)
+  const source110m = JSON.parse(
+    LOCAL_110M ? readFileSync(LOCAL_110M, 'utf8') : await downloadWithRetry(SOURCE_110M),
+  )
   if (!Array.isArray(source110m.features)) throw new Error('110m source has no features array')
 
   for (const feature of source110m.features) collectFeature(feature, 'ne_110m')
 
   const missingSupplement = SUPPLEMENT_CODES.filter(code => !countries.has(code))
   if (missingSupplement.length) {
-    log(`110m layer omits ${missingSupplement.join(', ')}; downloading ${SOURCE_50M}`)
-    const source50m = JSON.parse(await downloadWithRetry(SOURCE_50M))
+    log(
+      `110m layer omits ${missingSupplement.join(', ')}; ` +
+        (LOCAL_50M ? `reading ${LOCAL_50M}` : `downloading ${SOURCE_50M}`),
+    )
+    const source50m = JSON.parse(
+      LOCAL_50M ? readFileSync(LOCAL_50M, 'utf8') : await downloadWithRetry(SOURCE_50M),
+    )
     if (!Array.isArray(source50m.features)) throw new Error('50m source has no features array')
     addSupplementalFeatures(source50m.features, new Set(missingSupplement))
     const stillMissing = missingSupplement.filter(code => !countries.has(code))
