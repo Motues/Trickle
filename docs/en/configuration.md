@@ -22,6 +22,7 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_IGNORE_LOCALHOST` | `false` | Drop events from loopback and private source addresses. |
 | `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format database (`.mmdb`) for region/city data. |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary. |
+| `TRICKLE_GEOIP_DIR` | `geoip/` next to the database | Where the city database downloaded from the settings page is stored. |
 | `TRICKLE_QUEUE_SIZE` | `8192` | Maximum number of events waiting for the writer. |
 | `TRICKLE_BATCH_SIZE` | `512` | Maximum events per SQLite transaction. Must not exceed the queue size. |
 | `TRICKLE_FLUSH_INTERVAL` | `250ms` | Maximum time before a partial batch is committed. |
@@ -133,11 +134,56 @@ DB-IP Lite is licensed CC BY 4.0. Its attribution is recorded in `NOTICE.md`,
 which ships with the container and release archives; follow the same requirement
 if you redistribute the data.
 
+### Settings page: local city database
+
+Top bar → **System settings** → **Local city database** downloads DB-IP Lite City
+(about 60 MB, no token) and mounts it automatically. A `.mmdb` or `.mmdb.gz` file
+can be uploaded instead, which suits servers without outbound access. Mounting is
+hot: sessions collected afterwards carry region and city immediately, and the
+database survives a restart. Historical rows are never backfilled.
+
+- The index on the right splits the page into **IP geolocation**, **Local city
+  database**, and **Test lookup**, at `#/settings/provider`, `#/settings/local`,
+  and `#/settings/test`.
+- Opening the page probes the newest published release in the background (the
+  answer is cached for 15 minutes). When the mounted copy is already the newest
+  month the button reads "Already up to date" instead of downloading the archive
+  again; a separate "Download again" button remains for repairs.
+- An interrupted download is resumed: the next attempt continues with an HTTP
+  range request from the bytes already on disk, and the page shows how much is
+  there.
+- The file lives in `TRICKLE_GEOIP_DIR` (default `geoip/` next to `data.db`) and
+  is always named `dbip-city-lite.mmdb`; downloads write a `.part` file (with a
+  `.part.json` record naming the release and its ETag) and replace the final file
+  atomically.
+- Startup precedence: `TRICKLE_GEOIP_DB` > the managed download > the embedded
+  country database. Only the managed copy can be removed from the settings page.
+- The default download source is
+  `https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz`; the
+  "Advanced: release and download source" fields accept an explicit month and a
+  mirror, and the template must contain `{month}`.
+- Offline uploads accept a file dropped onto the dashed area or picked with the
+  keyboard; the chosen file shows its name and size, and the upload reports
+  progress with a cancel button.
+- Progress, file size, the database build time, and the installed/latest release
+  are shown in the same block; removing the copy falls back to the embedded
+  country database.
+
+Mount the directory as a volume in containers, otherwise a rebuilt container has
+to download the database again:
+
+```yaml
+volumes:
+  - ./data:/data          # data.db and geoip/ both live here
+environment:
+  TRICKLE_DB: /data/data.db
+  # TRICKLE_GEOIP_DIR: /data/geoip
+```
+
 ### System settings: online geolocation
 
-The user menu's **System settings** page configures the instance-wide
-geolocation source without environment variables. Changes apply immediately to
-every website:
+The top bar's **System settings** page configures the instance-wide geolocation
+source without environment variables. Changes apply immediately to every website:
 
 - **Local database** (default): the embedded DB-IP country database. When
   `TRICKLE_GEOIP_DB` points at a city database, its region and city values are

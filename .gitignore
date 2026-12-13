@@ -7,6 +7,9 @@
 *.db-wal
 *.db-shm
 
+# city database downloaded from the settings page
+/geoip/
+
 # backups
 /backups/
 

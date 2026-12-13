@@ -105,9 +105,27 @@ func (c *Collector) ConfigureGeo(provider, token string) {
 // HTTP layer can render the settings page.
 func (c *Collector) GeoStatus() GeoStatus {
 	if c == nil || c.geo == nil {
-		return GeoStatus{LocalSource: "none", Provider: GeoProviderLocal}
+		return GeoStatus{LocalSource: GeoSourceNone, Provider: GeoProviderLocal}
 	}
 	return c.geo.Status()
+}
+
+// SetLocalGeo swaps the local database at runtime, e.g. after the settings page
+// installed a city database. It is the hot-swap half of the managed database
+// library, which only knows the Collector through this interface.
+func (c *Collector) SetLocalGeo(geo *Geo) {
+	if c == nil || c.geo == nil {
+		return
+	}
+	c.geo.SetLocal(geo)
+}
+
+// LocalGeoStatus reports the local database currently in use.
+func (c *Collector) LocalGeoStatus() GeoLocalStatus {
+	if c == nil || c.geo == nil {
+		return GeoLocalStatus{Source: GeoSourceNone}
+	}
+	return c.geo.LocalStatus()
 }
 
 // TestGeo runs a settings test lookup. Unlike the collection path it bypasses

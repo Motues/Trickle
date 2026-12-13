@@ -44,6 +44,11 @@ MIT license above.
 `internal/collect/data/dbip-country-lite.mmdb.gz` is a copy of the DB-IP Lite
 country database, embedded in the binary at build time.
 
+The optional city database that the settings page downloads
+(`dbip-city-lite-YYYY-MM.mmdb.gz`, stored under `TRICKLE_GEOIP_DIR`) is the same
+DB-IP Lite City product. It is not distributed with Trickle; each instance
+downloads it directly from DB-IP.
+
 > IP Geolocation by DB-IP (<https://db-ip.com>)
 
 DB-IP Lite is licensed under the Creative Commons Attribution 4.0 International
@@ -53,6 +58,11 @@ refreshed with `scripts/fetch-geoip.mjs`; see `docs/en/configuration.md`.
 ## World map geometry
 
 `web/src/assets/world-map.ts` is generated from Natural Earth
-`ne_110m_admin_0_countries` by `scripts/build-world-map.mjs`, projected and
-simplified for the dashboard. Natural Earth data is in the public domain:
+`ne_110m_admin_0_countries` (with `ne_50m_admin_0_countries` for Singapore, Hong
+Kong, and Macao) by `scripts/build-world-map.mjs`, projected with the Miller
+cylindrical projection and simplified for the dashboard. The South China Sea
+nine-dash line comes from Natural Earth's
+`ne_10m_admin_0_boundary_lines_maritime_indicator_chn` layer, and the Paracel /
+Spratly groups and Scarborough Reef markers are derived from
+`ne_10m_admin_0_countries`. Natural Earth data is in the public domain:
 <https://www.naturalearthdata.com/about/terms-of-use/>.

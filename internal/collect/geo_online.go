@@ -54,12 +54,30 @@ type GeoStatus struct {
 	Provider           string `json:"provider"`
 }
 
+// GeoLocalStatus describes the local database alone. Source is "embedded",
+// "file", "managed" or "none"; Path is empty unless a file is mounted.
+type GeoLocalStatus struct {
+	Source        string `json:"source"`
+	CityAvailable bool   `json:"cityAvailable"`
+	Path          string `json:"path"`
+	DatabaseType  string `json:"databaseType"`
+	BuildTime     int64  `json:"buildTime"`
+}
+
 // geoLocator is the local side of the resolver. It is an interface only so
 // tests can substitute a database with region/city data.
 type geoLocator interface {
 	Lookup(ip string) (country, region, city string)
 	Source() string
 	HasCity() bool
+}
+
+// geoDetailer is optionally implemented by a locator that can describe its
+// file. *Geo implements it; minimal test locators do not have to.
+type geoDetailer interface {
+	Path() string
+	DatabaseType() string
+	BuildTime() int64
 }
 
 // GeoResolver combines the local MaxMind database with an optional online
@@ -73,6 +91,9 @@ type GeoResolver struct {
 	ipinfoEndpoint string
 	ipapiEndpoint  string
 
+	// mu guards provider, online and local. The local database is read while
+	// holding the read lock, and SetLocal swaps it under the write lock, so a
+	// database is never closed while a lookup is still reading from it.
 	mu       sync.RWMutex
 	provider string
 	online   *onlineGeo
@@ -143,7 +164,7 @@ func (r *GeoResolver) Configure(provider, token string) {
 // Status reports the local database source and the active online provider.
 func (r *GeoResolver) Status() GeoStatus {
 	if r == nil {
-		return GeoStatus{LocalSource: "none", Provider: GeoProviderLocal}
+		return GeoStatus{LocalSource: GeoSourceNone, Provider: GeoProviderLocal}
 	}
 	r.mu.RLock()
 	provider := r.provider
@@ -151,12 +172,60 @@ func (r *GeoResolver) Status() GeoStatus {
 	if provider == "" {
 		provider = GeoProviderLocal
 	}
-	status := GeoStatus{Provider: provider, LocalSource: "none"}
-	if r.local != nil {
-		status.LocalSource = r.local.Source()
-		status.LocalCityAvailable = r.local.HasCity()
+	local := r.LocalStatus()
+	return GeoStatus{
+		Provider:           provider,
+		LocalSource:        local.Source,
+		LocalCityAvailable: local.CityAvailable,
+	}
+}
+
+// LocalStatus describes the local database currently mounted in the resolver.
+// Details (path, database type, build time) are reported when the locator can
+// provide them.
+func (r *GeoResolver) LocalStatus() GeoLocalStatus {
+	if r == nil {
+		return GeoLocalStatus{Source: GeoSourceNone}
+	}
+	// The read lock is held for the whole call: HasCity decodes a record from
+	// the reader, which must not be closed underneath it by SetLocal.
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	status := GeoLocalStatus{Source: GeoSourceNone}
+	if r.local == nil {
+		return status
+	}
+	status.Source = r.local.Source()
+	status.CityAvailable = r.local.HasCity()
+	if detail, ok := r.local.(geoDetailer); ok {
+		status.Path = detail.Path()
+		status.DatabaseType = detail.DatabaseType()
+		status.BuildTime = detail.BuildTime()
 	}
 	return status
+}
+
+// SetLocal replaces the local database at runtime, e.g. after the settings page
+// downloaded a city database. The previous locator is closed (when it is a
+// closer) while the write lock is held, so no lookup can still be reading the
+// old reader. A typed-nil *Geo is a valid "no database" locator; a plain nil
+// leaves the resolver without local data.
+func (r *GeoResolver) SetLocal(local geoLocator) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	old := r.local
+	r.local = local
+	if old != nil {
+		if closer, ok := old.(io.Closer); ok {
+			if err := closer.Close(); err != nil && r.log != nil {
+				r.log.Warn("close replaced geoip database", "err", err)
+			}
+		}
+	}
+	r.mu.Unlock()
 }
 
 // Lookup resolves country, region and city. It never fails: tracking continues
@@ -165,11 +234,10 @@ func (r *GeoResolver) Lookup(ip string) (country, region, city string) {
 	if r == nil {
 		return "", "", ""
 	}
-	if r.local != nil {
-		country, region, city = r.local.Lookup(ip)
-	}
-
 	r.mu.RLock()
+	if local := r.local; local != nil {
+		country, region, city = local.Lookup(ip)
+	}
 	online := r.online
 	r.mu.RUnlock()
 	if online == nil {
@@ -210,11 +278,10 @@ func (r *GeoResolver) Fresh(ctx context.Context, ip string) (GeoResult, error) {
 	}
 
 	var country, region, city string
-	if r.local != nil {
-		country, region, city = r.local.Lookup(addr.String())
-	}
-
 	r.mu.RLock()
+	if local := r.local; local != nil {
+		country, region, city = local.Lookup(addr.String())
+	}
 	provider := r.provider
 	online := r.online
 	r.mu.RUnlock()

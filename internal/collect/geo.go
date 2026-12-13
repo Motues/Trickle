@@ -29,7 +29,20 @@ type Geo struct {
 	db *maxminddb.Reader
 	// embedded is true for the compiled-in database. It is informational only.
 	embedded bool
+	// managed is true for a database Trickle downloaded or uploaded itself. It
+	// only changes the reported source, not how lookups work.
+	managed bool
+	// path is the database file, empty for the compiled-in copy.
+	path string
 }
+
+// Database sources reported by Source() and the settings API.
+const (
+	GeoSourceEmbedded = "embedded"
+	GeoSourceFile     = "file"
+	GeoSourceManaged  = "managed"
+	GeoSourceNone     = "none"
+)
 
 type geoRecord struct {
 	Country struct {
@@ -53,7 +66,19 @@ func OpenGeo(path string) (*Geo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("collect: open geoip database %q: %w", path, err)
 	}
-	return &Geo{db: db}, nil
+	return &Geo{db: db, path: path}, nil
+}
+
+// OpenManagedGeo opens a database Trickle downloaded or uploaded itself. It is
+// the same file-backed database as OpenGeo, but lookups are reported as source
+// "managed" so the settings page can tell its own copy from a configured one.
+func OpenManagedGeo(path string) (*Geo, error) {
+	geo, err := OpenGeo(path)
+	if err != nil || geo == nil {
+		return geo, err
+	}
+	geo.managed = true
+	return geo, nil
 }
 
 // OpenEmbeddedGeo opens the country database compiled into the binary. Country
@@ -84,12 +109,40 @@ func (g *Geo) Embedded() bool { return g != nil && g.embedded }
 // It is safe to call on a nil Geo and is surfaced in the settings UI.
 func (g *Geo) Source() string {
 	if g == nil || g.db == nil {
-		return "none"
+		return GeoSourceNone
 	}
-	if g.embedded {
-		return "embedded"
+	switch {
+	case g.embedded:
+		return GeoSourceEmbedded
+	case g.managed:
+		return GeoSourceManaged
 	}
-	return "file"
+	return GeoSourceFile
+}
+
+// Path returns the database file. It is empty for the compiled-in copy.
+func (g *Geo) Path() string {
+	if g == nil {
+		return ""
+	}
+	return g.path
+}
+
+// DatabaseType is the MaxMind database type, e.g. "DBIP-City-Lite". It is empty
+// when no database is loaded.
+func (g *Geo) DatabaseType() string {
+	if g == nil || g.db == nil {
+		return ""
+	}
+	return g.db.Metadata.DatabaseType
+}
+
+// BuildTime is the database build timestamp in Unix seconds, 0 when unknown.
+func (g *Geo) BuildTime() int64 {
+	if g == nil || g.db == nil {
+		return 0
+	}
+	return int64(g.db.Metadata.BuildEpoch)
 }
 
 // HasCity reports whether region and city lookups can be expected to return

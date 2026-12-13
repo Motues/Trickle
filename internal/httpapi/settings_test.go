@@ -1,13 +1,20 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Motues/trickle/internal/collect"
 )
@@ -292,5 +299,487 @@ func TestGeoIPTestOnline(t *testing.T) {
 	}
 	if strings.Contains(string(body), token) {
 		t.Fatalf("error response leaks the token: %s", body)
+	}
+}
+
+// testGeoDatabase returns a real MaxMind database, so the managed database
+// endpoints are exercised with valid bytes instead of mocks.
+func testGeoDatabase(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "collect", "data", "dbip-country-lite.mmdb.gz"))
+	if err != nil {
+		t.Fatalf("read test database: %v", err)
+	}
+	return data
+}
+
+func decodeGeoLocal(t *testing.T, body []byte) collect.GeoLibraryStatus {
+	t.Helper()
+	var status collect.GeoLibraryStatus
+	if err := json.Unmarshal(body, &status); err != nil {
+		t.Fatalf("decode geoip local status: %v (%s)", err, body)
+	}
+	return status
+}
+
+func doMultipart(t *testing.T, client *http.Client, url, field, filename string, data []byte, headers map[string]string) (int, []byte) {
+	t.Helper()
+
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	part, err := writer.CreateFormFile(field, filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, url, &buf)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36")
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read upload response: %v", err)
+	}
+	return resp.StatusCode, body
+}
+
+// waitGeoTask polls the status endpoint until the running task finishes.
+func waitGeoTask(t *testing.T, s *testServer, client *http.Client) collect.GeoLibraryStatus {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		status, _, body := doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local", nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", status, body)
+		}
+		resp := decodeGeoLocal(t, body)
+		switch resp.Download.State {
+		case collect.GeoStateReady, collect.GeoStateFailed:
+			return resp
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for the geoip task")
+	return collect.GeoLibraryStatus{}
+}
+
+// TestGeoIPLocalResponseContract pins the JSON field names the dashboard reads.
+// Decoding into the same struct on both sides would hide a renamed field, so
+// this test inspects the raw object.
+func TestGeoIPLocalResponseContract(t *testing.T) {
+	s := newTestServer(t)
+	client := s.login(t)
+
+	status, _, body := doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []string{
+		"source", "managed", "path", "cityAvailable", "databaseType", "buildTime",
+		"sizeBytes", "urlTemplate", "defaultUrlTemplate",
+		"installedMonth", "latestMonth", "latestCheckedAt", "updateAvailable", "download",
+	}
+	for _, key := range want {
+		if _, ok := raw[key]; !ok {
+			t.Errorf("response is missing %q: %s", key, body)
+		}
+	}
+	if len(raw) != len(want) {
+		t.Errorf("response has unexpected fields: %s", body)
+	}
+
+	download, ok := raw["download"].(map[string]any)
+	if !ok {
+		t.Fatalf("download is not an object: %s", body)
+	}
+	wantDownload := []string{"state", "month", "downloadedBytes", "totalBytes", "startedAt", "finishedAt", "error"}
+	for _, key := range wantDownload {
+		if _, ok := download[key]; !ok {
+			t.Errorf("download is missing %q: %s", key, body)
+		}
+	}
+	if len(download) != len(wantDownload) {
+		t.Errorf("download has unexpected fields: %s", body)
+	}
+}
+
+func TestGeoIPLocalDefaults(t *testing.T) {
+	s := newTestServer(t)
+	client := s.login(t)
+
+	status, _, body := doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+
+	resp := decodeGeoLocal(t, body)
+	if resp.Source != collect.GeoSourceNone {
+		t.Errorf("source = %q", resp.Source)
+	}
+	if resp.Managed || resp.Path != "" || resp.SizeBytes != 0 {
+		t.Errorf("managed state = %+v", resp)
+	}
+	if resp.URLTemplate != collect.DefaultGeoURLTemplate {
+		t.Errorf("urlTemplate = %q", resp.URLTemplate)
+	}
+	if resp.DefaultURLTemplate != collect.DefaultGeoURLTemplate {
+		t.Errorf("defaultUrlTemplate = %q", resp.DefaultURLTemplate)
+	}
+	if resp.Download.State != collect.GeoStateIdle || resp.Download.Month != "" {
+		t.Errorf("download = %+v", resp.Download)
+	}
+	if resp.Download.StartedAt != 0 || resp.Download.FinishedAt != 0 || resp.Download.Error != "" {
+		t.Errorf("download timestamps = %+v", resp.Download)
+	}
+}
+
+func TestGeoIPLocalSourceTemplate(t *testing.T) {
+	s := newTestServer(t)
+	client := s.login(t)
+
+	for _, template := range []string{
+		"ftp://example.com/dbip-{month}.mmdb.gz",
+		"https://example.com/dbip.mmdb.gz",
+		"/relative/{month}.mmdb.gz",
+		"https://example.com/" + strings.Repeat("a", collect.MaxGeoURLTemplateBytes) + "/{month}",
+	} {
+		status, _, body := doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip/local/source",
+			map[string]any{"urlTemplate": template}, csrf())
+		if status != http.StatusBadRequest {
+			t.Errorf("template %q = %d, want 400 (body %s)", template, status, body)
+		}
+	}
+
+	custom := "https://mirror.example.com/dbip-city-lite-{month}.mmdb.gz"
+	status, _, body := doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip/local/source",
+		map[string]any{"urlTemplate": custom}, csrf())
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if resp := decodeGeoLocal(t, body); resp.URLTemplate != custom {
+		t.Errorf("urlTemplate = %q, want %q", resp.URLTemplate, custom)
+	}
+
+	// The override survives a fresh read.
+	_, _, body = doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local", nil, nil)
+	if resp := decodeGeoLocal(t, body); resp.URLTemplate != custom {
+		t.Errorf("stored urlTemplate = %q", resp.URLTemplate)
+	}
+
+	// An empty value restores the default.
+	status, _, body = doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip/local/source",
+		map[string]any{"urlTemplate": ""}, csrf())
+	if status != http.StatusOK {
+		t.Fatalf("reset status = %d, body = %s", status, body)
+	}
+	if resp := decodeGeoLocal(t, body); resp.URLTemplate != collect.DefaultGeoURLTemplate {
+		t.Errorf("urlTemplate after reset = %q", resp.URLTemplate)
+	}
+}
+
+func TestGeoIPLocalDownloadRejectsInvalidMonth(t *testing.T) {
+	s := newTestServer(t)
+	client := s.login(t)
+
+	for _, month := range []string{"2026-13", "2026/12", "december", "2026-12-01"} {
+		status, _, body := doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+			map[string]any{"month": month}, csrf())
+		if status != http.StatusBadRequest {
+			t.Errorf("month %q = %d, want 400 (body %s)", month, status, body)
+		}
+	}
+
+	// Nothing was started.
+	_, _, body := doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local", nil, nil)
+	if resp := decodeGeoLocal(t, body); resp.Download.State != collect.GeoStateIdle {
+		t.Errorf("state = %q, want idle", resp.Download.State)
+	}
+}
+
+func TestGeoIPLocalDownloadStartsAndRejectsDuplicate(t *testing.T) {
+	payload := testGeoDatabase(t)
+	release := make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(api.Close)
+
+	s := newTestServer(t)
+	client := s.login(t)
+
+	status, _, body := doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip/local/source",
+		map[string]any{"urlTemplate": api.URL + "/dbip-city-lite-{month}.mmdb.gz"}, csrf())
+	if status != http.StatusOK {
+		t.Fatalf("PUT source = %d, body = %s", status, body)
+	}
+
+	status, _, body = doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		map[string]any{"month": "2026-12"}, csrf())
+	if status != http.StatusAccepted {
+		t.Fatalf("POST download = %d, want 202 (body %s)", status, body)
+	}
+	if resp := decodeGeoLocal(t, body); resp.Download.State != collect.GeoStateDownloading {
+		t.Errorf("state = %q, want downloading", resp.Download.State)
+	}
+
+	status, _, body = doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		nil, csrf())
+	if status != http.StatusConflict {
+		t.Fatalf("second POST download = %d, want 409 (body %s)", status, body)
+	}
+
+	close(release)
+	resp := waitGeoTask(t, s, client)
+	if resp.Download.State != collect.GeoStateReady {
+		t.Fatalf("state = %q (%s)", resp.Download.State, resp.Download.Error)
+	}
+	if !resp.Managed || resp.Source != collect.GeoSourceManaged {
+		t.Errorf("status after download = %+v", resp)
+	}
+	if resp.Path == "" || resp.SizeBytes == 0 {
+		t.Errorf("installed database = %+v", resp)
+	}
+	if resp.Download.Month != "2026-12" {
+		t.Errorf("month = %q", resp.Download.Month)
+	}
+
+	// Release the mapped database before the temporary directory is removed;
+	// Windows refuses to delete a file that is still mapped.
+	if status, _, body := doClientJSON(t, client, http.MethodPost,
+		s.ts.URL+"/api/settings/geoip/local/remove", nil, csrf()); status != http.StatusOK {
+		t.Fatalf("remove = %d, want 200 (body %s)", status, body)
+	}
+}
+
+func TestGeoIPLocalUploadAndRemove(t *testing.T) {
+	s := newTestServer(t)
+	client := s.login(t)
+
+	// An invalid database is rejected without touching the live one.
+	status, body := doMultipart(t, client, s.ts.URL+"/api/settings/geoip/local/upload",
+		"file", "geoip.mmdb", []byte("not a database"), csrf())
+	if status != http.StatusBadRequest {
+		t.Fatalf("invalid upload = %d, want 400 (body %s)", status, body)
+	}
+
+	// A missing file field is a client error too.
+	status, body = doMultipart(t, client, s.ts.URL+"/api/settings/geoip/local/upload",
+		"upload", "geoip.mmdb", testGeoDatabase(t), csrf())
+	if status != http.StatusBadRequest {
+		t.Fatalf("missing field = %d, want 400 (body %s)", status, body)
+	}
+
+	// A real database is installed and hot-swapped in.
+	status, body = doMultipart(t, client, s.ts.URL+"/api/settings/geoip/local/upload",
+		"file", "geoip.mmdb.gz", testGeoDatabase(t), csrf())
+	if status != http.StatusOK {
+		t.Fatalf("upload = %d, want 200 (body %s)", status, body)
+	}
+	resp := decodeGeoLocal(t, body)
+	if !resp.Managed || resp.Source != collect.GeoSourceManaged {
+		t.Fatalf("status after upload = %+v", resp)
+	}
+	if resp.Download.State != collect.GeoStateReady {
+		t.Errorf("state = %q", resp.Download.State)
+	}
+	path := resp.Path
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("installed database missing: %v", err)
+	}
+
+	// Removing it falls back to no local database (the test configuration has
+	// no embedded or configured file).
+	status, _, body = doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/remove", nil, csrf())
+	if status != http.StatusOK {
+		t.Fatalf("remove = %d, want 200 (body %s)", status, body)
+	}
+	resp = decodeGeoLocal(t, body)
+	if resp.Managed || resp.Path != "" || resp.Source != collect.GeoSourceNone {
+		t.Errorf("status after remove = %+v", resp)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("managed database still exists (err = %v)", err)
+	}
+	if resp.Download.State != collect.GeoStateIdle {
+		t.Errorf("state after remove = %q", resp.Download.State)
+	}
+}
+
+func TestGeoIPLocalUploadTooLarge(t *testing.T) {
+	original := maxGeoUploadBody
+	maxGeoUploadBody = 1024
+	t.Cleanup(func() { maxGeoUploadBody = original })
+
+	s := newTestServer(t)
+	client := s.login(t)
+
+	status, body := doMultipart(t, client, s.ts.URL+"/api/settings/geoip/local/upload",
+		"file", "geoip.mmdb.gz", testGeoDatabase(t), csrf())
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload = %d, want 413 (body %s)", status, body)
+	}
+}
+
+func TestGeoIPLocalRequiresAuth(t *testing.T) {
+	s := newTestServer(t)
+
+	status, _, _ := doJSON(t, http.MethodGet, s.ts.URL+"/api/settings/geoip/local", nil, nil)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("GET without login = %d, want 401", status)
+	}
+	status, _, _ = doJSON(t, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		map[string]any{}, csrf())
+	if status != http.StatusUnauthorized {
+		t.Fatalf("POST without login = %d, want 401", status)
+	}
+	status, _, _ = doJSON(t, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		map[string]any{}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("POST without client header = %d, want 403", status)
+	}
+}
+
+// TestGeoIPLocalLatestRelease covers the version check the settings page runs on
+// load: one HEAD probe per month, cached afterwards, refreshed on demand.
+func TestGeoIPLocalLatestRelease(t *testing.T) {
+	payload := testGeoDatabase(t)
+	published := time.Now().UTC().AddDate(0, -1, 0).Format("2006-01")
+
+	var probes atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes.Add(1)
+		if !strings.Contains(filepath.Base(r.URL.Path), published) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(api.Close)
+
+	s := newTestServer(t)
+	client := s.login(t)
+	if status, _, body := doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip/local/source",
+		map[string]any{"urlTemplate": api.URL + "/dbip-city-lite-{month}.mmdb.gz"}, csrf()); status != http.StatusOK {
+		t.Fatalf("PUT source = %d, body = %s", status, body)
+	}
+
+	status, _, body := doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local/latest", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET latest = %d, body = %s", status, body)
+	}
+	resp := decodeGeoLocal(t, body)
+	if resp.LatestMonth != published {
+		t.Errorf("latestMonth = %q, want %q", resp.LatestMonth, published)
+	}
+	if resp.LatestCheckedAt == 0 {
+		t.Error("latestCheckedAt was not recorded")
+	}
+	if resp.UpdateAvailable {
+		t.Error("update offered although nothing is installed")
+	}
+	first := probes.Load()
+	if first == 0 {
+		t.Fatal("the check did not probe the host")
+	}
+
+	// A second load reuses the cached answer.
+	doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local/latest", nil, nil)
+	if got := probes.Load(); got != first {
+		t.Errorf("cached check sent %d extra probes", got-first)
+	}
+
+	// refresh=1 is what the "check again" button sends.
+	doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/settings/geoip/local/latest?refresh=1", nil, nil)
+	if got := probes.Load(); got <= first {
+		t.Error("refreshed check did not probe the host")
+	}
+}
+
+// TestGeoIPLocalDownloadSkipsCurrentRelease pins the "already up to date"
+// answer, including the machine-readable code, and the force override.
+func TestGeoIPLocalDownloadSkipsCurrentRelease(t *testing.T) {
+	payload := testGeoDatabase(t)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(api.Close)
+
+	s := newTestServer(t)
+	client := s.login(t)
+	if status, _, body := doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip/local/source",
+		map[string]any{"urlTemplate": api.URL + "/dbip-city-lite-{month}.mmdb.gz"}, csrf()); status != http.StatusOK {
+		t.Fatalf("PUT source = %d, body = %s", status, body)
+	}
+
+	month := time.Now().UTC().Format("2006-01")
+	if status, _, body := doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		map[string]any{"month": month}, csrf()); status != http.StatusAccepted {
+		t.Fatalf("POST download = %d, body = %s", status, body)
+	}
+	if resp := waitGeoTask(t, s, client); resp.Download.State != collect.GeoStateReady {
+		t.Fatalf("state = %q (%s)", resp.Download.State, resp.Download.Error)
+	}
+
+	status, _, body := doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		map[string]any{}, csrf())
+	if status != http.StatusConflict {
+		t.Fatalf("POST download of the current release = %d, want 409 (body %s)", status, body)
+	}
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if envelope.Error.Code != "geo_already_current" {
+		t.Errorf("error code = %q, want geo_already_current", envelope.Error.Code)
+	}
+
+	// force re-downloads, for a repair or an explicit re-install.
+	status, _, body = doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/settings/geoip/local/download",
+		map[string]any{"force": true}, csrf())
+	if status != http.StatusAccepted {
+		t.Fatalf("forced POST download = %d, want 202 (body %s)", status, body)
+	}
+	if resp := waitGeoTask(t, s, client); resp.Download.State != collect.GeoStateReady {
+		t.Fatalf("forced state = %q (%s)", resp.Download.State, resp.Download.Error)
+	}
+
+	// Release the mapped database before the temporary directory goes away:
+	// Windows keeps an open map from being deleted.
+	if status, _, body := doClientJSON(t, client, http.MethodPost,
+		s.ts.URL+"/api/settings/geoip/local/remove", nil, csrf()); status != http.StatusOK {
+		t.Fatalf("POST remove = %d, body = %s", status, body)
 	}
 }

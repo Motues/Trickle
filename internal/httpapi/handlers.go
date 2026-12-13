@@ -218,8 +218,14 @@ type errorBody struct {
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
+	writeErrorCode(w, status, strconv.Itoa(status), message)
+}
+
+// writeErrorCode is writeError with a stable machine-readable code, for the few
+// errors a client has to tell apart within one status class.
+func writeErrorCode(w http.ResponseWriter, status int, code, message string) {
 	var body errorBody
-	body.Error.Code = strconv.Itoa(status)
+	body.Error.Code = code
 	body.Error.Message = message
 	writeJSONStatus(w, status, body)
 }

@@ -122,6 +122,12 @@ X-Trickle-Client: dashboard
 | GET | `/api/settings/geoip` | Current geolocation configuration and local database status |
 | PUT | `/api/settings/geoip` | Change the provider or IPinfo token; applies immediately |
 | POST | `/api/settings/geoip/test` | Look up one public IP with the saved configuration |
+| GET | `/api/settings/geoip/local` | Local database state, download progress, and source template |
+| GET | `/api/settings/geoip/local/latest` | Probe the newest published release (`refresh=1` skips the cache) |
+| PUT | `/api/settings/geoip/local/source` | Change the download source template |
+| POST | `/api/settings/geoip/local/download` | Download and mount a city database (asynchronous, resumable) |
+| POST | `/api/settings/geoip/local/upload` | Upload a MaxMind file and mount it (`multipart/form-data`) |
+| POST | `/api/settings/geoip/local/remove` | Remove the managed city database and fall back to the built-in one |
 
 `GET` returns; the stored token is never included, only whether one exists and
 a masked hint:
@@ -174,6 +180,86 @@ a masked hint:
 - `400` when the IP is malformed or not public.
 - `502` when the configured provider fails; the message never contains the
   token.
+
+#### Local city database
+
+`GET /api/settings/geoip/local` reports the database actually mounted, including
+the state of the background download job:
+
+```json
+{
+  "source": "managed",
+  "managed": true,
+  "path": "/var/lib/trickle/geoip/dbip-city-lite.mmdb",
+  "cityAvailable": true,
+  "databaseType": "DBIP-City-Lite",
+  "buildTime": 1764547200,
+  "sizeBytes": 191234567,
+  "urlTemplate": "https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz",
+  "defaultUrlTemplate": "https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz",
+  "installedMonth": "2026-12",
+  "latestMonth": "2027-01",
+  "latestCheckedAt": 1766188800,
+  "updateAvailable": true,
+  "resume": { "month": "2027-01", "bytes": 31457280, "totalBytes": 59488534 },
+  "download": {
+    "state": "idle",
+    "month": "",
+    "downloadedBytes": 0,
+    "totalBytes": 0,
+    "startedAt": 0,
+    "finishedAt": 0,
+    "error": ""
+  }
+}
+```
+
+- `source` is `embedded` (compiled-in countries), `file` (`TRICKLE_GEOIP_DB`),
+  `managed` (downloaded or uploaded here), or `none`.
+- `managed=true` marks a database this instance can remove; `file` requires an
+  environment change instead.
+- `buildTime` and `sizeBytes` come from the database metadata and are `0` when
+  unknown.
+- `installedMonth` is the release month of the managed copy (empty when it was
+  uploaded). `latestMonth` is the newest published release found by the last
+  check, and `updateAvailable` reports that the installed copy is older.
+- `resume` only appears while an interrupted download can be continued: `bytes`
+  is on disk, `totalBytes` is the archive size.
+- `download.state` is `idle`, `downloading`, `validating`, `ready`, or `failed`.
+  Poll this endpoint while downloading; `totalBytes=0` means the server did not
+  announce a length.
+
+`GET /api/settings/geoip/local/latest` probes for the newest published release
+(HEAD, walking back at most three months from the current one) and caches the
+answer for 15 minutes. It returns the same structure as the status endpoint plus
+`latestMonth`, `latestCheckedAt`, and `latestError`. `?refresh=1` ignores the
+cache. A failed probe still answers `200` and reports the reason in
+`latestError`; the plain status endpoint never touches the network.
+
+`PUT /api/settings/geoip/local/source` body `{"urlTemplate":"https://.../{month}.mmdb.gz"}`:
+the template must contain `{month}`, only `http`/`https` is accepted, and it is
+capped at 512 bytes. An empty string restores the default.
+
+`POST /api/settings/geoip/local/download` body `{"month":"2026-12","force":false}`
+(both fields optional): a missing release falls back to the most recent available
+month. Returns `202` with the structure above and `download.state=downloading`.
+
+- With `month` omitted, an already mounted release answers `409` with
+  `{"error":{"code":"geo_already_current"}}` instead of downloading 60 MB again.
+- `force=true` skips that check and downloads anyway (repair or explicit
+  re-install).
+- An interrupted download keeps its `.part` file plus the `.part.json` record
+  next to it; the next attempt continues with a `Range` request, and starts over
+  when the server ignores ranges or the release was republished.
+- `409` while another download is running (code `409`).
+- `400` when `month` is not `YYYY-MM`.
+
+`POST /api/settings/geoip/local/upload` takes `multipart/form-data` with a `file`
+field, accepts `.mmdb` and `.mmdb.gz`, caps the upload at 512 MB, and mounts the
+database as soon as it validates.
+
+`POST /api/settings/geoip/local/remove` deletes the managed file and falls back
+to the built-in database (or to `TRICKLE_GEOIP_DB` when it is configured).
 
 ### 2.2 Websites
 

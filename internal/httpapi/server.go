@@ -58,8 +58,11 @@ type Server struct {
 	ingestLimit *tokenLimiter
 	// inflight bounds concurrent collection requests. Nil disables the cap.
 	inflight chan struct{}
-	web      fs.FS
-	handler  http.Handler
+	// geoLib owns the city database downloaded or uploaded from the settings
+	// page.
+	geoLib  *collect.GeoLibrary
+	web     fs.FS
+	handler http.Handler
 }
 
 // New builds the router.
@@ -82,6 +85,17 @@ func New(deps Deps) *Server {
 	if deps.Config.MaxInflight > 0 {
 		s.inflight = make(chan struct{}, deps.Config.MaxInflight)
 	}
+	// The managed database lives next to the SQLite file unless configured
+	// elsewhere. Building the library here keeps the collector the only party
+	// that swaps the live database.
+	s.geoLib = collect.NewGeoLibrary(collect.GeoLibraryOptions{
+		Dir:          deps.Config.GeoIPStorageDir(),
+		Store:        deps.Store,
+		Swapper:      deps.Collector,
+		FallbackFile: deps.Config.GeoIPDB,
+		Embedded:     deps.Config.GeoIPEmbedded,
+		Logger:       deps.Logger,
+	})
 	s.handler = s.routes()
 	return s
 }
@@ -120,6 +134,13 @@ func (s *Server) routes() http.Handler {
 			r.Get("/settings/geoip", s.handleGetGeoIPSettings)
 			r.Put("/settings/geoip", s.handleUpdateGeoIPSettings)
 			r.Post("/settings/geoip/test", s.handleTestGeoIP)
+
+			r.Get("/settings/geoip/local", s.handleGetLocalGeo)
+			r.Get("/settings/geoip/local/latest", s.handleCheckLocalGeoLatest)
+			r.Put("/settings/geoip/local/source", s.handleUpdateLocalGeoSource)
+			r.Post("/settings/geoip/local/download", s.handleDownloadLocalGeo)
+			r.Post("/settings/geoip/local/upload", s.handleUploadLocalGeo)
+			r.Post("/settings/geoip/local/remove", s.handleRemoveLocalGeo)
 
 			r.Get("/websites", s.handleListWebsites)
 			r.Post("/websites", s.handleCreateWebsite)

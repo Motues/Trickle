@@ -21,6 +21,7 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_IGNORE_LOCALHOST` | `false` | 丢弃来自环回/私有地址的事件。 |
 | `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式数据库（`.mmdb`），用于补充地区与城市。 |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库。 |
+| `TRICKLE_GEOIP_DIR` | 数据库同目录的 `geoip/` | 设置页下载/上传的城市库存放目录。 |
 | `TRICKLE_QUEUE_SIZE` | `8192` | 等待写入的事件队列上限。 |
 | `TRICKLE_BATCH_SIZE` | `512` | 单个 SQLite 事务最多写入的事件数，不能大于队列长度。 |
 | `TRICKLE_FLUSH_INTERVAL` | `250ms` | 未满批次最长等待多久后提交。 |
@@ -115,13 +116,48 @@ node scripts/fetch-geoip.mjs   # 当月，或 --month 2026-11
 make build                     # 重新编译，让 //go:embed 生效
 ```
 
+### 设置页：本地城市库
+
+顶栏 → **系统设置** → **本地城市库** 可以一键下载 DB-IP Lite City（约 60 MB，
+无需 token）并自动挂载，也可以上传已有的 `.mmdb` / `.mmdb.gz` 文件，适用于服务器
+无法访问外网的部署。挂载是热生效的：之后采集的会话立即带上省市，重启后仍然有效；
+已有历史数据不会回填。
+
+- 设置页右侧目录把「IP 归属地 / 本地城市库 / 测试查询」拆成三个子页面，地址分别是
+  `#/settings/provider`、`#/settings/local`、`#/settings/test`，可以直接收藏或分享。
+- 打开页面时会后台探测最新发布版本（结果缓存 15 分钟）；本地已是最新月份时按钮变成
+  「已是最新版本」，不会重复下载整包，只保留一个「重新下载」用于修复。
+- 下载中断（网络断开、进程退出）不会从零开始：下一次点「继续下载」会用 HTTP Range
+  从已下载的位置续传，界面同时显示已落盘的字节数。
+- 文件保存在 `TRICKLE_GEOIP_DIR`（默认 `<data.db 所在目录>/geoip/`），文件名固定为
+  `dbip-city-lite.mmdb`，下载过程先写 `.part`（同名 `.part.json` 记录版本与 ETag）
+  再原子替换。
+- 启动优先级：`TRICKLE_GEOIP_DB` > 设置页托管库 > 内置国家库。设置页只能移除托管
+  库；`TRICKLE_GEOIP_DB` 指定的文件仍需改环境变量。
+- 下载源默认 `https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz`，
+  在「高级：指定版本与下载源」里可以改成镜像地址；模板必须包含 `{month}`。
+- 离线挂载支持点击或直接把文件拖到虚线区域，选择后显示文件名与大小，上传时显示
+  进度条并可取消。
+- 下载进度、文件大小、数据库构建时间、当前/最新版本都在同一区块展示；移除后回退到
+  内置国家库。
+
+容器部署时请把这个目录挂成持久卷，否则重建容器后需要重新下载：
+
+```yaml
+volumes:
+  - ./data:/data          # data.db 与 geoip/ 都在这里
+environment:
+  TRICKLE_DB: /data/data.db
+  # TRICKLE_GEOIP_DIR: /data/geoip
+```
+
 DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发的 `NOTICE.md` 中；
 转发该数据时请遵守同样的署名要求。
 
 ### 设置页：在线 IP 归属地
 
-仪表盘右上角用户菜单 → **系统设置** 可以配置实例级的 IP 归属地来源，不需要环境
-变量。保存后立即生效，适用于所有站点：
+仪表盘顶栏 → **系统设置** 可以配置实例级的 IP 归属地来源，不需要环境变量。保存后
+立即生效，适用于所有站点：
 
 - **本地数据库**：默认选项。内置 DB-IP 国家库；`TRICKLE_GEOIP_DB` 指向城市库时
   优先使用本地省市，不会发起外部请求。

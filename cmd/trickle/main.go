@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -130,6 +131,15 @@ func run() error {
 		return err
 	}
 
+	// The managed city database directory must exist before the settings page
+	// can offer a download; a failure is not fatal, the download reports it.
+	if err := os.MkdirAll(cfg.GeoIPStorageDir(), 0o755); err != nil {
+		logger.Warn("create geoip directory; city database downloads will fail",
+			"dir", cfg.GeoIPStorageDir(),
+			"err", err,
+		)
+	}
+
 	geo := openGeo(logger, cfg)
 	defer func() {
 		if err := geo.Close(); err != nil {
@@ -229,18 +239,43 @@ func run() error {
 // so a short value must fail loudly instead of silently weakening every token.
 const minSecretBytes = 32
 
-// openGeo prefers an explicitly configured MaxMind file and falls back to the
+// openGeo picks the local database. The priority is the explicitly configured
+// MaxMind file, then the city database the settings page installed, then the
 // country database compiled into the binary. Geolocation is optional: a broken
 // database is logged and collection continues without it.
 func openGeo(logger *slog.Logger, cfg config.Config) *collect.Geo {
 	if cfg.GeoIPDB != "" {
 		geo, err := collect.OpenGeo(cfg.GeoIPDB)
 		if err == nil {
-			logger.Info("geoip enabled", "source", "file", "path", cfg.GeoIPDB)
+			logger.Info("geoip enabled",
+				"source", collect.GeoSourceFile,
+				"path", cfg.GeoIPDB,
+				"scope", scopeOf(geo),
+			)
 			return geo
 		}
-		logger.Warn("geoip database unusable; trying the embedded copy", "path", cfg.GeoIPDB, "err", err)
+		logger.Warn("geoip database unusable; trying the managed copy", "path", cfg.GeoIPDB, "err", err)
 	}
+
+	managedPath := collect.ManagedGeoPath(cfg.GeoIPStorageDir())
+	if _, err := os.Stat(managedPath); err == nil {
+		geo, err := collect.OpenManagedGeo(managedPath)
+		if err == nil {
+			logger.Info("geoip enabled",
+				"source", collect.GeoSourceManaged,
+				"path", managedPath,
+				"scope", scopeOf(geo),
+			)
+			return geo
+		}
+		logger.Warn("managed geoip database unusable; trying the embedded copy",
+			"path", managedPath,
+			"err", err,
+		)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		logger.Warn("inspect managed geoip database", "path", managedPath, "err", err)
+	}
+
 	if !cfg.GeoIPEmbedded {
 		return nil
 	}
@@ -249,8 +284,16 @@ func openGeo(logger *slog.Logger, cfg config.Config) *collect.Geo {
 		logger.Warn("embedded geoip unusable", "err", err)
 		return nil
 	}
-	logger.Info("geoip enabled", "source", "embedded", "scope", "country")
+	logger.Info("geoip enabled", "source", collect.GeoSourceEmbedded, "scope", "country")
 	return geo
+}
+
+// scopeOf describes what a database can answer, for the startup log.
+func scopeOf(geo *collect.Geo) string {
+	if geo != nil && geo.HasCity() {
+		return "city"
+	}
+	return "country"
 }
 
 // loadGeoConfig reads the persisted geoip provider. The token is intentionally

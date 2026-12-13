@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ type Config struct {
 	// is used when GeoIPDB is empty and as a fallback when GeoIPDB cannot be
 	// opened. Country lookups only: no region or city.
 	GeoIPEmbedded bool
+	// GeoIPDir holds the city database Trickle downloads or uploads itself.
+	// Empty means <dir of DBPath>/geoip, see GeoIPStorageDir.
+	GeoIPDir string
 	// AdminPassword seeds the first-run admin. When empty a random password is
 	// generated and logged once. It is ignored once a user exists.
 	AdminPassword string
@@ -71,6 +75,7 @@ func Load() (Config, error) {
 		SaltRotation:     strings.ToLower(env("TRICKLE_SALT_ROTATION", "month")),
 		ClientIPHeader:   env("TRICKLE_CLIENT_IP_HEADER", "X-Forwarded-For"),
 		GeoIPDB:          env("TRICKLE_GEOIP_DB", ""),
+		GeoIPDir:         env("TRICKLE_GEOIP_DIR", ""),
 		AdminPassword:    env("TRICKLE_ADMIN_PASSWORD", ""),
 		QueueSize:        8192,
 		BatchSize:        512,
@@ -131,6 +136,17 @@ func Load() (Config, error) {
 	}
 
 	return c, nil
+}
+
+// GeoIPStorageDir returns the directory that holds the city database Trickle
+// manages from the settings page: GeoIPDir when configured, otherwise a geoip
+// directory next to the SQLite file. Keeping it next to the database means a
+// single volume holds all instance state.
+func (c Config) GeoIPStorageDir() string {
+	if c.GeoIPDir != "" {
+		return c.GeoIPDir
+	}
+	return filepath.Join(filepath.Dir(c.DBPath), "geoip")
 }
 
 // defaultTrustedProxies covers the usual reverse-proxy setups: a proxy on the

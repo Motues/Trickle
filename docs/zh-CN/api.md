@@ -114,6 +114,12 @@ X-Trickle-Client: dashboard
 | GET | `/api/settings/geoip` | 当前 IP 归属地配置与本地数据库状态 |
 | PUT | `/api/settings/geoip` | 修改来源或 IPinfo token，立即生效 |
 | POST | `/api/settings/geoip/test` | 用已保存的配置查询一个公网 IP |
+| GET | `/api/settings/geoip/local` | 本地库状态、下载进度与下载源模板 |
+| GET | `/api/settings/geoip/local/latest` | 探测最新发布版本（`refresh=1` 忽略缓存） |
+| PUT | `/api/settings/geoip/local/source` | 修改下载源模板 |
+| POST | `/api/settings/geoip/local/download` | 下载城市库并自动挂载，异步返回（支持断点续传） |
+| POST | `/api/settings/geoip/local/upload` | 上传 MaxMind 文件并挂载（`multipart/form-data`） |
+| POST | `/api/settings/geoip/local/remove` | 移除托管城市库，回退到内置国家库 |
 
 `GET` 返回（token 只返回是否存在和掩码，不回显明文）：
 
@@ -160,6 +166,75 @@ X-Trickle-Client: dashboard
 - `source`：`local`、`ipinfo` 或 `ipapi`。
 - `400`：IP 非法或不是公网地址。
 - `502`：配置的在线来源查询失败；错误信息不会包含 token。
+
+#### 本地城市库
+
+`GET /api/settings/geoip/local` 返回本地库的实际状态，供设置页展示与轮询：
+
+```json
+{
+  "source": "managed",
+  "managed": true,
+  "path": "/var/lib/trickle/geoip/dbip-city-lite.mmdb",
+  "cityAvailable": true,
+  "databaseType": "DBIP-City-Lite",
+  "buildTime": 1764547200,
+  "sizeBytes": 191234567,
+  "urlTemplate": "https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz",
+  "defaultUrlTemplate": "https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz",
+  "installedMonth": "2026-12",
+  "latestMonth": "2027-01",
+  "latestCheckedAt": 1766188800,
+  "updateAvailable": true,
+  "resume": { "month": "2027-01", "bytes": 31457280, "totalBytes": 59488534 },
+  "download": {
+    "state": "idle",
+    "month": "",
+    "downloadedBytes": 0,
+    "totalBytes": 0,
+    "startedAt": 0,
+    "finishedAt": 0,
+    "error": ""
+  }
+}
+```
+
+- `source`：`embedded`（内置国家库）、`file`（`TRICKLE_GEOIP_DB` 挂载）、
+  `managed`（在设置页下载或上传）或 `none`。
+- `managed=true` 表示该库可以移除；`file` 来源的库需要改环境变量。
+- `buildTime`、`sizeBytes` 来自数据库元数据，未知时为 `0`。
+- `installedMonth` 是托管库的发布月份（上传的库为空）；`latestMonth` 是最近一次
+  检查到的最新发布月份，`updateAvailable=true` 表示本地版本落后。
+- `resume` 只在存在中断的下载时出现，`bytes` 已落盘、`totalBytes` 为整包大小。
+- `download.state`：`idle`、`downloading`、`validating`、`ready`、`failed`；
+  下载期间轮询该接口即可获得进度，`totalBytes=0` 表示服务端未给出长度。
+
+`GET /api/settings/geoip/local/latest`：从当前月份向前探测（HEAD，最多回溯 3 个月）
+最新已发布的版本，结果缓存 15 分钟。返回结构与上面的状态接口相同，额外带
+`latestMonth`、`latestCheckedAt`、`latestError`。`?refresh=1` 忽略缓存重新探测；
+探测失败仍返回 `200`，失败原因在 `latestError` 里（设置页的 `GET .../local` 不会
+联网，只有这个接口会）。
+
+`PUT /api/settings/geoip/local/source` body `{"urlTemplate":"https://.../{month}.mmdb.gz"}`：
+模板必须包含 `{month}`，只接受 `http`/`https`，最长 512 字节；传空字符串恢复默认。
+
+`POST /api/settings/geoip/local/download` body `{"month":"2026-12","force":false}`
+（两个字段都可省略）：没有该月份时自动回退到更早的可用版本。成功返回 `202` 与上面的
+结构，`download.state` 为 `downloading`。
+
+- `month` 省略时下载最新版本；若该版本已挂载，返回 `409` 与
+  `{"error":{"code":"geo_already_current"}}`，不会重复下载整包。
+- `force=true` 跳过上面的判断，强制重新下载（用于修复或显式重装）。
+- 下载中断（连接断开、进程退出）会保留 `.part` 与描述它的 `.part.json`，下一次
+  下载同一版本时用 `Range` 从断点继续；服务端不支持或文件已被重新发布时自动从头开始。
+- `409`：已有下载任务在执行（`code` 为 `409`）。
+- `400`：`month` 不是 `YYYY-MM`。
+
+`POST /api/settings/geoip/local/upload`：`multipart/form-data`，字段名 `file`，
+支持 `.mmdb` 与 `.mmdb.gz`，上限 512 MB；校验通过后立即热挂载。
+
+`POST /api/settings/geoip/local/remove`：删除托管文件并回退到内置库（若配置了
+`TRICKLE_GEOIP_DB` 则回退到该文件）。
 
 ### 2.2 站点
 
