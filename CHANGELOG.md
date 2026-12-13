@@ -6,6 +6,8 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-13
+
 ### Added
 
 - The dashboard is now available in English as well as Simplified Chinese. The
