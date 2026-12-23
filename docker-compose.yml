@@ -20,6 +20,17 @@ services:
       # TRICKLE_LOG_FORMAT: "text"
     volumes:
       - trickle-data:/data
+    # Harden the runtime surface: the root filesystem is read-only, only /data
+    # persists state, and /tmp is a small writable scratch mount for uploads
+    # and SQLite temporary files. Drop every Linux capability and block
+    # privilege escalation. The image already runs as uid/gid 10001.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Mirrors the image HEALTHCHECK so the endpoint is visible in Compose. It
     # uses readiness (/readyz); /healthz is the minimal liveness endpoint.
     healthcheck:
@@ -29,6 +40,11 @@ services:
       start_period: 15s
       retries: 3
     stop_grace_period: 30s
+    # Optional resource limits for small hosts, for example:
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 256M
 
 volumes:
   trickle-data:

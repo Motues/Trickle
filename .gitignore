@@ -6,6 +6,7 @@
 *.db
 *.db-wal
 *.db-shm
+*.db.lock
 
 # city database downloaded from the settings page
 /geoip/
