@@ -18,9 +18,10 @@ const (
 )
 
 // WriteBatch appends sessions and events in one transaction. It is the only
-// write path used by the collector, and it is deliberately append-only:
-// sessions are inserted once (ON CONFLICT DO NOTHING) and events are never
-// updated, which keeps SQLite's single writer fast.
+// write path used by the collector: a session row is inserted on first sight
+// and later batches only fill attributes that are still empty (for example
+// after a GeoIP lookup failed once); events are never updated, which keeps
+// SQLite's single writer fast.
 //
 // Callers should batch 100-500 events per call.
 func (s *Store) WriteBatch(ctx context.Context, sessions []Session, events []Event) error {
@@ -58,18 +59,77 @@ func (s *Store) InsertEvent(ctx context.Context, e Event) error {
 	return s.WriteBatch(ctx, nil, []Event{e})
 }
 
+// dedupeSessions drops repeated session IDs from one batch. Duplicates are
+// merged instead of discarded so attributes that were empty in the first copy
+// can still be filled by a later request in the same batch; the first copy
+// wins for every non-empty field, and identity/props keep the first values.
 func dedupeSessions(in []Session) []Session {
-	seen := make(map[string]struct{}, len(in))
+	seen := make(map[string]int, len(in))
 	out := make([]Session, 0, len(in))
 	for _, ss := range in {
-		if _, ok := seen[ss.ID]; ok {
+		if idx, ok := seen[ss.ID]; ok {
+			mergeSessionAttributes(&out[idx], ss)
 			continue
 		}
-		seen[ss.ID] = struct{}{}
+		seen[ss.ID] = len(out)
 		out = append(out, ss)
 	}
 	return out
 }
+
+// mergeSessionAttributes fills only empty client/geo attributes of dst from
+// src. Fields with already-confirmed values, and fields with their own write
+// semantics (distinct_id, props, created_at, website_id), are left untouched.
+func mergeSessionAttributes(dst *Session, src Session) {
+	if dst.Browser == "" {
+		dst.Browser = src.Browser
+	}
+	if dst.OS == "" {
+		dst.OS = src.OS
+	}
+	if dst.Device == "" {
+		dst.Device = src.Device
+	}
+	if dst.Screen == "" {
+		dst.Screen = src.Screen
+	}
+	if dst.Language == "" {
+		dst.Language = src.Language
+	}
+	if dst.Country == "" {
+		dst.Country = src.Country
+	}
+	if dst.Region == "" {
+		dst.Region = src.Region
+	}
+	if dst.City == "" {
+		dst.City = src.City
+	}
+}
+
+// sessionConflictSQL fills empty attributes of an existing session without
+// overwriting values that were already confirmed. The WHERE clause makes
+// SQLite skip the row update when nothing would change, avoiding needless
+// writes for the common case of repeated page views of a known session.
+const sessionConflictSQL = ` ON CONFLICT (id) DO UPDATE SET
+			browser = CASE WHEN COALESCE(session.browser, '') = '' THEN excluded.browser ELSE session.browser END,
+			os = CASE WHEN COALESCE(session.os, '') = '' THEN excluded.os ELSE session.os END,
+			device = CASE WHEN COALESCE(session.device, '') = '' THEN excluded.device ELSE session.device END,
+			screen = CASE WHEN COALESCE(session.screen, '') = '' THEN excluded.screen ELSE session.screen END,
+			language = CASE WHEN COALESCE(session.language, '') = '' THEN excluded.language ELSE session.language END,
+			country = CASE WHEN COALESCE(session.country, '') = '' THEN excluded.country ELSE session.country END,
+			region = CASE WHEN COALESCE(session.region, '') = '' THEN excluded.region ELSE session.region END,
+			city = CASE WHEN COALESCE(session.city, '') = '' THEN excluded.city ELSE session.city END
+		WHERE session.website_id = excluded.website_id AND (
+			(COALESCE(session.browser, '') = '' AND COALESCE(excluded.browser, '') <> '')
+			OR (COALESCE(session.os, '') = '' AND COALESCE(excluded.os, '') <> '')
+			OR (COALESCE(session.device, '') = '' AND COALESCE(excluded.device, '') <> '')
+			OR (COALESCE(session.screen, '') = '' AND COALESCE(excluded.screen, '') <> '')
+			OR (COALESCE(session.language, '') = '' AND COALESCE(excluded.language, '') <> '')
+			OR (COALESCE(session.country, '') = '' AND COALESCE(excluded.country, '') <> '')
+			OR (COALESCE(session.region, '') = '' AND COALESCE(excluded.region, '') <> '')
+			OR (COALESCE(session.city, '') = '' AND COALESCE(excluded.city, '') <> '')
+		)`
 
 func insertSessions(ctx context.Context, tx *sql.Tx, sessions []Session, now int64) error {
 	for start := 0; start < len(sessions); start += insertChunk {
@@ -81,7 +141,7 @@ func insertSessions(ctx context.Context, tx *sql.Tx, sessions []Session, now int
 			(id, website_id, browser, os, device, screen, language, country, region, city, distinct_id, props, created_at)
 			VALUES `)
 		b.WriteString(placeholders(len(chunk), sessionColumns))
-		b.WriteString(` ON CONFLICT (id) DO NOTHING`)
+		b.WriteString(sessionConflictSQL)
 
 		args := make([]any, 0, len(chunk)*sessionColumns)
 		for _, ss := range chunk {
