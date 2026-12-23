@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/Motues/trickle/internal/analytics"
@@ -24,10 +26,12 @@ import (
 	"github.com/Motues/trickle/internal/collect"
 	"github.com/Motues/trickle/internal/config"
 	"github.com/Motues/trickle/internal/httpapi"
+	"github.com/Motues/trickle/internal/importer"
 	"github.com/Motues/trickle/internal/ingest"
 	"github.com/Motues/trickle/internal/retention"
 	"github.com/Motues/trickle/internal/selfcheck"
 	"github.com/Motues/trickle/internal/store"
+	"github.com/Motues/trickle/internal/webhook"
 	"github.com/Motues/trickle/tracker"
 	"github.com/Motues/trickle/web"
 )
@@ -44,15 +48,27 @@ func main() {
 
 func run() error {
 	var (
-		dbPath      = flag.String("db", "", "SQLite database path (overrides TRICKLE_DB)")
-		addr        = flag.String("addr", "", "listen address (overrides TRICKLE_ADDR)")
-		migrateDown = flag.Bool("migrate-down", false, "roll back every migration and exit (destructive)")
-		showVersion = flag.Bool("version", false, "print the version and exit")
-		check       = flag.Bool("check", false, "validate configuration, database, embedded assets and GeoIP, then exit (read-only)")
-		createSite  = flag.String("create-website", "", "create a website with this name, print its ID and exit")
-		createUser  = flag.String("create-user", "", "create a dashboard user with this username and exit")
-		userPass    = flag.String("user-password", "", "password for -create-user (generated when empty)")
-		backupPath  = flag.String("backup", "", "write a consistent database snapshot to this path and exit")
+		dbPath        = flag.String("db", "", "SQLite database path (overrides TRICKLE_DB)")
+		addr          = flag.String("addr", "", "listen address (overrides TRICKLE_ADDR)")
+		migrateDown   = flag.Bool("migrate-down", false, "roll back every migration and exit (destructive)")
+		showVersion   = flag.Bool("version", false, "print the version and exit")
+		check         = flag.Bool("check", false, "validate configuration, database, embedded assets and GeoIP, then exit (read-only)")
+		createSite    = flag.String("create-website", "", "create a website with this name, print its ID and exit")
+		createUser    = flag.String("create-user", "", "create a dashboard user with this username and exit")
+		userPass      = flag.String("user-password", "", "password for -create-user/-reset-password (generated when empty)")
+		backupPath    = flag.String("backup", "", "write a consistent database snapshot to this path and exit")
+		listSites     = flag.Bool("list-websites", false, "list all websites (live and in the recycle bin) with row counts and exit")
+		resetPass     = flag.String("reset-password", "", "set a password for this dashboard user and revoke their sessions, then exit")
+		purgeSite     = flag.String("purge-website", "", "permanently delete this soft-deleted website and its data (requires -yes)")
+		cleanupNow    = flag.Bool("cleanup", false, "run one retention cleanup pass using TRICKLE_RETENTION_DAYS and exit")
+		importPath    = flag.String("import", "", "import an Umami or Plausible export file and exit")
+		importFormat  = flag.String("import-format", "auto", "import file format: auto, umami or plausible")
+		importWebsite = flag.String("import-website", "", "existing website ID to import every record into")
+		importDryRun  = flag.Bool("import-dry-run", false, "preview an import without writing to the database")
+		importRestart = flag.Bool("import-restart", false, "ignore a saved import checkpoint and start over")
+		verifyDB      = flag.String("verify", "", "verify an existing database file (integrity and schema) and exit")
+		confirmYes    = flag.Bool("yes", false, "confirm destructive commands such as -purge-website")
+		asJSON        = flag.Bool("json", false, "emit machine-readable JSON for the operator commands")
 	)
 	flag.Parse()
 
@@ -66,12 +82,24 @@ func run() error {
 		modeFlag{name: "-check", set: *check},
 		modeFlag{name: "-create-website", set: *createSite != ""},
 		modeFlag{name: "-create-user", set: *createUser != ""},
+		modeFlag{name: "-list-websites", set: *listSites},
+		modeFlag{name: "-reset-password", set: *resetPass != ""},
+		modeFlag{name: "-purge-website", set: *purgeSite != ""},
+		modeFlag{name: "-cleanup", set: *cleanupNow},
+		modeFlag{name: "-import", set: *importPath != ""},
+		modeFlag{name: "-verify", set: *verifyDB != ""},
 	); err != nil {
 		return err
+	}
+	if *importPath == "" && (*importFormat != "auto" || *importWebsite != "" || *importDryRun || *importRestart) {
+		return errors.New("-import-format, -import-website, -import-dry-run and -import-restart require -import")
 	}
 
 	if *check {
 		return selfcheck.Run(context.Background(), os.Stdout, *dbPath, *addr)
+	}
+	if *verifyDB != "" {
+		return verifyDatabaseFile(context.Background(), *verifyDB, *asJSON, os.Stdout)
 	}
 
 	cfg, err := config.Load()
@@ -97,6 +125,14 @@ func run() error {
 	storeOpts := store.DefaultOptions()
 	storeOpts.MigrateBackup = cfg.MigrateBackup
 	storeOpts.MigrateBackupKeep = cfg.MigrateBackupKeep
+	// One-off administrative flags are short-lived and intentionally allowed to
+	// operate against a database that a serving instance currently holds.
+	if *migrateDown || *createSite != "" || *createUser != "" || *listSites || *resetPass != "" || *purgeSite != "" || *cleanupNow || *importPath != "" {
+		storeOpts.SkipLock = true
+	}
+	storeOpts.CacheSizeKiB = cfg.DBCacheMiB * 1024
+	storeOpts.ReadCacheSizeKiB = cfg.DBReadCacheMiB * 1024
+	storeOpts.ReadConns = cfg.DBReadConns
 	storeOpts.Logger = logger
 	st, err := store.Open(cfg.DBPath, storeOpts)
 	if err != nil {
@@ -140,7 +176,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		user, err := st.CreateUser(context.Background(), *createUser, hash, "admin")
+		user, err := st.CreateUserWithPasswordChange(context.Background(), *createUser, hash, "admin", generated)
 		if err != nil {
 			return err
 		}
@@ -149,6 +185,26 @@ func run() error {
 			fmt.Printf("password=%s\n", password)
 		}
 		return nil
+	}
+	if *listSites {
+		return listWebsitesCLI(context.Background(), st, *asJSON, os.Stdout)
+	}
+	if *resetPass != "" {
+		return resetPasswordCLI(context.Background(), st, *resetPass, *userPass, *asJSON, os.Stdout)
+	}
+	if *purgeSite != "" {
+		return purgeWebsiteCLI(context.Background(), st, *purgeSite, *confirmYes, *asJSON, os.Stdout)
+	}
+	if *cleanupNow {
+		return cleanupCLI(context.Background(), st, cfg, logger, *asJSON, os.Stdout)
+	}
+	if *importPath != "" {
+		return importCLI(context.Background(), st, *importPath, importer.Options{
+			Format:          *importFormat,
+			TargetWebsiteID: *importWebsite,
+			DryRun:          *importDryRun,
+			Restart:         *importRestart,
+		}, *asJSON, os.Stdout)
 	}
 
 	secret, err := resolveSecret(st, cfg.Secret)
@@ -176,19 +232,28 @@ func run() error {
 		}
 	}()
 
+	analyticsSvc := analytics.New(st, analytics.Options{Logger: logger})
+	notifications := webhook.New(st, analyticsSvc, webhook.Options{Logger: logger})
+
 	ing := ingest.New(st, ingest.Options{
 		QueueSize:     cfg.QueueSize,
 		BatchSize:     cfg.BatchSize,
 		FlushInterval: cfg.FlushInterval,
 		Logger:        logger,
+		OnWriteFailure: func(failure ingest.WriteFailure) {
+			notifications.EmitWriteFailure(context.Background(), failure.Kind, failure.WebsiteID,
+				failure.Events, failure.Sessions, failure.Attempts, failure.Err)
+		},
 	})
 	ing.Start()
 
 	ret := retention.New(st, retention.Options{
-		RetentionDays:   cfg.RetentionDays,
-		Interval:        cfg.RetentionInterval,
-		VacuumThreshold: cfg.RetentionVacuumThreshold,
-		Logger:          logger,
+		RetentionDays:      cfg.RetentionDays,
+		ErrorsEnabled:      cfg.ErrorsEnabled,
+		ErrorRetentionDays: cfg.ErrorRetentionDays,
+		Interval:           cfg.RetentionInterval,
+		VacuumThreshold:    cfg.RetentionVacuumThreshold,
+		Logger:             logger,
 	})
 	if cfg.RetentionDays > 0 {
 		logger.Info("data retention enabled",
@@ -215,13 +280,14 @@ func run() error {
 		Logger:              logger,
 		GeoProvider:         geoConfig.Provider,
 		GeoToken:            geoConfig.Token,
+		GeoAllowInsecure:    geoConfig.AllowInsecure,
 		QueryParams:         cfg.QueryParams,
 		QueryParamAllowlist: cfg.QueryParamAllowlist,
+		ErrorsEnabled:       cfg.ErrorsEnabled,
 	})
 	logger.Info("geoip provider", "provider", geoConfig.Provider)
 
 	authMgr := auth.NewManager(secret, cfg.SessionTTL, st)
-	analyticsSvc := analytics.New(st, analytics.Options{Logger: logger})
 
 	webFS, hasDashboard := web.Dist()
 	if !hasDashboard {
@@ -236,6 +302,7 @@ func run() error {
 		Auth:      authMgr,
 		Analytics: analyticsSvc,
 		Retention: ret,
+		Webhooks:  notifications,
 		Logger:    logger,
 		Version:   version,
 		WebFS:     webFS,
@@ -254,6 +321,8 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	api.StartGeoAutoUpdate(ctx)
+	notifications.Start(ctx)
 
 	serverErr := make(chan error, 1)
 	go func() {
@@ -315,6 +384,204 @@ func validateModes(flags ...modeFlag) error {
 	return nil
 }
 
+func writeJSONResult(out io.Writer, value any) error {
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(value)
+}
+
+func listWebsitesCLI(ctx context.Context, st *store.Store, asJSON bool, out io.Writer) error {
+	usage, err := st.ListWebsiteUsage(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return writeJSONResult(out, map[string]any{"websites": usage})
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tNAME\tDOMAIN\tEVENTS\tSESSIONS\tSTATE")
+	for _, u := range usage {
+		state := "live"
+		if u.DeletedAt != nil {
+			state = "deleted@" + time.Unix(*u.DeletedAt, 0).UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\n", u.ID, u.Name, u.Domain, u.Events, u.Sessions, state)
+	}
+	return tw.Flush()
+}
+
+func resetPasswordCLI(ctx context.Context, st *store.Store, username, password string, asJSON bool, out io.Writer) error {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return errors.New("reset-password: username is empty")
+	}
+	generated := false
+	if password == "" {
+		var err error
+		password, err = auth.GeneratePassword(18)
+		if err != nil {
+			return err
+		}
+		generated = true
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	user, err := st.SetPasswordByUsername(ctx, username, hash, generated)
+	if err != nil {
+		return fmt.Errorf("reset-password: %w", err)
+	}
+	if _, err := st.RevokeUserAuthSessions(ctx, user.ID, time.Now().Unix()); err != nil {
+		return fmt.Errorf("reset-password: %w", err)
+	}
+	if asJSON {
+		payload := map[string]any{
+			"userId":             user.ID,
+			"username":           user.Username,
+			"mustChangePassword": user.MustChangePassword,
+		}
+		if generated {
+			payload["password"] = password
+		}
+		return writeJSONResult(out, payload)
+	}
+	fmt.Fprintf(out, "user_id=%s\nusername=%s\n", user.ID, user.Username)
+	if generated {
+		fmt.Fprintf(out, "password=%s\n", password)
+	}
+	fmt.Fprintf(out, "must_change_password=%t\n", user.MustChangePassword)
+	return nil
+}
+
+func purgeWebsiteCLI(ctx context.Context, st *store.Store, id string, confirmed, asJSON bool, out io.Writer) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("purge-website: website id is empty")
+	}
+	if !confirmed {
+		return fmt.Errorf("purge-website: refusing to permanently delete %s without -yes", id)
+	}
+	result, err := st.PurgeWebsite(ctx, id)
+	if err != nil {
+		return fmt.Errorf("purge-website: %w", err)
+	}
+	if err := st.ReclaimSpace(ctx); err != nil {
+		return fmt.Errorf("purge-website: reclaim space: %w", err)
+	}
+	if asJSON {
+		return writeJSONResult(out, result)
+	}
+	fmt.Fprintf(out, "events_deleted=%d\nsessions_deleted=%d\ntokens_deleted=%d\n",
+		result.EventsDeleted, result.SessionsDeleted, result.TokensDeleted)
+	return nil
+}
+
+type cleanupResult struct {
+	Cutoff          int64 `json:"cutoff"`
+	EventsDeleted   int64 `json:"eventsDeleted"`
+	SessionsDeleted int64 `json:"sessionsDeleted"`
+	Batches         int   `json:"batches"`
+	Vacuumed        bool  `json:"vacuumed"`
+	DurationMs      int64 `json:"durationMs"`
+}
+
+func cleanupCLI(ctx context.Context, st *store.Store, cfg config.Config, logger *slog.Logger, asJSON bool, out io.Writer) error {
+	if cfg.RetentionDays <= 0 {
+		return errors.New("cleanup: TRICKLE_RETENTION_DAYS is 0 (disabled); set a positive number of days")
+	}
+	mgr := retention.New(st, retention.Options{
+		RetentionDays:   cfg.RetentionDays,
+		Interval:        cfg.RetentionInterval,
+		VacuumThreshold: cfg.RetentionVacuumThreshold,
+		Logger:          logger,
+	})
+	res, err := mgr.RunOnce(ctx)
+	if err != nil {
+		return fmt.Errorf("cleanup: %w", err)
+	}
+	view := cleanupResult{
+		Cutoff:          res.Cutoff,
+		EventsDeleted:   res.EventsDeleted,
+		SessionsDeleted: res.SessionsDeleted,
+		Batches:         res.Batches,
+		Vacuumed:        res.Vacuumed,
+		DurationMs:      res.Duration.Milliseconds(),
+	}
+	if asJSON {
+		return writeJSONResult(out, view)
+	}
+	fmt.Fprintf(out, "cutoff=%d\nevents_deleted=%d\nsessions_deleted=%d\nbatches=%d\nvacuumed=%t\nduration_ms=%d\n",
+		view.Cutoff, view.EventsDeleted, view.SessionsDeleted, view.Batches, view.Vacuumed, view.DurationMs)
+	return nil
+}
+
+func importCLI(ctx context.Context, st *store.Store, path string, opts importer.Options, asJSON bool, out io.Writer) error {
+	result, err := importer.Run(ctx, st, path, opts)
+	if err != nil {
+		return fmt.Errorf("import: %w", err)
+	}
+	if asJSON {
+		return writeJSONResult(out, result)
+	}
+	fmt.Fprintf(out, "format=%s\ndry_run=%t\nwebsites_matched=%d\nwebsites_created=%s\nsessions=%d\nevents=%d\nevents_inserted=%d\nevents_duplicate=%d\nevents_skipped=%d\nrecords_processed=%d\nresumed_from=%d\n",
+		result.Format,
+		result.DryRun,
+		result.WebsitesMatched,
+		strings.Join(result.WebsitesCreated, ","),
+		result.Sessions,
+		result.Events,
+		result.EventsInserted,
+		result.EventsDuplicate,
+		result.EventsSkipped,
+		result.RecordsProcessed,
+		result.ResumedFrom,
+	)
+	if len(result.Warnings) > 0 {
+		fmt.Fprintln(out, "warnings:")
+		for _, warning := range result.Warnings {
+			fmt.Fprintf(out, "  [%s] x%d: %s\n", warning.Code, warning.Count, warning.Message)
+		}
+	}
+	return nil
+}
+
+type verifyResult struct {
+	Path          string `json:"path"`
+	SchemaVersion int64  `json:"schemaVersion"`
+	Integrity     string `json:"integrity"`
+	OK            bool   `json:"ok"`
+}
+
+func verifyDatabaseFile(ctx context.Context, path string, asJSON bool, out io.Writer) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("verify: database path is empty")
+	}
+	res, err := store.InspectReadOnly(ctx, path)
+	if err != nil {
+		return fmt.Errorf("verify: %w", err)
+	}
+	if res.IntegrityErr != nil {
+		return fmt.Errorf("verify: %w", res.IntegrityErr)
+	}
+	ok := strings.EqualFold(res.Integrity, "ok") && res.SchemaVersion > 0
+	view := verifyResult{Path: path, SchemaVersion: res.SchemaVersion, Integrity: res.Integrity, OK: ok}
+	if asJSON {
+		if err := writeJSONResult(out, view); err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("verify: integrity=%q schema_version=%d", res.Integrity, res.SchemaVersion)
+		}
+		return nil
+	}
+	if !ok {
+		return fmt.Errorf("verify: %s failed: integrity=%q schema_version=%d", path, res.Integrity, res.SchemaVersion)
+	}
+	fmt.Fprintf(out, "database ok: %s (schema version %d, integrity %s)\n", path, res.SchemaVersion, res.Integrity)
+	return nil
+}
+
 // backupDatabase writes a consistent snapshot of dbPath to dst with VACUUM
 // INTO. It opens the database without running migrations, so a backup taken
 // while another Trickle process is serving traffic reflects that process's
@@ -342,6 +609,7 @@ func backupDatabase(dbPath, dst string, logger *slog.Logger, out io.Writer) erro
 
 	opts := store.DefaultOptions()
 	opts.SkipMigrate = true
+	opts.SkipLock = true
 	// The source stays owned by the running server; do not make this short
 	// process wait for its WAL readers during shutdown.
 	opts.SkipCloseCheckpoint = true
@@ -449,6 +717,9 @@ func loadGeoConfig(st *store.Store, logger *slog.Logger) collect.GeoConfiguratio
 	if conf.Provider == collect.GeoProviderIPInfo && conf.Token == "" {
 		logger.Warn("geoip provider ipinfo has no token; using the local database")
 		return collect.GeoConfiguration{Provider: collect.GeoProviderLocal}
+	}
+	if conf.Provider == collect.GeoProviderIPAPI && !conf.AllowInsecure {
+		logger.Warn("geoip provider ipapi uses plaintext HTTP and is disabled until allowInsecure is confirmed in system settings")
 	}
 	return conf
 }

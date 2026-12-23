@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Motues/trickle/internal/auth"
+	"github.com/Motues/trickle/internal/config"
 	"github.com/Motues/trickle/internal/store"
 )
 
@@ -151,5 +155,251 @@ func TestBackupDatabaseErrors(t *testing.T) {
 	}
 	if err := backupDatabase(dirDB, filepath.Join(dir, "other.db"), quiet, &out); err == nil {
 		t.Fatal("backupDatabase accepted a directory as the database")
+	}
+}
+
+func TestListWebsitesCLI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "list.db"), store.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	live, err := st.CreateWebsite(ctx, "Live Site", "live.example.com", "UTC")
+	if err != nil {
+		t.Fatalf("CreateWebsite: %v", err)
+	}
+	trashed, err := st.CreateWebsite(ctx, "Trashed Site", "trash.example.com", "UTC")
+	if err != nil {
+		t.Fatalf("CreateWebsite: %v", err)
+	}
+	if err := st.WriteBatch(ctx,
+		[]store.Session{{ID: "s1", WebsiteID: live.ID, CreatedAt: 10}},
+		[]store.Event{{WebsiteID: live.ID, SessionID: "s1", VisitID: "v1", URLPath: "/", CreatedAt: 10}},
+	); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if err := st.SoftDeleteWebsite(ctx, trashed.ID); err != nil {
+		t.Fatalf("SoftDeleteWebsite: %v", err)
+	}
+
+	var text bytes.Buffer
+	if err := listWebsitesCLI(ctx, st, false, &text); err != nil {
+		t.Fatalf("listWebsitesCLI: %v", err)
+	}
+	for _, want := range []string{live.ID, "Live Site", "live.example.com", "deleted@", trashed.ID} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("table output missing %q:\n%s", want, text.String())
+		}
+	}
+
+	var jsonOut bytes.Buffer
+	if err := listWebsitesCLI(ctx, st, true, &jsonOut); err != nil {
+		t.Fatalf("listWebsitesCLI JSON: %v", err)
+	}
+	var decoded struct {
+		Websites []store.WebsiteUsage `json:"websites"`
+	}
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode JSON list: %v\n%s", err, jsonOut.String())
+	}
+	if len(decoded.Websites) != 2 {
+		t.Fatalf("websites = %+v, want 2", decoded.Websites)
+	}
+	byID := map[string]store.WebsiteUsage{}
+	for _, w := range decoded.Websites {
+		byID[w.ID] = w
+	}
+	if byID[live.ID].Events != 1 || byID[live.ID].Sessions != 1 || byID[live.ID].DeletedAt != nil {
+		t.Errorf("live usage = %+v", byID[live.ID])
+	}
+	if byID[trashed.ID].DeletedAt == nil || byID[trashed.ID].Events != 0 {
+		t.Errorf("trashed usage = %+v", byID[trashed.ID])
+	}
+}
+
+func TestResetPasswordCLI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reset.db"), store.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	oldHash, _ := auth.HashPassword("old-password")
+	user, err := st.CreateUser(ctx, "operator", oldHash, "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	now := time.Now().Unix()
+	if err := st.CreateAuthSession(ctx, store.AuthSession{ID: "sess-1", UserID: user.ID, CreatedAt: now, ExpiresAt: now + 3600}); err != nil {
+		t.Fatalf("CreateAuthSession: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := resetPasswordCLI(ctx, st, "operator", "", true, &out); err != nil {
+		t.Fatalf("resetPasswordCLI generated: %v", err)
+	}
+	var payload struct {
+		Username           string `json:"username"`
+		Password           string `json:"password"`
+		MustChangePassword bool   `json:"mustChangePassword"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("decode reset JSON: %v\n%s", err, out.String())
+	}
+	if payload.Username != "operator" || payload.Password == "" || !payload.MustChangePassword {
+		t.Fatalf("generated reset payload = %+v", payload)
+	}
+	updated, err := st.GetUserByUsername(ctx, "operator")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	if !auth.VerifyPassword(updated.PasswordHash, payload.Password) || !updated.MustChangePassword {
+		t.Fatalf("updated user did not accept generated password: %+v", updated)
+	}
+	session, err := st.GetAuthSession(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("GetAuthSession: %v", err)
+	}
+	if session.RevokedAt == nil {
+		t.Fatal("reset password did not revoke existing sessions")
+	}
+
+	out.Reset()
+	if err := resetPasswordCLI(ctx, st, "operator", "explicit-new-password", false, &out); err != nil {
+		t.Fatalf("resetPasswordCLI explicit: %v", err)
+	}
+	if strings.Contains(out.String(), "\npassword=") {
+		t.Errorf("explicit password was echoed: %q", out.String())
+	}
+	updated, err = st.GetUserByUsername(ctx, "operator")
+	if err != nil {
+		t.Fatalf("GetUserByUsername after explicit reset: %v", err)
+	}
+	if !auth.VerifyPassword(updated.PasswordHash, "explicit-new-password") || updated.MustChangePassword {
+		t.Fatalf("explicit reset user = %+v", updated)
+	}
+	if err := resetPasswordCLI(ctx, st, "missing", "x", false, &out); err == nil {
+		t.Fatal("resetPasswordCLI accepted a missing user")
+	}
+}
+
+func TestPurgeWebsiteCLI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "purge.db"), store.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	site, err := st.CreateWebsite(ctx, "Old", "old.example.com", "UTC")
+	if err != nil {
+		t.Fatalf("CreateWebsite: %v", err)
+	}
+	if err := st.WriteBatch(ctx,
+		[]store.Session{{ID: "s1", WebsiteID: site.ID, CreatedAt: 10}},
+		[]store.Event{{WebsiteID: site.ID, SessionID: "s1", VisitID: "v1", URLPath: "/", CreatedAt: 10}},
+	); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if err := st.SoftDeleteWebsite(ctx, site.ID); err != nil {
+		t.Fatalf("SoftDeleteWebsite: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := purgeWebsiteCLI(ctx, st, site.ID, false, false, &out); err == nil || !strings.Contains(err.Error(), "-yes") {
+		t.Fatalf("unconfirmed purge error = %v, want -yes refusal", err)
+	}
+	if _, err := st.GetWebsite(ctx, site.ID); err == nil {
+		t.Fatal("unconfirmed purge removed the live check row")
+	}
+	if err := purgeWebsiteCLI(ctx, st, site.ID, true, false, &out); err != nil {
+		t.Fatalf("purgeWebsiteCLI: %v", err)
+	}
+	if !strings.Contains(out.String(), "events_deleted=1") || !strings.Contains(out.String(), "sessions_deleted=1") {
+		t.Errorf("purge output = %q", out.String())
+	}
+	deleted, err := st.ListDeletedWebsites(ctx)
+	if err != nil || len(deleted) != 0 {
+		t.Fatalf("deleted websites after purge = %+v, %v", deleted, err)
+	}
+}
+
+func TestCleanupCLI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "cleanup.db"), store.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	site, err := st.CreateWebsite(ctx, "Cleanup", "cleanup.example.com", "UTC")
+	if err != nil {
+		t.Fatalf("CreateWebsite: %v", err)
+	}
+	now := time.Now()
+	oldAt := now.AddDate(0, 0, -40).Unix()
+	newAt := now.AddDate(0, 0, -1).Unix()
+	if err := st.WriteBatch(ctx,
+		[]store.Session{
+			{ID: "old-s", WebsiteID: site.ID, CreatedAt: oldAt},
+			{ID: "new-s", WebsiteID: site.ID, CreatedAt: newAt},
+		},
+		[]store.Event{
+			{WebsiteID: site.ID, SessionID: "old-s", VisitID: "old-v", URLPath: "/old", CreatedAt: oldAt},
+			{WebsiteID: site.ID, SessionID: "new-s", VisitID: "new-v", URLPath: "/new", CreatedAt: newAt},
+		},
+	); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	var out bytes.Buffer
+	cfg := config.Config{RetentionDays: 30}
+	if err := cleanupCLI(ctx, st, cfg, quietTestLogger(), false, &out); err != nil {
+		t.Fatalf("cleanupCLI: %v", err)
+	}
+	if !strings.Contains(out.String(), "events_deleted=1") || !strings.Contains(out.String(), "sessions_deleted=1") {
+		t.Errorf("cleanup output = %q", out.String())
+	}
+	if n, err := st.CountEvents(ctx, site.ID); err != nil || n != 1 {
+		t.Fatalf("events after cleanup = %d, %v; want 1", n, err)
+	}
+	if err := cleanupCLI(ctx, st, config.Config{RetentionDays: 0}, quietTestLogger(), false, &out); err == nil {
+		t.Fatal("cleanupCLI accepted disabled retention")
+	}
+}
+
+func TestVerifyDatabaseCLI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "verify.db")
+	st, err := store.Open(path, store.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := verifyDatabaseFile(context.Background(), path, false, &out); err != nil {
+		t.Fatalf("verifyDatabaseFile: %v", err)
+	}
+	if !strings.Contains(out.String(), "database ok") || !strings.Contains(out.String(), "schema version 12") {
+		t.Errorf("verify output = %q", out.String())
+	}
+	out.Reset()
+	if err := verifyDatabaseFile(context.Background(), path, true, &out); err != nil {
+		t.Fatalf("verifyDatabaseFile JSON: %v", err)
+	}
+	var payload verifyResult
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || !payload.OK || payload.SchemaVersion != 12 {
+		t.Fatalf("verify JSON = %+v, %v (%s)", payload, err, out.String())
+	}
+	if err := verifyDatabaseFile(context.Background(), filepath.Join(dir, "missing.db"), false, &out); err == nil {
+		t.Fatal("verify accepted a missing database")
+	}
+	corrupt := filepath.Join(dir, "corrupt.db")
+	if err := os.WriteFile(corrupt, []byte("not sqlite"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := verifyDatabaseFile(context.Background(), corrupt, false, &out); err == nil {
+		t.Fatal("verify accepted a corrupt database")
 	}
 }
