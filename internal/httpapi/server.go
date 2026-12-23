@@ -178,12 +178,14 @@ func (s *Server) routes() http.Handler {
 	mux.Use(s.requestDeadlines)
 	mux.Use(s.observeRequests)
 	mux.Use(s.accessLog)
+	mux.Use(s.compress)
 	mux.Use(s.csrfProtection)
 
 	mux.Get("/healthz", s.handleHealth)
 	mux.Get("/readyz", s.handleReady)
 	mux.Get("/metrics", s.handlePrometheusMetrics)
 	mux.Get("/script.js", s.handleScript)
+	mux.Head("/script.js", s.handleScript)
 
 	// Registered with Handle (not Post) so the CORS wrapper also sees the
 	// preflight OPTIONS request before chi's method routing rejects it. The

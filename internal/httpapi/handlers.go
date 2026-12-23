@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/Motues/trickle/internal/collect"
 	"github.com/Motues/trickle/internal/ingest"
@@ -140,20 +143,53 @@ func (s *Server) writeCollectError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) handleScript(w http.ResponseWriter, r *http.Request) {
-	etag := fmt.Sprintf(`"umami-%s-%d"`, tracker.Version, len(tracker.Script))
+// gzippedScript is the compressed tracker script. It is built once because the
+// script is immutable for the lifetime of the process.
+var gzippedScript = sync.OnceValue(func() []byte {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(tracker.Script); err != nil {
+		panic(err)
+	}
+	if err := zw.Close(); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+})
 
+// handleScript serves the tracker script, negotiating gzip itself so the ETag
+// identifies the selected representation. The middleware skips responses that
+// already carry a Content-Encoding.
+func (s *Server) handleScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Header().Set("ETag", etag)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	appendVary(w.Header(), "Accept-Encoding")
 
-	if r.Header.Get("If-None-Match") == etag {
+	body := tracker.Script
+	suffix := ""
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		body = gzippedScript()
+		suffix = "-gzip"
+	}
+	etag := fmt.Sprintf(`"umami-%s-%d%s"`, tracker.Version, len(tracker.Script), suffix)
+	w.Header().Set("ETag", etag)
+
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		// A 304 carries no body and no Content-Encoding, only the validators.
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 
-	if _, err := w.Write(tracker.Script); err != nil {
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if suffix != "" {
+		w.Header().Set("Content-Encoding", gzipEncoding)
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if _, err := w.Write(body); err != nil {
 		s.log.Debug("write tracker script", "err", err)
 	}
 }

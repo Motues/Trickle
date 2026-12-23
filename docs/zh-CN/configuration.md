@@ -336,6 +336,12 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 - 服务端读请求头超时 5 秒、空闲超时 60 秒。读/写超时按路由设置：普通 JSON
   API 保持 15 秒读 / 20 秒写；GeoIP 上传端点读写预算放宽到 30 分钟；CSV 导出
   的写预算为 30 分钟，避免长下载被截断。
+- 文本响应（HTML、JS、CSS、JSON、CSV 导出、SVG）在请求带
+  `Accept-Encoding: gzip` 时使用 gzip 压缩，并返回 `Vary: Accept-Encoding`。
+  图片、字体等已压缩二进制保持原样；`gzip;q=0` 表示不压缩。`/script.js` 会
+  预压缩 tracker，并按编码区分 ETag，因此 `If-None-Match` 对匹配变体仍返回
+  `304 Not Modified`；`HEAD` 响应不带响应体，`304` 响应既不带响应体也不带
+  `Content-Encoding`。
 - 收到 `SIGINT`/`SIGTERM` 后停止接收请求、排空写入队列、checkpoint WAL 后退出。
   HTTP 停机单独使用 10 秒预算，写入队列排空另有 30 秒预算。Compose 预留了 30 秒。
 - `/healthz` 是最小存活（liveness）端点：只要进程还能响应 HTTP 就返回

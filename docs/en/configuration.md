@@ -402,6 +402,13 @@ corrupt database, and a schema newer than the binary are failures.
   write budget, the GeoIP upload endpoint gets 30 minutes for reading and
   writing, and CSV exports get a 30-minute write budget so long downloads are
   not cut off.
+- Text responses (HTML, JS, CSS, JSON, CSV exports and SVG) are compressed with
+  gzip when the request sends `Accept-Encoding: gzip`, and carry
+  `Vary: Accept-Encoding`. Images, fonts and other already-compressed binaries
+  are served as-is; `gzip;q=0` opts out. `/script.js` pre-compresses the tracker
+  and uses a distinct ETag for each encoding, so `If-None-Match` still returns
+  `304 Not Modified` for the matching variant. `HEAD` responses have no body,
+  and a `304` carries neither a body nor `Content-Encoding`.
 - On `SIGINT`/`SIGTERM`, it stops accepting requests, drains the ingest queue,
   checkpoints WAL, and exits. HTTP shutdown has its own 10s budget and the
   ingest drain gets a separate 30s budget. Compose allows 30 seconds for this.
