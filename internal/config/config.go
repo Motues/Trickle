@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -53,6 +54,14 @@ type Config struct {
 	// GeoIPDir holds the city database Trickle downloads or uploads itself.
 	// Empty means <dir of DBPath>/geoip, see GeoIPStorageDir.
 	GeoIPDir string
+	// GeoIPAutoUpdate downloads a newer monthly city database automatically
+	// while the server runs. Disabled by default.
+	GeoIPAutoUpdate bool
+	// GeoIPUpdateInterval is how often auto-update checks for a new release.
+	GeoIPUpdateInterval time.Duration
+	// GeoIPChecksumSHA256 is an optional expected SHA-256 of the downloaded
+	// archive file; a mismatch discards the download and keeps the old database.
+	GeoIPChecksumSHA256 string
 	// AdminPassword seeds the first-run admin. When empty a random password is
 	// generated and logged once. It is ignored once a user exists.
 	AdminPassword string
@@ -62,6 +71,12 @@ type Config struct {
 	// accepted range is positive to 90 days. Existing cookies keep their
 	// original expiry, so a change applies to logins from then on.
 	SessionTTL time.Duration
+	// DBCacheMiB is the SQLite page cache of the single write connection.
+	DBCacheMiB int
+	// DBReadCacheMiB is the SQLite page cache of each read-only connection.
+	DBReadCacheMiB int
+	// DBReadConns is the size of the read-only connection pool.
+	DBReadConns int
 
 	QueueSize     int
 	BatchSize     int
@@ -94,6 +109,12 @@ type Config struct {
 	// the last VACUUM that triggers a space-reclaiming VACUUM at the end of a
 	// cleanup run. Zero disables automatic VACUUM.
 	RetentionVacuumThreshold int
+	// ErrorsEnabled stores browser exception reports sent by the tracker.
+	// Disabled by default so error logs are never collected unless opted in.
+	ErrorsEnabled bool
+	// ErrorRetentionDays deletes stored error events older than this many days.
+	// It is separate from RetentionDays; zero disables error cleanup.
+	ErrorRetentionDays int
 
 	// LogFormat is "text" (key=value, default) or "json".
 	LogFormat string
@@ -115,6 +136,17 @@ const (
 // so a short value must fail loudly instead of silently weakening every token.
 const MinSecretBytes = 32
 
+// SQLite connection tuning bounds. The defaults keep a small instance inside
+// the "tens of megabytes" memory target: 16 MiB writer cache plus 4 readers x
+// 4 MiB = 32 MiB of page cache in total.
+const (
+	DefaultDBCacheMiB     = 16
+	DefaultDBReadCacheMiB = 4
+	DefaultDBReadConns    = 4
+	maxDBCacheMiB         = 4096
+	maxDBReadConns        = 64
+)
+
 // Load reads the environment and validates it.
 func Load() (Config, error) {
 	c := Config{
@@ -125,8 +157,13 @@ func Load() (Config, error) {
 		ClientIPHeader:           env("TRICKLE_CLIENT_IP_HEADER", "X-Forwarded-For"),
 		GeoIPDB:                  env("TRICKLE_GEOIP_DB", ""),
 		GeoIPDir:                 env("TRICKLE_GEOIP_DIR", ""),
+		GeoIPUpdateInterval:      24 * time.Hour,
+		GeoIPChecksumSHA256:      strings.ToLower(strings.TrimSpace(env("TRICKLE_GEOIP_SHA256", ""))),
 		AdminPassword:            env("TRICKLE_ADMIN_PASSWORD", ""),
 		SessionTTL:               auth.DefaultTTL,
+		DBCacheMiB:               DefaultDBCacheMiB,
+		DBReadCacheMiB:           DefaultDBReadCacheMiB,
+		DBReadConns:              DefaultDBReadConns,
 		QueueSize:                8192,
 		BatchSize:                512,
 		FlushInterval:            250 * time.Millisecond,
@@ -138,6 +175,7 @@ func Load() (Config, error) {
 		RetentionDays:            0,
 		RetentionInterval:        time.Hour,
 		RetentionVacuumThreshold: 50_000,
+		ErrorRetentionDays:       30,
 		LogFormat:                strings.ToLower(env("TRICKLE_LOG_FORMAT", LogFormatText)),
 		MetricsToken:             strings.TrimSpace(env("TRICKLE_METRICS_TOKEN", "")),
 	}
@@ -174,6 +212,23 @@ func Load() (Config, error) {
 	if c.GeoIPEmbedded, err = envBool("TRICKLE_GEOIP_EMBEDDED", true); err != nil {
 		return Config{}, err
 	}
+	if c.GeoIPAutoUpdate, err = envBool("TRICKLE_GEOIP_AUTO_UPDATE", false); err != nil {
+		return Config{}, err
+	}
+	if c.GeoIPUpdateInterval, err = envDuration("TRICKLE_GEOIP_UPDATE_INTERVAL", c.GeoIPUpdateInterval); err != nil {
+		return Config{}, err
+	}
+	if c.GeoIPUpdateInterval <= 0 {
+		return Config{}, fmt.Errorf("config: TRICKLE_GEOIP_UPDATE_INTERVAL must be positive, got %s", c.GeoIPUpdateInterval)
+	}
+	if c.GeoIPChecksumSHA256 != "" {
+		if len(c.GeoIPChecksumSHA256) != 64 {
+			return Config{}, fmt.Errorf("config: TRICKLE_GEOIP_SHA256 must be a 64-character hex SHA-256, got %d characters", len(c.GeoIPChecksumSHA256))
+		}
+		if _, err := hex.DecodeString(c.GeoIPChecksumSHA256); err != nil {
+			return Config{}, fmt.Errorf("config: TRICKLE_GEOIP_SHA256 is not valid hex: %v", err)
+		}
+	}
 	if c.IgnoreLocalhost, err = envBool("TRICKLE_IGNORE_LOCALHOST", false); err != nil {
 		return Config{}, err
 	}
@@ -185,6 +240,24 @@ func Load() (Config, error) {
 	}
 	if c.SessionTTL > auth.MaxTTL {
 		return Config{}, fmt.Errorf("config: TRICKLE_SESSION_TTL must not exceed %s, got %s", auth.MaxTTL, c.SessionTTL)
+	}
+	if c.DBCacheMiB, err = envIntMin("TRICKLE_DB_CACHE_MIB", c.DBCacheMiB, 1); err != nil {
+		return Config{}, err
+	}
+	if c.DBCacheMiB > maxDBCacheMiB {
+		return Config{}, fmt.Errorf("config: TRICKLE_DB_CACHE_MIB must be between 1 and %d, got %d", maxDBCacheMiB, c.DBCacheMiB)
+	}
+	if c.DBReadCacheMiB, err = envIntMin("TRICKLE_DB_READ_CACHE_MIB", c.DBReadCacheMiB, 1); err != nil {
+		return Config{}, err
+	}
+	if c.DBReadCacheMiB > maxDBCacheMiB {
+		return Config{}, fmt.Errorf("config: TRICKLE_DB_READ_CACHE_MIB must be between 1 and %d, got %d", maxDBCacheMiB, c.DBReadCacheMiB)
+	}
+	if c.DBReadConns, err = envIntMin("TRICKLE_DB_READ_CONNS", c.DBReadConns, 1); err != nil {
+		return Config{}, err
+	}
+	if c.DBReadConns > maxDBReadConns {
+		return Config{}, fmt.Errorf("config: TRICKLE_DB_READ_CONNS must be between 1 and %d, got %d", maxDBReadConns, c.DBReadConns)
 	}
 	if c.QueueSize, err = envInt("TRICKLE_QUEUE_SIZE", c.QueueSize); err != nil {
 		return Config{}, err
@@ -227,6 +300,15 @@ func Load() (Config, error) {
 	}
 	if c.RetentionVacuumThreshold, err = envIntMin("TRICKLE_RETENTION_VACUUM_THRESHOLD", c.RetentionVacuumThreshold, 0); err != nil {
 		return Config{}, err
+	}
+	if c.ErrorsEnabled, err = envBool("TRICKLE_ERRORS_ENABLED", false); err != nil {
+		return Config{}, err
+	}
+	if c.ErrorRetentionDays, err = envIntMin("TRICKLE_ERROR_RETENTION_DAYS", c.ErrorRetentionDays, 0); err != nil {
+		return Config{}, err
+	}
+	if c.ErrorRetentionDays > maxRetentionDays {
+		return Config{}, fmt.Errorf("config: TRICKLE_ERROR_RETENTION_DAYS must be between 0 and %d, got %d", maxRetentionDays, c.ErrorRetentionDays)
 	}
 	if c.LogLevel, err = parseLevel(env("TRICKLE_LOG_LEVEL", "info")); err != nil {
 		return Config{}, err

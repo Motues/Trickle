@@ -139,9 +139,15 @@ var envKeys = []string{
 	"TRICKLE_GEOIP_DB",
 	"TRICKLE_GEOIP_EMBEDDED",
 	"TRICKLE_GEOIP_DIR",
+	"TRICKLE_GEOIP_AUTO_UPDATE",
+	"TRICKLE_GEOIP_UPDATE_INTERVAL",
+	"TRICKLE_GEOIP_SHA256",
 	"TRICKLE_ADMIN_PASSWORD",
 	"TRICKLE_COOKIE_SECURE",
 	"TRICKLE_SESSION_TTL",
+	"TRICKLE_DB_CACHE_MIB",
+	"TRICKLE_DB_READ_CACHE_MIB",
+	"TRICKLE_DB_READ_CONNS",
 	"TRICKLE_QUERY_PARAMS",
 	"TRICKLE_QUERY_PARAM_ALLOWLIST",
 	"TRICKLE_QUEUE_SIZE",
@@ -304,5 +310,107 @@ func TestLoadRejectsUnknownLogFormat(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "TRICKLE_LOG_FORMAT") {
 		t.Errorf("error = %v, want it to mention TRICKLE_LOG_FORMAT", err)
+	}
+}
+
+func TestLoadDatabaseTuning(t *testing.T) {
+	t.Run("defaults keep the cache footprint small", func(t *testing.T) {
+		clearEnv(t)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.DBCacheMiB != DefaultDBCacheMiB || cfg.DBReadCacheMiB != DefaultDBReadCacheMiB || cfg.DBReadConns != DefaultDBReadConns {
+			t.Fatalf("db tuning defaults = %d/%d/%d, want %d/%d/%d",
+				cfg.DBCacheMiB, cfg.DBReadCacheMiB, cfg.DBReadConns,
+				DefaultDBCacheMiB, DefaultDBReadCacheMiB, DefaultDBReadConns)
+		}
+		if total := cfg.DBCacheMiB + cfg.DBReadConns*cfg.DBReadCacheMiB; total > 32 {
+			t.Errorf("default page cache total = %d MiB, want at most 32 MiB", total)
+		}
+	})
+
+	t.Run("overrides", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("TRICKLE_DB_CACHE_MIB", "8")
+		t.Setenv("TRICKLE_DB_READ_CACHE_MIB", "2")
+		t.Setenv("TRICKLE_DB_READ_CONNS", "2")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.DBCacheMiB != 8 || cfg.DBReadCacheMiB != 2 || cfg.DBReadConns != 2 {
+			t.Fatalf("db tuning = %d/%d/%d, want 8/2/2", cfg.DBCacheMiB, cfg.DBReadCacheMiB, cfg.DBReadConns)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		val  string
+		want string
+	}{
+		{name: "zero writer cache", key: "TRICKLE_DB_CACHE_MIB", val: "0", want: "at least 1"},
+		{name: "writer cache too large", key: "TRICKLE_DB_CACHE_MIB", val: "4097", want: "between 1 and"},
+		{name: "non-numeric read cache", key: "TRICKLE_DB_READ_CACHE_MIB", val: "big", want: "integer"},
+		{name: "zero read connections", key: "TRICKLE_DB_READ_CONNS", val: "0", want: "at least 1"},
+		{name: "too many read connections", key: "TRICKLE_DB_READ_CONNS", val: "65", want: "between 1 and"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tc.key, tc.val)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load succeeded for %s=%q, want an error", tc.key, tc.val)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadGeoUpdateSettings(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		clearEnv(t)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.GeoIPAutoUpdate || cfg.GeoIPUpdateInterval != 24*time.Hour || cfg.GeoIPChecksumSHA256 != "" {
+			t.Fatalf("geo defaults = auto %v interval %s sha %q", cfg.GeoIPAutoUpdate, cfg.GeoIPUpdateInterval, cfg.GeoIPChecksumSHA256)
+		}
+	})
+	t.Run("overrides", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("TRICKLE_GEOIP_AUTO_UPDATE", "true")
+		t.Setenv("TRICKLE_GEOIP_UPDATE_INTERVAL", "6h")
+		t.Setenv("TRICKLE_GEOIP_SHA256", "  "+strings.Repeat("AB", 32)+"  ")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.GeoIPAutoUpdate || cfg.GeoIPUpdateInterval != 6*time.Hour || cfg.GeoIPChecksumSHA256 != strings.Repeat("ab", 32) {
+			t.Fatalf("geo overrides = auto %v interval %s sha %q", cfg.GeoIPAutoUpdate, cfg.GeoIPUpdateInterval, cfg.GeoIPChecksumSHA256)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		key  string
+		val  string
+	}{
+		{name: "invalid boolean", key: "TRICKLE_GEOIP_AUTO_UPDATE", val: "sometimes"},
+		{name: "zero interval", key: "TRICKLE_GEOIP_UPDATE_INTERVAL", val: "0s"},
+		{name: "negative interval", key: "TRICKLE_GEOIP_UPDATE_INTERVAL", val: "-1h"},
+		{name: "short checksum", key: "TRICKLE_GEOIP_SHA256", val: "abcd"},
+		{name: "non-hex checksum", key: "TRICKLE_GEOIP_SHA256", val: strings.Repeat("zz", 32)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tc.key, tc.val)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load accepted %s=%q", tc.key, tc.val)
+			}
+		})
 	}
 }
