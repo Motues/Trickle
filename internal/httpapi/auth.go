@@ -27,8 +27,11 @@ func userFrom(ctx context.Context) *store.User {
 	return user
 }
 
-// currentUser resolves the session cookie and revalidates it against the user
-// row. The row version check makes password changes invalidate old cookies.
+// currentUser resolves the session cookie and revalidates it against both the
+// server-side session row and the user row. The session row makes logout and
+// sign-out-everywhere effective immediately and across restarts; the user row
+// version and username checks make password and username changes invalidate
+// cookies that were issued before the change.
 func (s *Server) currentUser(r *http.Request) (*store.User, error) {
 	cookie, err := r.Cookie(auth.CookieName)
 	if err != nil || cookie.Value == "" {
@@ -37,6 +40,9 @@ func (s *Server) currentUser(r *http.Request) (*store.User, error) {
 
 	claims, err := s.auth.Parse(cookie.Value)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.auth.ValidateSession(r.Context(), claims); err != nil {
 		return nil, err
 	}
 
@@ -48,6 +54,15 @@ func (s *Server) currentUser(r *http.Request) (*store.User, error) {
 		return nil, auth.ErrInvalidToken
 	}
 	return user, nil
+}
+
+// pruneAuthSessions deletes expired session rows. Login and logout call it so
+// auth_session stays bounded without a background job; a cleanup failure must
+// not break the authentication operation itself, so it is only logged.
+func (s *Server) pruneAuthSessions(ctx context.Context) {
+	if _, err := s.auth.PruneSessions(ctx); err != nil {
+		s.log.Warn("prune auth sessions", "err", err)
+	}
 }
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
@@ -163,18 +178,53 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, expires, err := s.auth.Issue(user)
+	token, expires, err := s.auth.Issue(r.Context(), user)
 	if err != nil {
 		s.log.Error("login: issue token", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	s.limiter.reset(key)
+	s.pruneAuthSessions(r.Context())
 	s.setSessionCookie(w, token, expires)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleLogout revokes the session named by the cookie, when there is one and
+// its token still parses, and clears the cookie. Missing, expired or tampered
+// cookies are not an error: logout stays idempotent and always ends with a
+// cleared cookie and 204.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(auth.CookieName); err == nil && cookie.Value != "" {
+		if claims, err := s.auth.Parse(cookie.Value); err == nil {
+			if err := s.auth.RevokeSession(r.Context(), claims.SessionID); err != nil {
+				s.log.Error("logout: revoke session", "err", err)
+				writeError(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+		}
+	}
+	s.pruneAuthSessions(r.Context())
+	s.clearSessionCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleLogoutAll revokes every active session of the signed-in account,
+// including the one that made this request, and clears the cookie. It runs
+// behind requireAuth, so a missing or already revoked session gets 401 before
+// reaching the handler.
+func (s *Server) handleLogoutAll(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if _, err := s.auth.RevokeAllSessions(r.Context(), user.ID); err != nil {
+		s.log.Error("logout all: revoke sessions", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	s.pruneAuthSessions(r.Context())
 	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -222,15 +272,23 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// updated_at changed, so the current cookie's version is stale. Reissue one
-	// for this browser; every other session is now invalid.
+	// The new hash makes every old cookie stale through the token version, and
+	// revoking the rows as well keeps the server-side state in sync: every other
+	// browser is signed out immediately, including sessions whose token is
+	// replayed from a copy. Issue a fresh session for this browser only.
+	if _, err := s.auth.RevokeAllSessions(r.Context(), user.ID); err != nil {
+		s.log.Error("change password: revoke sessions", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	updated, err := s.st.GetUserByID(r.Context(), user.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	token, expires, err := s.auth.Issue(updated)
+	token, expires, err := s.auth.Issue(r.Context(), updated)
 	if err != nil {
+		s.log.Error("change password: issue token", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -246,9 +304,9 @@ type updateUsernameRequest struct {
 const maxUsernameBytes = 255
 
 // handleUpdateUsername renames the signed-in account. A rename changes the
-// session token, because the token embeds the username: the response carries a
-// fresh cookie so this browser stays signed in while every other session is
-// invalidated.
+// session token, because the token embeds the username: every old session is
+// revoked and the response carries a fresh cookie so this browser stays signed
+// in while every other session is invalidated.
 func (s *Server) handleUpdateUsername(w http.ResponseWriter, r *http.Request) {
 	user := userFrom(r.Context())
 	if user == nil {
@@ -290,13 +348,21 @@ func (s *Server) handleUpdateUsername(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The username claim already invalidates old tokens; revoke the rows too so
+	// the server-side state matches. The fresh session below is the only one
+	// left for this account.
+	if _, err := s.auth.RevokeAllSessions(r.Context(), user.ID); err != nil {
+		s.log.Error("update username: revoke sessions", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	updated, err := s.st.GetUserByID(r.Context(), user.ID)
 	if err != nil {
 		s.log.Error("update username: reload user", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	token, expires, err := s.auth.Issue(updated)
+	token, expires, err := s.auth.Issue(r.Context(), updated)
 	if err != nil {
 		s.log.Error("update username: issue token", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

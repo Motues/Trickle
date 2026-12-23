@@ -14,8 +14,13 @@ Umami 兼容采集 API 的公开契约。
 - 所有 `/api` 下的写请求（包括登录和登出）都必须带
   `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。
   只有 `/api/send` 和 `/api/batch` 例外。
-- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`，30 天）鉴权。
-  同源浏览器请求会自动携带。
+- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`；有效期由
+  `TRICKLE_SESSION_TTL` 控制，默认 30 天、最长 90 天）鉴权。签名 token 内带随机
+  `jti`，指向 `auth_session` 表的一行；只有该行存在、未撤销且未过期时请求才算已登录。
+  退出登录、退出所有设备、修改密码或用户名都会撤销对应会话，撤销状态持久化在
+  SQLite 中，重启后仍然有效。同源浏览器请求会自动携带该 Cookie。
+- 过期的 `auth_session` 行会在登录和退出登录时顺带清理；已撤销的行保留到其原本的
+  过期时间，这样重启后仍能看到撤销状态。
 
 ## 1. 鉴权
 
@@ -23,7 +28,8 @@ Umami 兼容采集 API 的公开契约。
 |---|---|---|---|
 | GET | `/api/auth/status` | 否 | 当前登录状态 + 是否已有账号 |
 | POST | `/api/auth/login` | 否 | 登录，成功返回 `204` 并设置 Cookie |
-| POST | `/api/auth/logout` | 否 | 清除 Cookie，总是返回 `204` |
+| POST | `/api/auth/logout` | 否 | 撤销当前会话并清除 Cookie，总是返回 `204` |
+| POST | `/api/auth/logout-all` | 是 | 撤销当前用户的全部会话并清除 Cookie |
 | GET | `/api/auth/me` | 是 | 当前用户 |
 | PATCH | `/api/auth/me` | 是 | 修改当前用户名 |
 | POST | `/api/auth/password` | 是 | 修改当前密码 |
@@ -72,6 +78,29 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
   -d '{"username":"admin","password":"change-me"}'
 ```
 
+### `POST /api/auth/logout`
+
+- 撤销 `trickle_session` Cookie 对应的服务端会话，并清除 Cookie。
+- 总是返回 `204`：没有 Cookie、Cookie 无效或已过期时不会撤销任何会话，只清除
+  Cookie。
+- 和所有写请求一样需要 `X-Trickle-Client: dashboard`。
+- 退出前复制的旧 Cookie 访问任何受保护端点都会得到 `401`。撤销状态持久化在 SQLite
+  中，重启后仍然生效。
+
+### `POST /api/auth/logout-all`
+
+```http
+POST /api/auth/logout-all
+X-Trickle-Client: dashboard
+```
+
+- 需要已登录。
+- 撤销当前账号的全部有效会话（包括发起本次请求的会话），并清除当前 Cookie。
+- 成功返回 `204`。当前浏览器和其他浏览器上的旧 Cookie 都会得到 `401`。
+- 未登录返回 `401`。
+- 怀疑密码或 Cookie 泄露时使用：所有其他浏览器都必须重新登录；撤销状态重启后仍然
+  有效。
+
 ### `GET /api/auth/me`
 
 返回 `User` 对象，密码哈希永不返回。未登录返回 `401`。
@@ -86,8 +115,9 @@ X-Trickle-Client: dashboard
 {"username":"new-name"}
 ```
 
-- `200`，返回更新后的 `User`。会话 token 内含用户名，因此响应会为当前浏览器重新下发
-  `trickle_session`，同一账号的其他会话立即失效。
+- `200`，返回更新后的 `User`。会话 token 内含用户名，因此该账号的所有旧会话都会
+  被撤销；响应会为当前浏览器重新下发 `trickle_session`，并创建新的 `auth_session`
+  行。其他会话的 Cookie 访问受保护端点会得到 `401`，且撤销状态重启后仍然有效。
 - `400` 用户名为空或超过 255 字节。
 - `409` 用户名已被其他账号占用。
 
@@ -101,7 +131,8 @@ X-Trickle-Client: dashboard
 {"currentPassword":"old","newPassword":"new"}
 ```
 
-- `204`，同时使该用户的其他已签发会话失效。
+- `204`，同时撤销该用户的全部旧会话，并为当前浏览器下发新 Cookie、创建新的
+  `auth_session` 行。旧 Cookie 访问受保护端点会得到 `401`，重启后仍然无效。
 - `400` 新密码短于 8 位。
 - `401` 当前密码错误。
 

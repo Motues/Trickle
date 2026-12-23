@@ -119,7 +119,7 @@ func TestDocsScreenshots(t *testing.T) {
 		Store:     st,
 		Collector: col,
 		Ingester:  ing,
-		Auth:      auth.NewManager([]byte("docs-screenshot-secret"), auth.DefaultTTL),
+		Auth:      auth.NewManager([]byte("docs-screenshot-secret"), auth.DefaultTTL, st),
 		Analytics: analytics.New(st, analytics.Options{Logger: log}),
 		Logger:    log,
 		Version:   "docs",

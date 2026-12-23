@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Motues/trickle/internal/auth"
 )
 
 // Config is the fully resolved runtime configuration.
@@ -49,6 +51,10 @@ type Config struct {
 	AdminPassword string
 	// CookieSecure marks the session cookie Secure. Enable behind HTTPS.
 	CookieSecure bool
+	// SessionTTL is how long a dashboard login lasts. Default 30 days; the
+	// accepted range is positive to 90 days. Existing cookies keep their
+	// original expiry, so a change applies to logins from then on.
+	SessionTTL time.Duration
 
 	QueueSize     int
 	BatchSize     int
@@ -77,6 +83,7 @@ func Load() (Config, error) {
 		GeoIPDB:          env("TRICKLE_GEOIP_DB", ""),
 		GeoIPDir:         env("TRICKLE_GEOIP_DIR", ""),
 		AdminPassword:    env("TRICKLE_ADMIN_PASSWORD", ""),
+		SessionTTL:       auth.DefaultTTL,
 		QueueSize:        8192,
 		BatchSize:        512,
 		FlushInterval:    250 * time.Millisecond,
@@ -106,6 +113,12 @@ func Load() (Config, error) {
 	}
 	if c.CookieSecure, err = envBool("TRICKLE_COOKIE_SECURE", false); err != nil {
 		return Config{}, err
+	}
+	if c.SessionTTL, err = envDuration("TRICKLE_SESSION_TTL", c.SessionTTL); err != nil {
+		return Config{}, err
+	}
+	if c.SessionTTL > auth.MaxTTL {
+		return Config{}, fmt.Errorf("config: TRICKLE_SESSION_TTL must not exceed %s, got %s", auth.MaxTTL, c.SessionTTL)
 	}
 	if c.QueueSize, err = envInt("TRICKLE_QUEUE_SIZE", c.QueueSize); err != nil {
 		return Config{}, err

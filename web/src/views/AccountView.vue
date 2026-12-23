@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
+import OverlayPanel from '../components/OverlayPanel.vue'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime } from '../lib/format'
 import { toast } from '../lib/toast'
+import { navigate } from '../router'
 import { auth } from '../stores/auth'
+import { websites } from '../stores/websites'
 
 const username = computed(() => auth.state.user?.username ?? '')
 
@@ -16,6 +19,9 @@ const profileError = ref<string | null>(null)
 const passwordForm = reactive({ current: '', next: '', confirm: '' })
 const passwordSaving = ref(false)
 const passwordError = ref<string | null>(null)
+
+const logoutAllOpen = ref(false)
+const logoutAllBusy = ref(false)
 
 const profileDirty = computed(
   () => profileForm.username.trim() !== username.value && profileForm.username.trim() !== '',
@@ -92,6 +98,32 @@ async function savePassword(): Promise<void> {
     passwordError.value = errorMessage(error, 'account.password.saveFailed')
   } finally {
     passwordSaving.value = false
+  }
+}
+
+function openLogoutAll(): void {
+  if (logoutAllBusy.value) return
+  logoutAllOpen.value = true
+}
+
+function closeLogoutAll(): void {
+  if (logoutAllBusy.value) return
+  logoutAllOpen.value = false
+}
+
+async function logoutAllDevices(): Promise<void> {
+  if (logoutAllBusy.value) return
+  logoutAllBusy.value = true
+  try {
+    await auth.logoutAll()
+    websites.clear()
+    logoutAllOpen.value = false
+    navigate('/login', { replace: true })
+    toast.success(t('account.sessions.loggedOut'))
+  } catch (error) {
+    toast.error(errorMessage(error, 'account.sessions.logoutFailed'))
+  } finally {
+    logoutAllBusy.value = false
   }
 }
 </script>
@@ -199,5 +231,49 @@ async function savePassword(): Promise<void> {
         </form>
       </div>
     </section>
+
+    <section class="settings-section">
+      <header class="settings-head">
+        <div>
+          <h2 class="section-title">{{ t('account.sessions.title') }}</h2>
+          <p class="field-hint">{{ t('account.sessions.hint') }}</p>
+        </div>
+      </header>
+      <div class="settings-body danger-rows">
+        <div class="danger-row">
+          <div>
+            <p class="danger-title">{{ t('account.sessions.devicesTitle') }}</p>
+            <p class="field-hint">{{ t('account.sessions.devicesHint') }}</p>
+          </div>
+          <button class="btn btn-sm btn-danger" type="button" @click="openLogoutAll">
+            {{ t('account.sessions.logoutAll') }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <OverlayPanel
+      :open="logoutAllOpen"
+      :title="t('account.sessions.confirmTitle')"
+      @close="closeLogoutAll"
+    >
+      <div class="confirm-body">
+        <p>{{ t('account.sessions.confirmBody') }}</p>
+        <p class="field-hint">{{ t('account.sessions.confirmHint') }}</p>
+      </div>
+      <template #footer>
+        <button class="btn" type="button" :disabled="logoutAllBusy" @click="closeLogoutAll">
+          {{ t('common.cancel') }}
+        </button>
+        <button
+          class="btn btn-danger"
+          type="button"
+          :disabled="logoutAllBusy"
+          @click="logoutAllDevices"
+        >
+          {{ logoutAllBusy ? t('account.sessions.working') : t('account.sessions.confirm') }}
+        </button>
+      </template>
+    </OverlayPanel>
   </div>
 </template>

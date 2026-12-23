@@ -19,8 +19,16 @@ Umami-compatible collection API.
   must equal the request `Host`. The only exceptions are `/api/send` and
   `/api/batch`.
 - Dashboard authentication uses the HttpOnly cookie `trickle_session`
-  (`SameSite=Lax`, 30 days). Browser requests on the same origin carry it
-  automatically.
+  (`SameSite=Lax`; lifetime `TRICKLE_SESSION_TTL`, 30 days by default and at
+  most 90 days). The signed token carries a random `jti` naming a row in the
+  `auth_session` table; a request is authenticated only while that row exists,
+  is unrevoked and has not expired. Logging out, signing out of all devices,
+  and changing the password or username all revoke the stored session(s), and
+  the revocation is persisted in SQLite so it survives restarts. Browser
+  requests on the same origin carry the cookie automatically.
+- Expired `auth_session` rows are pruned on login and logout. Revoked rows are
+  kept until their original expiry so the revocation state is still present
+  after a restart.
 
 ## 1. Authentication
 
@@ -28,7 +36,8 @@ Umami-compatible collection API.
 |---|---|---|---|
 | GET | `/api/auth/status` | no | Current session and whether any user exists |
 | POST | `/api/auth/login` | no | Log in; returns `204` and sets the cookie |
-| POST | `/api/auth/logout` | no | Clear the cookie; always `204` |
+| POST | `/api/auth/logout` | no | Revoke the current session and clear the cookie; always `204` |
+| POST | `/api/auth/logout-all` | yes | Revoke every session of the current user and clear the cookie |
 | GET | `/api/auth/me` | yes | Current user |
 | PATCH | `/api/auth/me` | yes | Rename the current user |
 | POST | `/api/auth/password` | yes | Change the current password |
@@ -78,6 +87,33 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
   -d '{"username":"admin","password":"change-me"}'
 ```
 
+### `POST /api/auth/logout`
+
+- Revokes the server-side session named by the `trickle_session` cookie and
+  clears the cookie.
+- Always `204`, including when no cookie is sent or the cookie is already
+  invalid or expired; in those cases no session is revoked and the cookie is
+  simply cleared.
+- Requires `X-Trickle-Client: dashboard` like every state-changing call.
+- A cookie copied before logout gets `401` on every protected endpoint. The
+  revocation is persisted in SQLite, so it still applies after a restart.
+
+### `POST /api/auth/logout-all`
+
+```http
+POST /api/auth/logout-all
+X-Trickle-Client: dashboard
+```
+
+- Requires a valid session.
+- Revokes every active session of the signed-in account, including the one
+  making the request, and clears the cookie.
+- `204` on success. The old cookie from this browser and from every other
+  browser is rejected with `401`.
+- `401` when not signed in.
+- Useful after a suspected password or cookie leak: every other browser must
+  sign in again. The revocation persists across restarts.
+
 ### `GET /api/auth/me`
 
 Returns the `User` object. Password hashes are never returned. `401` when not
@@ -93,9 +129,11 @@ X-Trickle-Client: dashboard
 {"username":"new-name"}
 ```
 
-- `200` with the updated `User`. The session token embeds the username, so the
-  response sets a fresh `trickle_session` cookie for this browser; every other
-  session of the same account is invalidated.
+- `200` with the updated `User`. The token embeds the username, so every old
+  session of the account is revoked; the response sets a fresh
+  `trickle_session` cookie backed by a new `auth_session` row for this browser.
+  Cookies from every other session get `401`, and the revocation survives
+  restarts.
 - `400` for a blank username or one longer than 255 bytes.
 - `409` when another account already uses the name.
 
@@ -109,7 +147,9 @@ X-Trickle-Client: dashboard
 {"currentPassword":"old","newPassword":"new"}
 ```
 
-- `204` on success. Other sessions for the same user are invalidated.
+- `204` on success. Every old session of the user is revoked, and a fresh
+  cookie and `auth_session` row are issued for this browser. Old cookies get
+  `401`, which holds across restarts.
 - `400` when the new password is shorter than 8 characters.
 - `401` when the current password is wrong.
 

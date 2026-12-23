@@ -61,6 +61,16 @@ async function logout(): Promise<void> {
   }
 }
 
+/**
+ * Revokes every session of the account, including this browser. The local
+ * state is only cleared after the server confirms, so a failed request leaves
+ * the user signed in and able to retry.
+ */
+async function logoutAll(): Promise<void> {
+  await api.logoutAll()
+  reset()
+}
+
 /** Replaces the cached user after a profile change (e.g. a rename). */
 function setUser(user: User): void {
   state.user = user
@@ -71,6 +81,7 @@ export const auth = {
   init,
   login,
   logout,
+  logoutAll,
   reset,
   setUser,
 }

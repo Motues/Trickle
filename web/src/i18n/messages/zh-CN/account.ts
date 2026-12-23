@@ -23,4 +23,19 @@ export const accountZh = {
   'account.role': '角色：{role}',
   'account.role.admin': '管理员',
   'account.memberSince': '创建于 {time}',
+  'account.sessions.title': '登录会话',
+  'account.sessions.hint':
+    '退出所有设备会撤销该账号在所有浏览器上的登录会话；立即生效，服务重启后仍然有效。',
+  'account.sessions.devicesTitle': '退出所有设备',
+  'account.sessions.devicesHint':
+    '如果怀疑密码或登录 Cookie 已泄露，用它让所有设备（包括当前浏览器）立即退出登录。',
+  'account.sessions.logoutAll': '退出所有设备',
+  'account.sessions.confirmTitle': '退出所有设备？',
+  'account.sessions.confirmBody':
+    '该账号当前登录的每一台设备都会立即退出，包括当前浏览器。其他浏览器上保存的 Cookie 将无法继续访问，需要重新登录。',
+  'account.sessions.confirmHint': '此操作不可撤销，但不会修改密码或统计数据。',
+  'account.sessions.confirm': '确认退出所有设备',
+  'account.sessions.working': '正在退出…',
+  'account.sessions.loggedOut': '已退出所有设备，请重新登录',
+  'account.sessions.logoutFailed': '退出所有设备失败',
 }

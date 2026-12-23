@@ -165,6 +165,7 @@ func (s *Server) routes() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
 
+			r.Post("/auth/logout-all", s.handleLogoutAll)
 			r.Get("/auth/me", s.handleMe)
 			r.Patch("/auth/me", s.handleUpdateUsername)
 			r.Post("/auth/password", s.handleChangePassword)

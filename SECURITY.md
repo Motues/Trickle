@@ -24,7 +24,14 @@ steps if possible. You should receive an initial response within a few days.
   ranges are loopback and private networks; narrow `TRICKLE_TRUSTED_PROXIES`
   when your topology allows it.
 - Treat `TRICKLE_SECRET`, the database, and backups as sensitive: they contain
-  user password hashes and analytics data.
+  user password hashes, analytics data, and dashboard session rows.
+- Dashboard sessions are revocable server-side: each cookie names a row in
+  `auth_session` in SQLite. Signing out, **Account settings → Sign out of all
+  devices** (`POST /api/auth/logout-all`), and changing the password or
+  username revoke the stored session(s). Revocation is persisted, so it
+  survives restarts and a copied cookie stops working immediately. Restoring
+  an older database backup also restores the session state from that backup,
+  including sessions revoked after it was taken.
 - Run one instance per database. Trickle is designed for a single writer and
   does not support horizontal scaling.
 - Failed logins are throttled per client address and, as a backstop, globally.

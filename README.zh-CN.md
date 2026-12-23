@@ -158,6 +158,7 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_DB` | `data.db` | SQLite 文件路径 |
 | `TRICKLE_ADMIN_PASSWORD` | 空 | 首次启动的管理员密码；为空时随机生成并打印一次 |
 | `TRICKLE_COOKIE_SECURE` | `false` | HTTPS 部署时设为 `true` |
+| `TRICKLE_SESSION_TTL` | `720h` | 仪表盘会话有效期（Go duration，最长 90 天） |
 | `TRICKLE_SECRET` | 自动生成并保存 | 会话与缓存令牌的 HMAC 密钥 |
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供真实客户端 IP 的反向代理 |
 | `TRICKLE_GEOIP_DB` | 空 | 可选的城市级 MaxMind 数据库，用于地区/城市 |
@@ -181,6 +182,9 @@ IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表�
 - 容器监听 `3000` 端口；只发布到可信网络，或者放在反向代理后面。
 - 定期备份 `/data` 卷。备份、恢复、反向代理、GeoIP 和升级步骤见
   [部署文档](docs/zh-CN/deployment.md)。
+- 仪表盘会话保存在服务端 SQLite 中，可以撤销。怀疑登录 Cookie 泄露时，在
+  **账户设置 → 退出所有设备** 中让所有会话立即失效；修改密码或用户名同样会使
+  其他会话失效，且撤销状态在重启后仍然有效。
 
 ## 从源码构建
 

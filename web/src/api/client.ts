@@ -191,6 +191,10 @@ export const api = {
   logout(): Promise<void> {
     return request<void>('/api/auth/logout', { method: 'POST' })
   },
+  /** Revokes every session of this account, including the current one. */
+  logoutAll(): Promise<void> {
+    return request<void>('/api/auth/logout-all', { method: 'POST' })
+  },
   me(): Promise<User> {
     return request<User>('/api/auth/me')
   },

@@ -3,6 +3,9 @@ package auth
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"regexp"
@@ -61,12 +64,18 @@ func TestHashPasswordValidation(t *testing.T) {
 }
 
 func TestTokenRoundTrip(t *testing.T) {
-	manager := NewManager([]byte("token-test-secret"), DefaultTTL)
+	st := newTestStore(t)
+	ctx := context.Background()
+	user, err := st.CreateUser(ctx, "admin", "hash-1", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	manager := NewManager([]byte("token-test-secret"), DefaultTTL, st)
 	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
 	manager.SetClock(func() time.Time { return now })
 
-	user := &store.User{ID: "user-1", Username: "admin", Role: "admin", UpdatedAt: 100}
-	token, expires, err := manager.Issue(user)
+	token, expires, err := manager.Issue(ctx, user)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
@@ -78,18 +87,61 @@ func TestTokenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if claims.UserID != "user-1" || claims.Username != "admin" || claims.Version != PasswordVersion(user) {
+	if claims.UserID != user.ID || claims.Username != "admin" || claims.Version != PasswordVersion(user) {
 		t.Fatalf("claims = %+v", claims)
+	}
+	if claims.SessionID == "" {
+		t.Fatal("token has no jti")
+	}
+	if claims.IssuedAt != now.Unix() || claims.ExpiresAt != expires.Unix() {
+		t.Fatalf("lifetime claims = %+v, expires %v", claims, expires)
+	}
+
+	session, err := st.GetAuthSession(ctx, claims.SessionID)
+	if err != nil {
+		t.Fatalf("GetAuthSession: %v", err)
+	}
+	if session.UserID != user.ID || session.CreatedAt != now.Unix() || session.ExpiresAt != expires.Unix() {
+		t.Fatalf("session = %+v", session)
+	}
+	if session.RevokedAt != nil {
+		t.Fatalf("fresh session is revoked: %+v", session)
+	}
+	if err := manager.ValidateSession(ctx, claims); err != nil {
+		t.Fatalf("ValidateSession: %v", err)
+	}
+
+	// Every login gets its own jti and row, so revoking one does not touch
+	// the others.
+	second, _, err := manager.Issue(ctx, user)
+	if err != nil {
+		t.Fatalf("second Issue: %v", err)
+	}
+	secondClaims, err := manager.Parse(second)
+	if err != nil {
+		t.Fatalf("Parse second: %v", err)
+	}
+	if secondClaims.SessionID == claims.SessionID {
+		t.Fatal("two logins reused the same session id")
+	}
+	if _, err := st.GetAuthSession(ctx, secondClaims.SessionID); err != nil {
+		t.Fatalf("second session was not persisted: %v", err)
 	}
 }
 
 func TestTokenRejectsTamperingAndExpiry(t *testing.T) {
-	manager := NewManager([]byte("token-test-secret"), time.Hour)
+	st := newTestStore(t)
+	ctx := context.Background()
+	user, err := st.CreateUser(ctx, "admin", "hash-1", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	manager := NewManager([]byte("token-test-secret"), time.Hour, st)
 	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
 	manager.SetClock(func() time.Time { return now })
 
-	user := &store.User{ID: "user-1", Username: "admin", Role: "admin", UpdatedAt: 1}
-	token, _, err := manager.Issue(user)
+	token, _, err := manager.Issue(ctx, user)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
@@ -103,9 +155,134 @@ func TestTokenRejectsTamperingAndExpiry(t *testing.T) {
 		t.Fatal("tampered payload accepted")
 	}
 
+	// A correctly signed token without the jti claim is refused: it could
+	// never name a server-side session.
+	noSession := signTestClaims(t, manager, Claims{
+		UserID:    user.ID,
+		Username:  user.Username,
+		Role:      user.Role,
+		Version:   PasswordVersion(user),
+		IssuedAt:  now.Unix(),
+		ExpiresAt: now.Add(time.Hour).Unix(),
+	})
+	if _, err := manager.Parse(noSession); err == nil {
+		t.Fatal("token without jti accepted")
+	}
+
 	manager.SetClock(func() time.Time { return now.Add(2 * time.Hour) })
 	if _, err := manager.Parse(token); err == nil {
 		t.Fatal("expired token accepted")
+	}
+}
+
+func TestManagerSessionValidationAndRevocation(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	user, err := st.CreateUser(ctx, "admin", "hash-1", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser admin: %v", err)
+	}
+	other, err := st.CreateUser(ctx, "other", "hash-2", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser other: %v", err)
+	}
+
+	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	manager := NewManager([]byte("token-test-secret"), time.Hour, st)
+	manager.SetClock(func() time.Time { return now })
+
+	issue := func(u *store.User) *Claims {
+		t.Helper()
+		token, _, err := manager.Issue(ctx, u)
+		if err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		claims, err := manager.Parse(token)
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		return claims
+	}
+	first := issue(user)
+	second := issue(user)
+	otherClaims := issue(other)
+	for _, claims := range []*Claims{first, second, otherClaims} {
+		if err := manager.ValidateSession(ctx, claims); err != nil {
+			t.Fatalf("ValidateSession fresh: %v", err)
+		}
+	}
+
+	// Revoking one session leaves the account's other sessions alone and the
+	// row stays visible (with revoked_at) so the decision survives restarts.
+	if err := manager.RevokeSession(ctx, first.SessionID); err != nil {
+		t.Fatalf("RevokeSession: %v", err)
+	}
+	if err := manager.ValidateSession(ctx, first); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("revoked session ValidateSession = %v, want ErrInvalidToken", err)
+	}
+	if err := manager.ValidateSession(ctx, second); err != nil {
+		t.Fatalf("sibling session after revoke: %v", err)
+	}
+	session, err := st.GetAuthSession(ctx, first.SessionID)
+	if err != nil {
+		t.Fatalf("GetAuthSession revoked: %v", err)
+	}
+	if session.RevokedAt == nil || *session.RevokedAt != now.Unix() {
+		t.Fatalf("revoked_at = %v, want %d", session.RevokedAt, now.Unix())
+	}
+	if n, err := manager.PruneSessions(ctx); err != nil || n != 0 {
+		t.Fatalf("PruneSessions before expiry = %d, %v; want 0, nil", n, err)
+	}
+
+	// Revoke-all touches only the target account.
+	n, err := manager.RevokeAllSessions(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("RevokeAllSessions: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("RevokeAllSessions affected %d rows, want 1 (the still-active session)", n)
+	}
+	if err := manager.ValidateSession(ctx, second); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("session after revoke-all = %v, want ErrInvalidToken", err)
+	}
+	if err := manager.ValidateSession(ctx, otherClaims); err != nil {
+		t.Fatalf("other account's session after revoke-all: %v", err)
+	}
+	if n, err := manager.RevokeAllSessions(ctx, user.ID); err != nil || n != 0 {
+		t.Fatalf("second RevokeAllSessions = %d, %v; want 0, nil", n, err)
+	}
+
+	// A claims object naming one account with a session row belonging to
+	// another must not validate.
+	mismatch := *otherClaims
+	mismatch.SessionID = second.SessionID
+	if err := manager.ValidateSession(ctx, &mismatch); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("mismatched user/session = %v, want ErrInvalidToken", err)
+	}
+
+	// The persisted expiry is enforced even when the token signature and
+	// timestamps still look fine to Parse.
+	third := issue(user)
+	manager.SetClock(func() time.Time { return now.Add(2 * time.Hour) })
+	if err := manager.ValidateSession(ctx, third); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("expired server-side session = %v, want ErrInvalidToken", err)
+	}
+	// Expired rows (revoked or not) are cleaned up; 4 rows were created.
+	if n, err := manager.PruneSessions(ctx); err != nil || n != 4 {
+		t.Fatalf("PruneSessions after expiry = %d, %v; want 4, nil", n, err)
+	}
+	if _, err := st.GetAuthSession(ctx, first.SessionID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired session still present: %v", err)
+	}
+}
+
+func TestManagerClampsTTL(t *testing.T) {
+	st := newTestStore(t)
+	if got := NewManager([]byte("token-test-secret"), 0, st).TTL(); got != DefaultTTL {
+		t.Fatalf("zero TTL = %s, want %s", got, DefaultTTL)
+	}
+	if got := NewManager([]byte("token-test-secret"), 365*24*time.Hour, st).TTL(); got != MaxTTL {
+		t.Fatalf("over-long TTL = %s, want %s", got, MaxTTL)
 	}
 }
 
@@ -115,7 +292,28 @@ func TestTokenRequiresSecret(t *testing.T) {
 			t.Fatal("NewManager with empty secret did not panic")
 		}
 	}()
-	NewManager(nil, time.Hour)
+	NewManager(nil, time.Hour, nil)
+}
+
+func TestNewManagerRequiresSessionStore(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewManager with a nil session store did not panic")
+		}
+	}()
+	NewManager([]byte("token-test-secret"), time.Hour, nil)
+}
+
+// signTestClaims signs an arbitrary claims payload so tests can exercise tokens
+// the Issue path would never produce, such as one missing its jti.
+func signTestClaims(t *testing.T, manager *Manager, claims Claims) string {
+	t.Helper()
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatalf("marshal claims: %v", err)
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(payload)
+	return tokenPrefix + "." + encoded + "." + manager.sign(encoded)
 }
 
 func TestEnsureAdminWithPassword(t *testing.T) {

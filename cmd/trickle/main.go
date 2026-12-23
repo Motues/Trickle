@@ -167,7 +167,7 @@ func run() error {
 	})
 	logger.Info("geoip provider", "provider", geoConfig.Provider)
 
-	authMgr := auth.NewManager(secret, auth.DefaultTTL)
+	authMgr := auth.NewManager(secret, cfg.SessionTTL, st)
 	analyticsSvc := analytics.New(st, analytics.Options{Logger: logger})
 
 	webFS, hasDashboard := web.Dist()

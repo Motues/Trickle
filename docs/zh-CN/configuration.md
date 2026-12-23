@@ -14,6 +14,7 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_SECRET` | 自动生成并保存到数据库 | 用于会话 Cookie、会话 ID 和缓存令牌的 HMAC 密钥。 |
 | `TRICKLE_ADMIN_PASSWORD` | 空 | 只在数据库没有用户时使用；为空时生成随机密码并打印一次。 |
 | `TRICKLE_COOKIE_SECURE` | `false` | 给会话 Cookie 加 `Secure`；HTTPS 部署应设为 `true`。 |
+| `TRICKLE_SESSION_TTL` | `720h` | 仪表盘会话有效期（Go duration）。必须为正数，最长 `2160h`（90 天）；只影响之后的新登录。 |
 | `TRICKLE_SALT_ROTATION` | `month` | 访客身份轮换周期：`month`、`day` 或 `none`。 |
 | `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | 反向代理传递真实客户端 IP 的请求头。 |
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供客户端 IP 头的 CIDR，逗号分隔。 |
@@ -42,6 +43,26 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 用于签名仪表盘会话，过短或可猜测的值会让攻击者伪造管理员 Cookie，因此 Trickle
 会拒绝启动而不是静默接受。更换有效密钥会使现有仪表盘会话失效，并改变访客/会话
 ID 的派生方式，已有访客可能被重新计数。单实例部署通常留空即可。
+
+### `TRICKLE_SESSION_TTL`
+
+仪表盘登录在服务端可撤销：每个 `trickle_session` Cookie 都是签名 token，其中的 `jti`
+指向 `auth_session` 表的一行；只有该行存在、未撤销且未过期时请求才被接受。这个变量
+控制新登录的有效期，默认 `720h`（30 天），使用 Go duration 语法（`24h`、`720h`），
+必须为正数且不能超过 `2160h`（90 天）。非法或超过上限的值会让 Trickle 拒绝启动。
+已有会话保持签发时的过期时间，修改只影响之后的新登录。
+
+- **退出登录**（`POST /api/auth/logout`）只撤销当前浏览器对应的会话。
+- **退出所有设备**（账户设置，或 `POST /api/auth/logout-all`）撤销该账号的全部会话，
+  包括发起请求的会话。
+- 修改密码或用户名会撤销所有旧会话，并为执行修改的浏览器签发一个新会话；其他浏览器
+  会得到 `401`。
+
+撤销状态以 `revoked_at` 保存在 SQLite 中，因此重启后仍然有效，复制出去的旧 Cookie 在
+原本过期前会持续失败。恢复较旧的数据库备份也会一并恢复当时的会话状态（包括备份之后
+才撤销的会话）。过期的行会在登录和退出登录时清理；已撤销的行保留到原本的过期时间。
+没有后台清理任务。从尚未支持服务端会话的旧版本升级时，已有仪表盘 Cookie 会因为缺少
+`jti` 而一次性失效，重新登录即可。
 
 ### `TRICKLE_ADMIN_PASSWORD`
 
@@ -240,6 +261,8 @@ docker compose exec trickle trickle -version
   当前版本没有自动清理任务。
 - 当前版本没有自动事件保留策略，也没有定时备份。请自行安排外部备份，必要时
   定期清理。参见[部署文档](deployment.md#备份与恢复)。
+- 仪表盘会话保存在 `auth_session` 表。过期的行会在下一次登录或退出登录时删除；
+  已撤销的行保留到原本的过期时间。没有后台清理任务。
 - WAL 模式要求本地磁盘。不要把数据库放在 NFS、SMB 或无法提供共享内存语义的
   网络块设备上。
 - 每个数据库只能运行一个 Trickle 进程，不支持多个写入者。

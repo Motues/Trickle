@@ -118,7 +118,7 @@ func newTestServerWithOptions(t *testing.T, mutate func(*config.Config), log *sl
 		t.Fatalf("CreateUser: %v", err)
 	}
 
-	authMgr := auth.NewManager([]byte("test-secret"), auth.DefaultTTL)
+	authMgr := auth.NewManager([]byte("test-secret"), auth.DefaultTTL, st)
 	analyticsSvc := analytics.New(st, analytics.Options{Logger: log})
 
 	return newTestServerWithDeps(t, testServerDeps{

@@ -56,6 +56,18 @@ type User struct {
 	UpdatedAt    int64  `json:"updatedAt"`
 }
 
+// AuthSession is a server-side dashboard login session. The signed cookie
+// carries its ID; a request is authenticated only while the row exists, is
+// unrevoked and has not expired. Persisting it in SQLite makes logout and
+// sign-out-everywhere survive restarts.
+type AuthSession struct {
+	ID        string
+	UserID    string
+	CreatedAt int64
+	ExpiresAt int64
+	RevokedAt *int64
+}
+
 // Session identifies a unique visitor. It is inserted once and never updated
 // on the hot path; visitor counts are COUNT(DISTINCT session_id) over events.
 type Session struct {

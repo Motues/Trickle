@@ -26,4 +26,19 @@ export const accountEn = {
   'account.role': 'Role: {role}',
   'account.role.admin': 'Administrator',
   'account.memberSince': 'Created {time}',
+  'account.sessions.title': 'Sessions',
+  'account.sessions.hint':
+    'Signing out of all devices revokes every browser session for this account. It takes effect immediately and survives a server restart.',
+  'account.sessions.devicesTitle': 'Sign out of all devices',
+  'account.sessions.devicesHint':
+    'Use this if you suspect a password or session cookie has leaked: every device, including this browser, is signed out at once.',
+  'account.sessions.logoutAll': 'Sign out all devices',
+  'account.sessions.confirmTitle': 'Sign out of all devices?',
+  'account.sessions.confirmBody':
+    'Every device signed in to this account will be signed out immediately, including this browser. Cookies saved in other browsers stop working and those devices must sign in again.',
+  'account.sessions.confirmHint': 'This cannot be undone. It does not change your password or analytics data.',
+  'account.sessions.confirm': 'Sign out all devices',
+  'account.sessions.working': 'Signing out…',
+  'account.sessions.loggedOut': 'Signed out on all devices. Please sign in again.',
+  'account.sessions.logoutFailed': 'Failed to sign out all devices',
 }

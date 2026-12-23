@@ -3,8 +3,11 @@
 //
 // Passwords use PBKDF2-HMAC-SHA256 from the standard library (Go 1.24+), which
 // keeps the binary dependency-free. Cookies are HMAC-signed, opaque strings;
-// the payload carries the user ID and a version that changes when the password
-// does, so changing the password logs out other browsers.
+// the payload carries the user ID, a version that changes when the password
+// does and the ID of a server-side auth_session row. Logout and sign-out-
+// everywhere revoke that row, while password and username changes alter the
+// version/username claims, so old cookies stop working immediately and the
+// revocation survives restarts.
 package auth
 
 import (

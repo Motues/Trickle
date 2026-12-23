@@ -15,6 +15,7 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_SECRET` | generated and stored in the database | HMAC key used for session cookies, session IDs, and cache tokens. |
 | `TRICKLE_ADMIN_PASSWORD` | empty | Password used only when the database has no users. Empty means generate a random password and log it once. |
 | `TRICKLE_COOKIE_SECURE` | `false` | Adds `Secure` to the session cookie. Set to `true` behind HTTPS. |
+| `TRICKLE_SESSION_TTL` | `720h` | Dashboard session lifetime as a Go duration. Positive, at most `2160h` (90 days). Applies to new logins. |
 | `TRICKLE_SALT_ROTATION` | `month` | Visitor identity rotation: `month`, `day`, or `none`. |
 | `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header carrying the client IP behind a reverse proxy. |
 | `TRICKLE_TRUSTED_PROXIES` | loopback and private CIDRs | Comma-separated CIDRs allowed to supply the client IP header. |
@@ -48,6 +49,33 @@ start instead of silently accepting one. Changing the effective secret
 invalidates existing dashboard sessions and changes how visitor and session IDs
 are derived, so existing visitors may be counted again. For a normal
 single-instance deployment, leaving it empty is the simplest safe choice.
+
+### `TRICKLE_SESSION_TTL`
+
+Dashboard logins are revocable server-side: each `trickle_session` cookie is a
+signed token whose `jti` names a row in the `auth_session` table, and a request
+is accepted only while that row exists, is unrevoked and has not expired. This
+variable sets how long a new login lasts. The default is `720h` (30 days); the
+value uses Go duration syntax (`24h`, `720h`), must be positive, and must not
+exceed `2160h` (90 days). An invalid or over-long value makes Trickle refuse to
+start. Existing sessions keep the expiry they were issued with; a change
+applies to logins from then on.
+
+- **Sign out** (`POST /api/auth/logout`) revokes only the session in the current
+  browser.
+- **Sign out of all devices** (Account settings, or `POST /api/auth/logout-all`)
+  revokes every session of the account, including the caller's.
+- Changing the password or username revokes every old session and issues a new
+  one for the browser that made the change; other browsers get `401`.
+
+Revocations are stored in SQLite (`revoked_at`), so they survive restarts and a
+copied cookie keeps failing until its original expiry. Restoring an older
+database backup also restores the session state from that backup, including
+sessions revoked after it was taken. Expired rows are pruned on login and
+logout; revoked rows are kept until their original expiry. There is no
+background cleanup job. Upgrading from a build that predates server-side
+sessions invalidates existing dashboard cookies once, because old tokens carry
+no `jti`; users simply sign in again.
 
 ### `TRICKLE_ADMIN_PASSWORD`
 
@@ -284,6 +312,9 @@ docker compose exec trickle trickle -version
 - There is no automatic event retention or scheduled backup in this release.
   Plan external backups and, if required, periodic cleanup. See
   [Deployment](deployment.md#backup-and-restore).
+- Dashboard sessions live in `auth_session`. Expired rows are removed on the
+  next login or logout; revoked rows stay until their original expiry. There
+  is no background cleanup job.
 - WAL mode requires local disk. Do not put the database on NFS, SMB, or a
   network block device that does not provide shared-memory semantics.
 - Run exactly one Trickle process per database. Multiple writers are not

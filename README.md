@@ -170,6 +170,7 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_DB` | `data.db` | SQLite database path |
 | `TRICKLE_ADMIN_PASSWORD` | empty | First-run admin password; random and logged once when empty |
 | `TRICKLE_COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
+| `TRICKLE_SESSION_TTL` | `720h` | Dashboard session lifetime (Go duration, at most 90 days) |
 | `TRICKLE_SECRET` | generated and stored | HMAC secret for sessions and cache tokens |
 | `TRICKLE_TRUSTED_PROXIES` | loopback + private CIDRs | Proxies allowed to supply the client IP header |
 | `TRICKLE_GEOIP_DB` | empty | Optional city-level MaxMind database for region/city |
@@ -197,6 +198,10 @@ variables; changes and downloads apply immediately.
   put a reverse proxy in front of it.
 - Back up the `/data` volume. See [Deployment](docs/en/deployment.md) for
   backup, restore, reverse proxy, GeoIP, and upgrade instructions.
+- Dashboard sessions are stored server-side in SQLite and can be revoked. After
+  a suspected cookie leak, use **Account settings → Sign out of all devices**;
+  changing the password or username also invalidates every other session, and
+  the revocation survives restarts.
 
 ## Build from source
 

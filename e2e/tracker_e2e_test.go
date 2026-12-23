@@ -134,7 +134,7 @@ func TestOfficialTrackerCollectsEvents(t *testing.T) {
 		Store:     st,
 		Collector: col,
 		Ingester:  ing,
-		Auth:      auth.NewManager([]byte("e2e-secret"), auth.DefaultTTL),
+		Auth:      auth.NewManager([]byte("e2e-secret"), auth.DefaultTTL, st),
 		Analytics: analytics.New(st, analytics.Options{Logger: log}),
 		Logger:    log,
 		Version:   "e2e",
