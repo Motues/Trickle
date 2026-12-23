@@ -279,8 +279,7 @@ export const api = {
         }
         reject(uploadFailure(xhr))
       }
-      xhr.onerror = () =>
-        reject(new ApiError(t('errors.network'), 0, 'network'))
+      xhr.onerror = () => reject(new ApiError(t('errors.network'), 0, 'network'))
       xhr.onabort = () => reject(new ApiError(t('errors.uploadCanceled'), 0, 'aborted'))
       signal?.addEventListener('abort', () => xhr.abort(), { once: true })
       xhr.send(body)
@@ -355,10 +354,11 @@ export const api = {
   },
 
   /** Normal `<a href>` target for the CSV export (not a fetch). */
-  exportPath(id: string, query: AnalyticsQuery, type: 'all' | 'pageview' | 'custom' | 'performance' = 'all'): string {
-    return (
-      sitePath(id, '/export') +
-      buildQuery({ ...analyticsQuery(query), type })
-    )
+  exportPath(
+    id: string,
+    query: AnalyticsQuery,
+    type: 'all' | 'pageview' | 'custom' | 'performance' = 'all',
+  ): string {
+    return sitePath(id, '/export') + buildQuery({ ...analyticsQuery(query), type })
   },
 }

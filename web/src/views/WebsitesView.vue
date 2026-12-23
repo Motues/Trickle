@@ -31,7 +31,10 @@ function openSite(id: string): void {
       </button>
     </header>
 
-    <div v-if="websites.state.loading && websites.state.items.length === 0" class="site-table-skeleton">
+    <div
+      v-if="websites.state.loading && websites.state.items.length === 0"
+      class="site-table-skeleton"
+    >
       <div v-for="index in 6" :key="index" class="skeleton skeleton-row" />
     </div>
 

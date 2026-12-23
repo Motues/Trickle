@@ -31,7 +31,9 @@ watch(
 
 const memberSince = computed(() => {
   const createdAt = auth.state.user?.createdAt
-  return createdAt ? formatDateTime(createdAt * 1000, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC') : ''
+  return createdAt
+    ? formatDateTime(createdAt * 1000, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+    : ''
 })
 
 const roleLabel = computed(() => {
@@ -127,7 +129,11 @@ async function savePassword(): Promise<void> {
           <p v-if="profileError" class="form-error" role="alert">{{ profileError }}</p>
 
           <div class="form-actions">
-            <button class="btn btn-primary" type="submit" :disabled="profileSaving || !profileDirty">
+            <button
+              class="btn btn-primary"
+              type="submit"
+              :disabled="profileSaving || !profileDirty"
+            >
               {{ profileSaving ? t('common.saving') : t('account.username.save') }}
             </button>
           </div>

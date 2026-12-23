@@ -268,7 +268,9 @@ onBeforeUnmount(() => {
                   @keydown.enter.prevent="selected = event"
                   @keydown.space.prevent="selected = event"
                 >
-                  <td class="num nowrap">{{ formatDateTimeShort(event.createdAt * 1000, timezone) }}</td>
+                  <td class="num nowrap">
+                    {{ formatDateTimeShort(event.createdAt * 1000, timezone) }}
+                  </td>
                   <td class="cell-path">
                     <span class="mono">{{ event.urlPath || '/' }}</span>
                     <span v-if="event.urlQuery" class="muted">?{{ event.urlQuery }}</span>

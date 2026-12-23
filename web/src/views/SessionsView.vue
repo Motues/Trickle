@@ -137,9 +137,11 @@ function clientLabel(row: SessionRow): string {
 }
 
 function locationLabel(row: SessionRow): string {
-  return [row.city, row.region, row.country ? countryLabel(row.country) : '']
-    .filter(Boolean)
-    .join(', ') || '—'
+  return (
+    [row.city, row.region, row.country ? countryLabel(row.country) : '']
+      .filter(Boolean)
+      .join(', ') || '—'
+  )
 }
 
 function prettyProps(raw: string | undefined): string {
@@ -194,7 +196,10 @@ const sessionMeta = computed(() => {
           .join(', ') || '—',
     },
     { label: t('sessions.distinctId'), value: session.distinctId || '—' },
-    { label: t('sessions.createdAt'), value: formatDateTime(session.createdAt * 1000, timezone.value) },
+    {
+      label: t('sessions.createdAt'),
+      value: formatDateTime(session.createdAt * 1000, timezone.value),
+    },
   ]
 })
 
@@ -258,12 +263,7 @@ onBeforeUnmount(() => {
         <button class="btn" type="button" @click="applySearch">
           {{ t('sessions.searchAction') }}
         </button>
-        <button
-          v-if="appliedSearch"
-          class="btn btn-ghost"
-          type="button"
-          @click="clearSearch"
-        >
+        <button v-if="appliedSearch" class="btn btn-ghost" type="button" @click="clearSearch">
           {{ t('common.clear') }}
         </button>
       </div>
@@ -454,11 +454,7 @@ onBeforeUnmount(() => {
                 </p>
 
                 <ol class="timeline">
-                  <li
-                    v-for="event in group.events"
-                    :key="event.id"
-                    class="timeline-item"
-                  >
+                  <li v-for="event in group.events" :key="event.id" class="timeline-item">
                     <span class="timeline-dot" aria-hidden="true" />
                     <div class="timeline-body">
                       <p class="timeline-main">

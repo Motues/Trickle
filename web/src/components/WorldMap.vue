@@ -139,7 +139,8 @@ function describeAria(code: string): string {
 
 const zoomPercent = computed(() => Math.round(zoom.value * 100))
 const transform = computed(
-  () => `translate(${panX.value.toFixed(3)} ${panY.value.toFixed(3)}) scale(${zoom.value.toFixed(4)})`,
+  () =>
+    `translate(${panX.value.toFixed(3)} ${panY.value.toFixed(3)}) scale(${zoom.value.toFixed(4)})`,
 )
 
 function pointFrom(event: MouseEvent): { x: number; y: number } {
@@ -234,11 +235,7 @@ function onPointerMove(event: PointerEvent): void {
 
   const scaleX = VIEW_WIDTH / rect.width
   const scaleY = VIEW_HEIGHT / rect.height
-  const [x, y] = clampPan(
-    dragStart.panX + dx * scaleX,
-    dragStart.panY + dy * scaleY,
-    zoom.value,
-  )
+  const [x, y] = clampPan(dragStart.panX + dx * scaleX, dragStart.panY + dy * scaleY, zoom.value)
   panX.value = x
   panY.value = y
   dragging.value = true
@@ -439,11 +436,7 @@ function select(code: string): void {
         <div class="world-map-legend" aria-hidden="true">
           <span class="small muted">{{ t('components.map.legendLow') }}</span>
           <span class="world-map-scale">
-            <i
-              v-for="step in 5"
-              :key="step"
-              :style="{ opacity: 0.18 + step * 0.164 }"
-            />
+            <i v-for="step in 5" :key="step" :style="{ opacity: 0.18 + step * 0.164 }" />
           </span>
           <span class="small muted">{{ t('components.map.legendHigh') }}</span>
         </div>

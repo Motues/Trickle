@@ -24,7 +24,8 @@ export const sitesEn = {
     'Optional. Used for display and for matching the website by domain; separate multiple domains with commas; ',
   'sites.form.domainHintSuffix': ' matches subdomains.',
   'sites.form.timezone': 'Timezone',
-  'sites.form.timezoneHint': 'Reports are bucketed by the website timezone; defaults to Asia/Shanghai.',
+  'sites.form.timezoneHint':
+    'Reports are bucketed by the website timezone; defaults to Asia/Shanghai.',
   'sites.create': 'Create website',
   'sites.creating': 'Creating…',
   'sites.created': 'Website created. Install the tracking code.',

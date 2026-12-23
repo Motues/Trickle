@@ -42,7 +42,8 @@ export const sessionsEn = {
   'sessions.visitMeta': 'Pages {pageviews} · Events {events}',
   'sessions.entry': 'Entry',
   'sessions.exit': 'Exit',
-  'sessions.timelineNote': 'The timeline groups events by visit, ascending by time within each visit.',
+  'sessions.timelineNote':
+    'The timeline groups events by visit, ascending by time within each visit.',
   'sessions.listLoadFailed': 'Failed to load sessions',
   'sessions.detailLoadFailed': 'Failed to load session details',
 }

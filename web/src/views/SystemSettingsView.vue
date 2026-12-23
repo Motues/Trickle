@@ -1,12 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, api } from '../api/client'
-import type {
-  GeoIPLocalStatus,
-  GeoIPProvider,
-  GeoIPSettings,
-  GeoIPTestResult,
-} from '../api/types'
+import type { GeoIPLocalStatus, GeoIPProvider, GeoIPSettings, GeoIPTestResult } from '../api/types'
 import ErrorState from '../components/ErrorState.vue'
 import FileDrop from '../components/FileDrop.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
@@ -913,7 +908,8 @@ onBeforeUnmount(() => {
                 </form>
                 <p class="field-hint">
                   {{ t('systemSettings.source.hintPrefix') }}<code>{month}</code
-                  >{{ t('systemSettings.source.hintMiddle') }}<code>https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz</code
+                  >{{ t('systemSettings.source.hintMiddle')
+                  }}<code>https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz</code
                   >{{ t('systemSettings.source.hintSuffix') }}
                 </p>
               </details>

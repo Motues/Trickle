@@ -215,13 +215,7 @@ function onTriggerKeydown(event: KeyboardEvent): void {
       closeMenu()
       return
     default:
-      if (
-        !open.value ||
-        event.key.length !== 1 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey
-      ) {
+      if (!open.value || event.key.length !== 1 || event.metaKey || event.ctrlKey || event.altKey) {
         return
       }
       typeAhead(event.key)

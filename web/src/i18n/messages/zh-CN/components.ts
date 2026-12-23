@@ -13,11 +13,9 @@ export const componentsZh = {
   'components.map.resetShort': '重置',
   'components.map.legendLow': '少',
   'components.map.legendHigh': '多',
-  'components.map.emptyNote':
-    '所选时间范围内还没有国家/地区数据。内网或本地访问无法解析地理位置。',
+  'components.map.emptyNote': '所选时间范围内还没有国家/地区数据。内网或本地访问无法解析地理位置。',
   'components.map.unmappedNote': '另有 {count} 位访客的国家未知（未收录的 IP 或内网访问）。',
-  'components.map.hintNote':
-    '点击国家/地区可按国家筛选；滚轮缩放，拖动平移。南海诸岛以点标注。',
+  'components.map.hintNote': '点击国家/地区可按国家筛选；滚轮缩放，拖动平移。南海诸岛以点标注。',
   'components.chart.aria':
     '访问趋势图，共 {points} 个时间点，页面浏览合计 {views} 次。使用左右方向键查看更多时间点。',
   'components.chart.empty': '所选时间范围内暂无数据',

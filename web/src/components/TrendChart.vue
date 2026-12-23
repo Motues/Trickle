@@ -147,15 +147,11 @@ const hoverPoint = computed<SeriesPoint | null>(() => {
 })
 
 const hoverX = computed(() =>
-  hoverIndex.value === null
-    ? 0
-    : plot.value.x(hoverIndex.value) + plot.value.barWidth / 2,
+  hoverIndex.value === null ? 0 : plot.value.x(hoverIndex.value) + plot.value.barWidth / 2,
 )
 
 const hoverBandX = computed(() =>
-  hoverIndex.value === null
-    ? 0
-    : PAD.left + hoverIndex.value * plot.value.band,
+  hoverIndex.value === null ? 0 : PAD.left + hoverIndex.value * plot.value.band,
 )
 
 const hoverLabel = computed(() =>

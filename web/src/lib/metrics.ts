@@ -14,7 +14,11 @@ export interface OverviewMetric {
  * absent because the API does not accept them as filter fields. The order also
  * drives the two/three/three/two column rhythm of the ranking grid.
  */
-const METRIC_DEFINITIONS: readonly { type: MetricType; labelKey: MessageKey; filterField: FilterField }[] = [
+const METRIC_DEFINITIONS: readonly {
+  type: MetricType
+  labelKey: MessageKey
+  filterField: FilterField
+}[] = [
   { type: 'path', labelKey: 'metrics.path', filterField: 'path' },
   { type: 'referrer', labelKey: 'metrics.referrer', filterField: 'referrer' },
   { type: 'browser', labelKey: 'metrics.browser', filterField: 'browser' },

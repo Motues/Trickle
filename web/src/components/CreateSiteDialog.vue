@@ -86,9 +86,8 @@ async function submit(): Promise<void> {
           spellcheck="false"
         />
         <span class="field-hint">
-          {{ t('sites.form.domainHintPrefix') }}<code>*.example.com</code>{{
-            t('sites.form.domainHintSuffix')
-          }}
+          {{ t('sites.form.domainHintPrefix') }}<code>*.example.com</code
+          >{{ t('sites.form.domainHintSuffix') }}
         </span>
       </label>
       <div class="field">

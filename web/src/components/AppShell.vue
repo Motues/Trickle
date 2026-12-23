@@ -39,9 +39,7 @@ const sitesActive = computed(() => SITE_ROUTES.includes(route.value.name))
 const systemActive = computed(() => route.value.name === 'system-settings')
 const username = computed(() => auth.state.user?.username ?? t('shell.admin'))
 const initial = computed(() => (username.value.trim().charAt(0) || 'T').toUpperCase())
-const siteInList = computed(() =>
-  websites.state.items.some((site) => site.id === currentId.value),
-)
+const siteInList = computed(() => websites.state.items.some((site) => site.id === currentId.value))
 
 const siteNav = computed(() =>
   SITE_NAV.map((item) => ({

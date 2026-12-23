@@ -1,12 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type {
-  Filter,
-  MetricValue,
-  PageviewsResponse,
-  StatsResponse,
-} from '../api/types'
+import type { Filter, MetricValue, PageviewsResponse, StatsResponse } from '../api/types'
 import { t } from '../i18n'
 import { isCountryCode, countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
@@ -48,7 +43,11 @@ interface KpiItem {
 const { id, website, timezone, detailError } = useSite()
 
 const statsState = reactive<Loadable<StatsResponse>>({ loading: true, error: null, data: null })
-const seriesState = reactive<Loadable<PageviewsResponse>>({ loading: true, error: null, data: null })
+const seriesState = reactive<Loadable<PageviewsResponse>>({
+  loading: true,
+  error: null,
+  data: null,
+})
 /** Every country, not just the ten shown in the ranking card, so the map is complete. */
 const mapState = reactive<MetricState>({ loading: true, error: null, values: [] })
 const metricStates = reactive<Record<string, MetricState>>({})
@@ -228,17 +227,12 @@ function onMapSelect(selection: MapSelection): void {
   const metric = countryMetric()
   if (!metric) return
   const value =
-    selection.op === 'in'
-      ? (selection.values ?? [selection.value]).join(',')
-      : selection.value
+    selection.op === 'in' ? (selection.values ?? [selection.value]).join(',') : selection.value
   const exists = filters.value.some(
     (filter) => filter.field === metric.filterField && filter.value === value,
   )
   if (exists) return
-  filters.value = [
-    ...filters.value,
-    { field: metric.filterField, op: selection.op, value },
-  ]
+  filters.value = [...filters.value, { field: metric.filterField, op: selection.op, value }]
   void load()
 }
 

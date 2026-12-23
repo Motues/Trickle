@@ -108,7 +108,8 @@ export const systemSettingsEn = {
 
   'systemSettings.upload.title': 'Offline mount',
   'systemSettings.upload.dropLabel': 'Drag a .mmdb or .mmdb.gz here, or click to choose',
-  'systemSettings.upload.dropHint': 'Accepts DB-IP / GeoLite2 .mmdb or .mmdb.gz files, up to 512 MB',
+  'systemSettings.upload.dropHint':
+    'Accepts DB-IP / GeoLite2 .mmdb or .mmdb.gz files, up to 512 MB',
   'systemSettings.upload.uploading': 'Uploading…',
   'systemSettings.upload.submit': 'Upload and mount',
   'systemSettings.upload.cancel': 'Cancel upload',

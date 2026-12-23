@@ -125,9 +125,7 @@ onBeforeUnmount(() => {
         <div>
           <p class="notice-title">{{ t('realtime.refreshFailed') }}</p>
           <p class="notice-text">
-            {{ error }}{{
-              paused ? t('realtime.retryWhenVisible') : t('realtime.retryEvery5s')
-            }}
+            {{ error }}{{ paused ? t('realtime.retryWhenVisible') : t('realtime.retryEvery5s') }}
           </p>
         </div>
         <button class="btn btn-sm" type="button" @click="load()">
