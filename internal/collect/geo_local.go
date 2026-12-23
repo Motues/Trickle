@@ -228,6 +228,9 @@ type GeoLibrary struct {
 
 	mu    sync.Mutex
 	state GeoDownloadState
+	// snapMu keeps Status from mixing the mounted database with a task state
+	// observed on the other side of a publish or remove transition.
+	snapMu sync.RWMutex
 	// wg tracks the background download so tests and shutdown can wait for it.
 	wg sync.WaitGroup
 
@@ -338,6 +341,8 @@ func (l *GeoLibrary) Status(ctx context.Context) GeoLibraryStatus {
 	if l == nil {
 		return status
 	}
+	l.snapMu.RLock()
+	defer l.snapMu.RUnlock()
 
 	if l.swapper != nil {
 		local := l.swapper.LocalGeoStatus()
@@ -737,6 +742,8 @@ func (l *GeoLibrary) install(ctx context.Context, meta ManagedGeoMetadata) error
 			meta.URLTemplate = previous.URLTemplate
 		}
 	}
+	l.snapMu.Lock()
+	defer l.snapMu.Unlock()
 	if l.st != nil {
 		if err := l.saveMetadata(ctx, meta); err != nil {
 			_ = geo.Close()
@@ -769,6 +776,8 @@ func (l *GeoLibrary) Remove(ctx context.Context) error {
 	}
 	l.mu.Unlock()
 
+	l.snapMu.Lock()
+	defer l.snapMu.Unlock()
 	fallback := l.fallbackGeo()
 	if l.swapper != nil {
 		l.swapper.SetLocalGeo(fallback)
