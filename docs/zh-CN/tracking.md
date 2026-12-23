@@ -141,6 +141,38 @@ window.umami.track()
 
 返回 `null` 丢弃事件；也可以返回 Promise。
 
+## 隐私边界与查询串
+
+Tracker 发送的页面地址取自 `location.href`。默认情况下（`TRICKLE_QUERY_PARAMS=all`），
+服务端会把完整查询串保存到事件的 `url_query`，并在仪表盘事件列表/详情、API 和 CSV
+导出中展示。查询串可能包含密码重置 token、OAuth `code`、登录或邀请令牌、邮件跟踪参数
+等，不应原样长期保存。Trickle 的隐私边界如下：
+
+- **服务端策略（推荐）**：设置 `TRICKLE_QUERY_PARAMS=redact` 把常见敏感参数的值替换为
+  `redacted`，或设为 `strip` 完全丢弃查询串；也可以用
+  `TRICKLE_QUERY_PARAM_ALLOWLIST` 只保留分析所需参数，例如
+  `utm_source,utm_medium,utm_campaign,page`。策略在入库前生效，因此数据库、仪表盘、
+  API 和导出都看不到被遮蔽或丢弃的值。组合语义见[配置文档](configuration.md)。
+- **UTM 仍然可用**：`utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、
+  `utm_term` 归因列始终从原始 URL 解析；`redact` 保留这些参数原文，`strip` 或白名单
+  只会让它们从 `url_query` 中消失，不影响 UTM 统计字段。注意即使在 `strip` 下，
+  `utm_*` 参数的值仍会写入归因列，不要把敏感信息伪装成 UTM 参数。
+- **客户端 opt-out（辅助）**：tracker 的 `data-exclude-search="true"` 会在发送前去掉
+  查询串；`beforeSend` 可以改写或丢弃 `payload.url`。客户端处理只能约束使用该脚本的
+  浏览器，无法阻止直接调用公开采集端点的请求，因此不能替代服务端策略。
+- **其他字段不由查询串策略覆盖**：`url_path`（包括 hash/fragment）、页面标题、自定义
+  事件属性（`data-umami-event-*` 或 `track()` 的 data）会按发送内容保存；来源地址只
+  保存 hostname 和 path，不保存查询串。不要在标题、路径、hash、自定义属性或 Referer
+  中放入敏感数据；需要去掉 hash 时可设 `data-exclude-hash="true"`。
+- **历史数据不会回填或清理**：修改策略只影响之后采集的事件。已有行的 `url_query`、
+  备份和导出保持原样；如曾采集敏感参数，请在停写后手动清理数据库中的 `url_query`
+  并更换已泄露的令牌或密码。软删除站点也不会自动删除其事件行。
+
+验证方式：设置 `TRICKLE_QUERY_PARAMS=redact` 后访问
+`https://example.com/p?token=secret&utm_source=hn`，在事件详情或 API 中应看到
+`token=redacted&utm_source=hn`；`strip` 下 `url_query` 为空，但 UTM 来源仍记为
+`hn`。
+
 ## 内容安全策略（CSP）
 
 如果网站启用了 CSP，需要允许 tracker 脚本和采集端点：

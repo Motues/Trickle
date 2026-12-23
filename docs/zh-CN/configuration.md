@@ -20,6 +20,8 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供客户端 IP 头的 CIDR，逗号分隔。 |
 | `TRICKLE_DISABLE_BOT_CHECK` | `false` | 关闭基于 User-Agent 的机器人过滤。 |
 | `TRICKLE_IGNORE_LOCALHOST` | `false` | 丢弃来自环回/私有地址的事件。 |
+| `TRICKLE_QUERY_PARAMS` | `all` | 页面 URL 查询串保留策略：`all`、`redact` 或 `strip`。 |
+| `TRICKLE_QUERY_PARAM_ALLOWLIST` | 空 | 逗号分隔的查询参数名白名单；设置后只保留这些参数。 |
 | `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式数据库（`.mmdb`），用于补充地区与城市。 |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库。 |
 | `TRICKLE_GEOIP_DIR` | 数据库同目录的 `geoip/` | 设置页下载/上传的城市库存放目录。 |
@@ -108,6 +110,52 @@ Trickle 才会信任该请求头。默认值：
 不属于可信代理的地址。客户端自己塞在最前面的伪造值会被忽略，代理无论是覆盖还是
 追加该头都安全。`TRICKLE_TRUSTED_PROXIES` 应尽量收窄：列表中的地址在扫描请求头
 时同样会被跳过。
+
+### `TRICKLE_QUERY_PARAMS` 与 `TRICKLE_QUERY_PARAM_ALLOWLIST`
+
+这两个变量决定事件入库时 `url_query` 字段保留什么。它们只影响页面 URL 的查询串，不影响
+`url_path`、页面标题、来源路径或自定义事件属性。既有的 `utm_source`、`utm_medium`、
+`utm_campaign`、`utm_content`、`utm_term` 归因列始终从原始 URL 解析，与这里的策略
+无关。
+
+- `all`（默认）：原样保存原始查询串，与引入策略前的行为一致，便于升级兼容。代价是
+  密码重置 token、OAuth `code`、邮件跟踪参数等也会进入数据库，并出现在事件列表、
+  详情、API 和 CSV 导出中。公网实例建议改为 `redact` 或 `strip`。
+- `redact`：解析查询串，把常见敏感参数的值替换为固定占位符 `redacted`，保留键名、
+  参数顺序和重复参数。参数名匹配不区分大小写，并忽略 `_`、`-`、`.` 的差异（例如
+  `access_token`、`access-token`、`accessToken` 等价），同时识别 `token[]` 这类
+  数组后缀。覆盖的常见名称包括 `token`、`access_token`、`refresh_token`、
+  `id_token`、`code`、`password`、`passwd`、`secret`、`key`、`api_key`、
+  `auth`、`session`、`sessionid`、`sid`、`signature`、`sig`、`otp`、
+  `nonce`、`jwt`、`csrf` 等，以及以 `token`、`password`、`secret`、`key`、
+  `signature`、`sig`、`sessionid` 等结尾的名称。`utm_*` 参数永不遮蔽。
+- `strip`：完全丢弃查询串，`url_query` 为空。该模式优先于白名单，设置后白名单被忽略。
+
+`TRICKLE_QUERY_PARAM_ALLOWLIST` 是逗号分隔的参数名白名单（忽略空白、大小写不敏感、
+重复项去重）；未设置、为空或只含逗号时不启用。启用后只保留白名单中的参数，其余全部
+丢弃。与各模式的组合语义：
+
+| `TRICKLE_QUERY_PARAMS` | 设置白名单后的行为 |
+|---|---|
+| `all` | 仅保留白名单参数，值原样保存；显式列入的敏感参数也不会被遮蔽。 |
+| `redact` | 先按白名单过滤，再对保留下来的敏感参数值做遮蔽；白名单不会解除遮蔽。 |
+| `strip` | 仍然丢弃整个查询串，白名单被忽略。 |
+
+`redact` 和启用白名单时会重新解析查询串：按 `&` 分隔，非法百分号转义按字面处理而不是
+让采集失败，空段忽略，重复键按原顺序保留，输出按规范 URL 编码并以原始参数顺序重建。
+`all` 且未设置白名单时原样返回，包括不合法的转义。
+
+示例：
+
+```yaml
+environment:
+  TRICKLE_QUERY_PARAMS: redact
+  # 只保留分析所需参数；上面的 redact 会继续遮蔽白名单中的敏感名称
+  TRICKLE_QUERY_PARAM_ALLOWLIST: utm_source,utm_medium,utm_campaign,page,ref
+```
+
+策略在事件入库前生效，只影响之后采集的事件；已有历史数据、导出和备份不会回填或清理。
+如需处理历史数据，请在停写后手动清理 `event.url_query` 或重建数据库。详见[埋点](tracking.md)。
 
 ### `TRICKLE_GEOIP_DB` 与 `TRICKLE_GEOIP_EMBEDDED`
 

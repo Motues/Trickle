@@ -44,6 +44,15 @@ type Options struct {
 	// injectable for tests; empty values use the public services.
 	GeoIPInfoURL string
 	GeoIPAPIURL  string
+	// QueryParams controls how the page URL query string is stored:
+	// "all" (default), "redact" or "strip". See QueryParamsAll,
+	// QueryParamsRedact and QueryParamsStrip.
+	QueryParams string
+	// QueryParamAllowlist, when non-empty, restricts the stored query string
+	// to these parameter names (matched case-insensitively); other parameters
+	// are dropped. In redact mode allowlisted sensitive names are still
+	// redacted. strip mode ignores the allowlist.
+	QueryParamAllowlist []string
 }
 
 // Collector turns a tracker request into database work.
@@ -55,6 +64,7 @@ type Collector struct {
 	sites  *SiteCache
 	ing    *ingest.Ingester
 	geo    *GeoResolver
+	query  queryPolicy
 	log    *slog.Logger
 
 	// domainMisses deduplicates the warning about an unconfigured hostname so
@@ -85,6 +95,7 @@ func New(st *store.Store, ing *ingest.Ingester, geo *Geo, opts Options) *Collect
 		sites:           NewSiteCache(st, opts.Logger),
 		ing:             ing,
 		geo:             geoResolver,
+		query:           newQueryPolicy(opts.QueryParams, opts.QueryParamAllowlist),
 		log:             opts.Logger,
 		domainMisses:    make(map[string]time.Time, 16),
 		domainMissTTL:   unconfiguredDomainLogTTL,
@@ -233,7 +244,7 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 
 	switch req.Type {
 	case TypeEvent:
-		event, err = buildEvent(site.ID, sessionID, visitID, payload, props, store.EventTypePageView, now)
+		event, err = buildEvent(site.ID, sessionID, visitID, payload, props, store.EventTypePageView, now, c.query)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +253,7 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 			event.EventName = trunc(name, 50)
 		}
 	case TypePerformance:
-		event, err = buildEvent(site.ID, sessionID, visitID, payload, "{}", store.EventTypePerformance, now)
+		event, err = buildEvent(site.ID, sessionID, visitID, payload, "{}", store.EventTypePerformance, now, c.query)
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +333,7 @@ func (c *Collector) resolveIdentity(websiteID string, client Client, now time.Ti
 	return derived, c.ident.visit(derived, now)
 }
 
-func buildEvent(websiteID, sessionID, visitID string, p *Payload, props string, eventType int, now time.Time) (*store.Event, error) {
+func buildEvent(websiteID, sessionID, visitID string, p *Payload, props string, eventType int, now time.Time, query queryPolicy) (*store.Event, error) {
 	page, err := url.Parse(p.URL)
 	if err != nil || page.Scheme == "" || page.Host == "" {
 		return nil, fmt.Errorf("%w: invalid url %q", ErrInvalidPayload, p.URL)
@@ -343,19 +354,23 @@ func buildEvent(websiteID, sessionID, visitID string, p *Payload, props string, 
 		CreatedAt: eventTime(p.Timestamp, now),
 		EventType: eventType,
 		URLPath:   trunc(path, 500),
-		URLQuery:  trunc(page.RawQuery, 500),
+		// Apply the retention policy before truncating so a long sensitive
+		// value cannot survive truncation or be stored in the database at all.
+		URLQuery:  trunc(query.apply(page.RawQuery), 500),
 		PageTitle: trunc(p.Title, 500),
 		Hostname:  trunc(firstNonEmpty(p.Hostname, page.Hostname()), 100),
 		Tag:       trunc(p.Tag, 50),
 		Props:     props,
 	}
 
-	query := page.Query()
-	event.UTMSource = trunc(query.Get("utm_source"), 255)
-	event.UTMMedium = trunc(query.Get("utm_medium"), 255)
-	event.UTMCampaign = trunc(query.Get("utm_campaign"), 255)
-	event.UTMContent = trunc(query.Get("utm_content"), 255)
-	event.UTMTerm = trunc(query.Get("utm_term"), 255)
+	// Attribution columns are always derived from the original URL, even when
+	// the stored url_query has been stripped or restricted by an allowlist.
+	params := page.Query()
+	event.UTMSource = trunc(params.Get("utm_source"), 255)
+	event.UTMMedium = trunc(params.Get("utm_medium"), 255)
+	event.UTMCampaign = trunc(params.Get("utm_campaign"), 255)
+	event.UTMContent = trunc(params.Get("utm_content"), 255)
+	event.UTMTerm = trunc(params.Get("utm_term"), 255)
 
 	event.ReferrerDomain, event.ReferrerPath = referrerOf(page, p.Referrer)
 

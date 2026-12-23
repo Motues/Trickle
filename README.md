@@ -176,6 +176,8 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_GEOIP_DB` | empty | Optional city-level MaxMind database for region/city |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary |
 | `TRICKLE_GEOIP_DIR` | `geoip/` next to the database | Where a city database downloaded from the settings page is stored |
+| `TRICKLE_QUERY_PARAMS` | `all` | Page URL query retention: `all`, `redact`, or `strip`; use `redact` or `strip` on public sites |
+| `TRICKLE_QUERY_PARAM_ALLOWLIST` | empty | Comma-separated query parameter names to keep (case-insensitive) |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 
 The complete reference, including queue tuning and data lifecycle notes, is in
@@ -190,6 +192,9 @@ variables; changes and downloads apply immediately.
 
 - Put Trickle behind HTTPS and set `TRICKLE_COOKIE_SECURE=true` before exposing
   it to the internet.
+- Set `TRICKLE_QUERY_PARAMS=redact` or `strip` on public sites so tokens and OAuth
+  codes in page URLs do not enter the analytics database. See
+  [Tracking](docs/en/tracking.md) for the privacy boundaries.
 - Run **one instance per database**. SQLite is configured with a single writer;
   replicas sharing a database are not supported.
 - Keep the database on a local disk. WAL mode relies on shared memory and is not

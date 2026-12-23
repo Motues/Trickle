@@ -164,6 +164,8 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_GEOIP_DB` | 空 | 可选的城市级 MaxMind 数据库，用于地区/城市 |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库 |
 | `TRICKLE_GEOIP_DIR` | 数据库同目录的 `geoip/` | 设置页下载的城市库存放目录 |
+| `TRICKLE_QUERY_PARAMS` | `all` | 页面 URL 查询串保留策略：`all` / `redact` / `strip`；公网建议 `redact` 或 `strip` |
+| `TRICKLE_QUERY_PARAM_ALLOWLIST` | 空 | 逗号分隔的查询参数白名单（大小写不敏感） |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 
 完整参数（包括队列调优和数据生命周期说明）见[配置文档](docs/zh-CN/configuration.md)，
@@ -176,6 +178,8 @@ IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表�
 
 - 暴露到公网前请放在 HTTPS 反向代理后面，并设置
   `TRICKLE_COOKIE_SECURE=true`。
+- 公网站点建议设置 `TRICKLE_QUERY_PARAMS=redact` 或 `strip`，避免 URL 中的令牌和
+  OAuth code 进入统计库；隐私边界见[埋点文档](docs/zh-CN/tracking.md)。
 - **一个数据库只跑一个实例。** SQLite 使用单写连接，不支持多个副本共享同一个
   数据库。
 - 数据库必须放在本地磁盘。WAL 依赖共享内存，不要放在 NFS 或 SMB 上。

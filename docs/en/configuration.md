@@ -21,6 +21,8 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_TRUSTED_PROXIES` | loopback and private CIDRs | Comma-separated CIDRs allowed to supply the client IP header. |
 | `TRICKLE_DISABLE_BOT_CHECK` | `false` | Disable user-agent bot filtering. |
 | `TRICKLE_IGNORE_LOCALHOST` | `false` | Drop events from loopback and private source addresses. |
+| `TRICKLE_QUERY_PARAMS` | `all` | Page URL query retention: `all`, `redact`, or `strip`. |
+| `TRICKLE_QUERY_PARAM_ALLOWLIST` | empty | Comma-separated query parameter allowlist; when set, only these parameters are kept. |
 | `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format database (`.mmdb`) for region/city data. |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary. |
 | `TRICKLE_GEOIP_DIR` | `geoip/` next to the database | Where the city database downloaded from the settings page is stored. |
@@ -125,6 +127,63 @@ trusted proxy. A client-supplied prefix (`X-Forwarded-For: 1.2.3.4` followed by
 the real address) is therefore ignored, whether the proxy overwrites or appends
 the header. Keep `TRICKLE_TRUSTED_PROXIES` narrow: any address listed there is
 also skipped while scanning the header.
+
+### `TRICKLE_QUERY_PARAMS` and `TRICKLE_QUERY_PARAM_ALLOWLIST`
+
+These variables decide what the event `url_query` field keeps at ingestion time. They only
+affect the page URL query string; `url_path`, the page title, referrer path and custom
+event properties are unchanged. The existing `utm_source`, `utm_medium`,
+`utm_campaign`, `utm_content` and `utm_term` attribution columns are always parsed from
+the original URL, regardless of this policy.
+
+- `all` (default): stores the original query string verbatim, matching the behaviour
+  before this policy existed for upgrade compatibility. Password-reset tokens, OAuth
+  `code`, email tracking parameters and similar values will be stored and shown in the
+  event log, event details, API and CSV exports. Public instances should use `redact` or
+  `strip`.
+- `redact`: parses the query string and replaces values of common sensitive parameters
+  with the fixed placeholder `redacted`, keeping parameter names, order and duplicates.
+  Matching is case-insensitive and ignores `_`, `-` and `.` differences
+  (`access_token`, `access-token` and `accessToken` compare alike), and PHP-style
+  array suffixes such as `token[]` are matched by their base name. Common covered names
+  include `token`, `access_token`, `refresh_token`, `id_token`, `code`,
+  `password`, `passwd`, `secret`, `key`, `api_key`, `auth`, `session`,
+  `sessionid`, `sid`, `signature`, `sig`, `otp`, `nonce`, `jwt` and
+  `csrf`, plus names ending in `token`, `password`, `secret`, `key`,
+  `signature`, `sig`, `sessionid` and similar suffixes. `utm_*` parameters are
+  never redacted.
+- `strip`: drops the query string entirely (`url_query` is empty). It takes precedence
+  over the allowlist, which is ignored.
+
+`TRICKLE_QUERY_PARAM_ALLOWLIST` is a comma-separated list of parameter names (whitespace
+ignored, case-insensitive, duplicates collapsed). An unset, empty or comma-only value does
+not enable filtering. When enabled, only allowlisted parameters are kept and every other
+parameter is dropped. Its interaction with each mode:
+
+| `TRICKLE_QUERY_PARAMS` | Behaviour with an allowlist |
+|---|---|
+| `all` | Keeps only allowlisted parameters with their original values; a sensitive name listed explicitly is not redacted. |
+| `redact` | Filters to the allowlist first, then redacts sensitive values among the survivors; being allowlisted does not bypass redaction. |
+| `strip` | Still drops the whole query string; the allowlist is ignored. |
+
+`redact` and allowlist filtering parse the query string: pairs are separated by `&`,
+invalid percent-escapes are treated literally instead of failing collection, empty
+segments are skipped, duplicate keys keep their order, and kept pairs are rebuilt in their
+original order with canonical URL encoding. With `all` and no allowlist the input is
+returned verbatim, including malformed escapes.
+
+Example:
+
+```yaml
+environment:
+  TRICKLE_QUERY_PARAMS: redact
+  # Keep only parameters needed for analytics; redact still masks sensitive names.
+  TRICKLE_QUERY_PARAM_ALLOWLIST: utm_source,utm_medium,utm_campaign,page,ref
+```
+
+The policy applies before events are written and only to events collected afterwards;
+historical rows, exports and backups are not backfilled or cleaned. To clean existing data,
+stop writers and edit or purge `event.url_query` manually. See [Tracking](tracking.md).
 
 ### `TRICKLE_GEOIP_DB` and `TRICKLE_GEOIP_EMBEDDED`
 

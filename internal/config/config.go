@@ -35,6 +35,13 @@ type Config struct {
 	// IgnoreLocalhost drops requests from loopback/private addresses. Off by
 	// default so local testing works.
 	IgnoreLocalhost bool
+	// QueryParams controls how page URL query strings are stored: "all"
+	// (default, keeps the pre-policy behaviour), "redact" or "strip".
+	QueryParams string
+	// QueryParamAllowlist, when non-empty, restricts the stored URL query
+	// string to these parameter names (case-insensitive). An empty list keeps
+	// every allowed parameter. strip mode ignores the list.
+	QueryParamAllowlist []string
 	// GeoIPDB is an optional MaxMind-format database (DB-IP Lite, GeoLite2).
 	// Empty means use the compiled-in country database instead, unless
 	// GeoIPEmbedded is false.
@@ -97,6 +104,17 @@ func Load() (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("config: TRICKLE_SALT_ROTATION must be month, day or none, got %q", c.SaltRotation)
 	}
+
+	c.QueryParams = strings.ToLower(strings.TrimSpace(env("TRICKLE_QUERY_PARAMS", "all")))
+	if c.QueryParams == "" {
+		c.QueryParams = "all"
+	}
+	switch c.QueryParams {
+	case "all", "redact", "strip":
+	default:
+		return Config{}, fmt.Errorf("config: TRICKLE_QUERY_PARAMS must be all, redact or strip, got %q", c.QueryParams)
+	}
+	c.QueryParamAllowlist = parseQueryParamAllowlist(env("TRICKLE_QUERY_PARAM_ALLOWLIST", ""))
 
 	var err error
 	if c.TrustedProxies, err = parsePrefixes(env("TRICKLE_TRUSTED_PROXIES", defaultTrustedProxies)); err != nil {
@@ -230,6 +248,34 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("config: %s must be positive, got %s", key, v)
 	}
 	return v, nil
+}
+
+// parseQueryParamAllowlist parses TRICKLE_QUERY_PARAM_ALLOWLIST. Names are
+// trimmed, lowercased and deduplicated because query parameter matching is
+// case-insensitive. Empty entries are ignored, and a value with no names is
+// treated as unset so no allowlist is applied.
+func parseQueryParamAllowlist(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	names := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 func parsePrefixes(raw string) ([]netip.Prefix, error) {

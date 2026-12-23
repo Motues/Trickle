@@ -150,6 +150,47 @@ settings are independent.
 
 Returning `null` drops the event. The function may return a promise.
 
+## Privacy boundaries and query strings
+
+The tracker derives the page URL from `location.href`. By default
+(`TRICKLE_QUERY_PARAMS=all`) the server stores the complete query string in the event's
+`url_query` and shows it in the event log/details, API and CSV exports. Query strings can
+contain password-reset tokens, OAuth `code` values, login or invitation tokens and email
+tracking parameters, which should not be kept verbatim. The privacy boundaries are:
+
+- **Server-side policy (recommended)**: set `TRICKLE_QUERY_PARAMS=redact` to replace
+  values of common sensitive parameters with `redacted`, or `strip` to drop the query
+  string entirely. `TRICKLE_QUERY_PARAM_ALLOWLIST` keeps only parameters needed for
+  analytics, for example `utm_source,utm_medium,utm_campaign,page`. The policy runs
+  before storage, so the database, dashboard, API and exports never contain the masked or
+  dropped values. See [Configuration](configuration.md) for the combination semantics.
+- **UTM still works**: the `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`
+  and `utm_term` attribution columns are always derived from the original URL.
+  `redact` keeps these parameters verbatim; `strip` or an allowlist only removes them
+  from `url_query` and does not affect UTM reporting. Note that `utm_*` values are still
+  stored in their attribution columns even under `strip`, so do not put sensitive data in
+  them.
+- **Client-side opt-out (supplementary)**: the tracker's `data-exclude-search="true"`
+  drops the query string before sending, and `beforeSend` can rewrite or drop
+  `payload.url`. Client-side handling only constrains browsers running that script; it
+  cannot stop direct requests to the public collection endpoint, so it does not replace
+  the server policy.
+- **Other fields are outside the query-string policy**: `url_path` (including any
+  hash/fragment), the page title and custom event properties (`data-umami-event-*` or the
+  `track()` data) are stored as sent; the referrer keeps only its hostname and path, not
+  its query string. Do not put sensitive data in titles, paths, hashes, custom properties
+  or referrers. Use `data-exclude-hash="true"` to drop fragments.
+- **Historical data is not backfilled or cleaned**: changing the policy only affects
+  events collected afterwards. Existing `url_query` values, backups and exports stay as
+  they are. If sensitive parameters were collected, stop writers, clean `url_query` in
+  the database manually, and rotate the exposed tokens or passwords. Soft-deleted
+  websites also keep their event rows.
+
+To verify, set `TRICKLE_QUERY_PARAMS=redact` and open
+`https://example.com/p?token=secret&utm_source=hn`: the event details or API should show
+`token=redacted&utm_source=hn`. With `strip`, `url_query` is empty while the UTM
+source is still recorded as `hn`.
+
 ## Content Security Policy
 
 If the site uses CSP, allow the tracker script and its collection endpoint:

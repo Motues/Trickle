@@ -157,13 +157,15 @@ func run() error {
 
 	geoConfig := loadGeoConfig(st, logger)
 	col := collect.New(st, ing, geo, collect.Options{
-		Secret:          secret,
-		SaltRotation:    cfg.SaltRotation,
-		DisableBotCheck: cfg.DisableBotCheck,
-		IgnoreLocalhost: cfg.IgnoreLocalhost,
-		Logger:          logger,
-		GeoProvider:     geoConfig.Provider,
-		GeoToken:        geoConfig.Token,
+		Secret:              secret,
+		SaltRotation:        cfg.SaltRotation,
+		DisableBotCheck:     cfg.DisableBotCheck,
+		IgnoreLocalhost:     cfg.IgnoreLocalhost,
+		Logger:              logger,
+		GeoProvider:         geoConfig.Provider,
+		GeoToken:            geoConfig.Token,
+		QueryParams:         cfg.QueryParams,
+		QueryParamAllowlist: cfg.QueryParamAllowlist,
 	})
 	logger.Info("geoip provider", "provider", geoConfig.Provider)
 
