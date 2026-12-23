@@ -35,8 +35,11 @@ Trickle is built for personal sites and small teams that want useful traffic ana
 - **One binary, one file.** The dashboard, tracker, migrations, and API are
   embedded in the executable; analytics data lives in `data.db`.
 - **Small footprint.** SQLite in WAL mode with a single writer, batched inserts,
-  and no background services. It is designed to run in tens of megabytes; exact
-  usage depends on traffic, cache, and the size of the database.
+  and no background services. It is designed to run in tens of megabytes; the
+  default SQLite page-cache budget is 32 MiB and is tunable with
+  `TRICKLE_DB_CACHE_MIB`, `TRICKLE_DB_READ_CACHE_MIB` and
+  `TRICKLE_DB_READ_CONNS`. Exact usage depends on traffic, cache, and the size
+  of the database.
 - **Umami-compatible collection.** Reuses the vendored Umami v3.5.1 tracker and
   implements its `/api/send` and `/api/batch` protocols.
 - **Optional website IDs.** `data-website-id` can be omitted when the site has a
@@ -86,7 +89,9 @@ docker compose logs trickle | grep password
 ```
 
 The password is only used while the database has no users. Changing it later
-does not reset an existing account; use the dashboard to change the password.
+does not reset an existing account; use the dashboard to change the password. A
+generated first-run password must be changed on first sign-in, and admin APIs
+stay blocked until it is.
 
 ### Docker
 
@@ -193,6 +198,9 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_ADMIN_PASSWORD` | empty | First-run admin password; random and logged once when empty |
 | `TRICKLE_COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `TRICKLE_SESSION_TTL` | `720h` | Dashboard session lifetime (Go duration, at most 90 days) |
+| `TRICKLE_DB_CACHE_MIB` | `16` | SQLite page cache for the write connection (MiB) |
+| `TRICKLE_DB_READ_CACHE_MIB` | `4` | SQLite page cache per read-only connection (MiB) |
+| `TRICKLE_DB_READ_CONNS` | `4` | Read-only connection pool size |
 | `TRICKLE_SECRET` | generated and stored | HMAC secret for sessions and cache tokens |
 | `TRICKLE_TRUSTED_PROXIES` | loopback + private CIDRs | Proxies allowed to supply the client IP header |
 | `TRICKLE_GEOIP_DB` | empty | Optional city-level MaxMind database for region/city |
@@ -223,7 +231,13 @@ variables; changes and downloads apply immediately.
   codes in page URLs do not enter the analytics database. See
   [Tracking](docs/en/tracking.md) for the privacy boundaries.
 - Run **one instance per database**. SQLite is configured with a single writer;
-  replicas sharing a database are not supported.
+  replicas sharing a database are not supported. A serving instance holds an
+  exclusive `<database>.lock` file; a second server exits with a clear
+  "database is already in use by another Trickle instance" error, and the lock
+  is released when the process exits. Short-lived maintenance commands
+  (`-backup`, `-create-user`, `-create-website`, `-list-websites`,
+  `-reset-password`, `-purge-website`, `-cleanup`, `-migrate-down`)
+  deliberately skip the lock so they can run against a live volume.
 - Keep the database on a local disk. WAL mode relies on shared memory and is not
   safe on NFS or SMB.
 - The container listens on port `3000`; publish it only to a trusted network or
@@ -319,6 +333,7 @@ pnpm --dir web run lint         # ESLint (Vue + TypeScript)
 pnpm --dir web run format:check # Prettier check; use `format` to write
 make e2e                  # real browser end-to-end tests (needs Chrome/Edge)
 make bench                # analytics query benchmarks
+make bench-large          # 1M-event/365-day pagination benchmarks (slow setup)
 ```
 
 The development runner builds a temporary binary and runs the API and Vite
@@ -334,6 +349,7 @@ request expectations.
 | Configuration reference | [Configuration](docs/en/configuration.md) | [配置](docs/zh-CN/configuration.md) |
 | Tracker installation | [Tracking](docs/en/tracking.md) | [埋点](docs/zh-CN/tracking.md) |
 | HTTP API | [API](docs/en/api.md) | [API](docs/zh-CN/api.md) |
+| Umami/Plausible migration | [Migrating data](docs/en/migrate-from-umami.md) | [迁移数据](docs/zh-CN/migrate-from-umami.md) |
 
 ## Project status
 
@@ -342,7 +358,8 @@ covered by unit, integration, browser, and Docker smoke tests. The following are
 intentionally out of scope for now:
 
 - teams, roles, and multi-user permissions
-- funnels, goals, heatmaps, session replay, and error tracking
+- funnels, goals, heatmaps, and session replay (optional browser error
+  monitoring is available but disabled by default)
 - scheduled backups built into the server (run `trickle -backup` from cron or a
   systemd timer)
 - horizontal scaling or multiple replicas sharing one SQLite file

@@ -10,6 +10,7 @@ Release documentation is available in English and Chinese.
 | [Configuration](en/configuration.md) | Every environment variable and CLI flag, first-run behavior, data lifecycle, security |
 | [Tracking](en/tracking.md) | Installing the tracker, website IDs vs. domains, SPA pages, custom events, CSP, verification |
 | [HTTP API](en/api.md) | Authentication, websites, analytics queries, storage/retention, read-only API tokens and badges, collection endpoints, caching |
+| [Migrating from Umami/Plausible](en/migrate-from-umami.md) | Export formats, field mapping, dry-run, dedup, resume, time/retention caveats |
 
 ## 中文
 
@@ -19,6 +20,7 @@ Release documentation is available in English and Chinese.
 | [配置](zh-CN/configuration.md) | 全部环境变量与命令行参数、首次启动、数据生命周期、安全建议 |
 | [埋点](zh-CN/tracking.md) | 安装 tracker、站点 ID 与域名识别、SPA、自定义事件、CSP、验证 |
 | [HTTP API](zh-CN/api.md) | 鉴权、站点、分析查询、存储与保留、只读 API 令牌与徽章、采集端点、缓存 |
+| [从 Umami/Plausible 迁移](zh-CN/migrate-from-umami.md) | 导出格式、字段映射、dry-run、去重续传、时间与保留期注意事项 |
 
 ## Source layout
 
@@ -29,6 +31,8 @@ internal/collect/   protocol parsing, sessions, cache tokens, UA/bot, GeoIP
 internal/ingest/    bounded queue, single writer, batch commits
 internal/analytics/ metrics, time buckets, TopN, details, realtime, CSV
 internal/retention/ background expired-data cleanup, pause/resume, disk reclaim
+internal/importer/  offline Umami/Plausible export importer (dry-run, dedup, resume)
+internal/webhook/   signed outbound webhook delivery and summary/alert scheduler
 internal/auth/      PBKDF2 passwords, signed cookies, first-run admin
 internal/httpapi/   routes, CORS/CSRF, collection and management APIs, SPA
 migrations/         embedded goose SQL migrations

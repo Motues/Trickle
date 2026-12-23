@@ -6,6 +6,65 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Saved segments (site or global filter sets) with a dashboard picker, plus
+  previous-period trend overlay on the overview chart that matches the KPI
+  comparison windows. Deployment/release/marketing annotations can be managed
+  on the overview page and are hidden from public shares unless a share opts in.
+- Outbound webhook notifications with per-endpoint HMAC-SHA256 signing,
+  subscribed event types (daily/weekly summaries, write/GeoIP/disk/database
+  alerts and traffic spikes), timeout/retry policy, redacted delivery logs,
+  one-time secret reveal/rotation and test sends.
+- Offline Umami/Plausible export importer CLI (`-import`, `-import-dry-run`,
+  `-import-website`, `-import-restart`) with site matching/auto-creation,
+  session/event/UTM/custom-property mapping, deduplication and checkpoint
+  resume; see `docs/en/migrate-from-umami.md`.
+- Optional browser error monitoring (off by default): `TRICKLE_ERRORS_ENABLED`
+  stores scrubbed error events with rate limiting, deduplication, separate
+  retention (`TRICKLE_ERROR_RETENTION_DAYS`), fingerprint aggregation and an
+  Errors dashboard page.
+- Traffic filter rules (IP/CIDR, path prefix, country, user-agent) with
+  site/global scope, priority ordering, include/exclude actions, preview
+  counts and immediate collector cache invalidation.
+- Website recycle bin: `DELETE /api/websites/{id}` soft-deletes a website, and
+  `GET /api/websites/deleted`, `POST /api/websites/{id}/restore` and
+  `POST /api/websites/{id}/purge` list, restore and permanently delete it. The
+  dashboard has a matching recycle-bin view; purging removes the website's
+  events, sessions, share links and scoped API tokens and reclaims disk space.
+- Cursor pagination for the events and sessions lists (`cursor`/`nextCursor`
+  keyset mode, with the legacy `page`/`pageSize` offset mode kept), session
+  search, and custom-event property filtering (`prop.<key>`) backed by a
+  property browser endpoint (`GET /api/websites/{id}/properties`).
+- Realtime dashboard updates over Server-Sent Events
+  (`GET /api/websites/{id}/realtime/stream`), with polling as a fallback.
+- Generated first-run and `-create-user` passwords now set
+  `mustChangePassword`: the dashboard forces a password change on first sign-in
+  and administrative APIs stay locked until it is complete. `-reset-password
+  <user>` resets a password and revokes that user's sessions.
+- GeoIP city-database auto-update (`TRICKLE_GEOIP_AUTO_UPDATE`,
+  `TRICKLE_GEOIP_UPDATE_INTERVAL`, optional archive pin
+  `TRICKLE_GEOIP_SHA256`) and an explicit `allowInsecure` confirmation before
+  ip-api.com plaintext HTTP lookups.
+- Operator CLI commands `-list-websites`, `-reset-password`, `-purge-website`,
+  `-cleanup`, `-verify`, and the `-json`/`-yes` flags.
+
+### Changed
+
+- A serving process now holds an exclusive `<database>.lock` file; a second
+  server on the same database exits with a clear error. Short-lived maintenance
+  commands deliberately skip the lock.
+- SQLite page-cache defaults are reduced to a 32 MiB ceiling and can be tuned
+  with `TRICKLE_DB_CACHE_MIB`, `TRICKLE_DB_READ_CACHE_MIB` and
+  `TRICKLE_DB_READ_CONNS`.
+- The example Compose service runs with a read-only root filesystem, a tmpfs
+  `/tmp`, dropped capabilities and `no-new-privileges`.
+
+### Fixed
+
+- SQLite file URIs now escape the whole database path, so paths containing
+  `#`, `?`, `%` or non-ASCII characters open correctly.
+
 ## [0.1.3] - 2026-12-13
 
 ### Added

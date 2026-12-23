@@ -63,6 +63,32 @@ ports:
 `TRICKLE_COOKIE_SECURE` 默认关闭；其它设置需要自行加到 `environment:` 下。
 直接编辑 Compose 文件即可，不需要 `.env`。
 
+### 容器运行面收紧
+
+示例 Compose 以只读根文件系统运行容器，提供临时的 `/tmp` tmpfs，并使用
+`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`。进程本身已使用 uid/gid
+`10001`，需要持久化的状态只在 `/data`：
+
+- `data.db`、WAL/SHM 与升级前快照位于 `/data`。
+- 下载或上传的城市库默认位于 `/data/geoip`；如果把 `TRICKLE_GEOIP_DIR` 指向别处，
+  请把该目录挂载为可写。
+- `/tmp` 只是临时空间（例如 GeoIP 上传校验），不需要跨重启保留。
+
+可用 `docker compose config` 检查最终配置，`docker compose up -d` 启动，再用
+`docker compose ps` 或 `curl -fsS http://127.0.0.1:3000/readyz` 检查健康状态（容器
+健康检查使用 `/readyz`）。如果新增其他可写路径，请单独添加卷或 tmpfs，并保持根文件
+系统只读。
+
+## 单实例数据库锁
+
+每个服务实例都会对 SQLite 文件旁的 `<数据库>.lock` 加操作系统级独占锁（Unix 使用
+flock，Windows 使用 `LockFileEx`）。在同一个数据库上启动第二个服务会以非零状态退出，
+并提示 `store: database is already in use by another Trickle instance: <path>.lock`。
+进程退出时操作系统会自动释放锁（残留的 `.lock` 文件无害），因此停止第一个实例后可以
+正常重新启动。短生命周期运维命令（`-backup`、`-create-user`、`-create-website`、
+`-list-websites`、`-reset-password`、`-purge-website`、`-cleanup`、`-migrate-down`）
+会跳过该锁，以便在运行中的数据卷上使用；在服务运行时请谨慎使用。
+
 ## 原生二进制
 
 每次发布都会在 [GitHub Releases](https://github.com/Motues/Trickle/releases)
@@ -513,7 +539,9 @@ docker compose run --rm trickle -db /data/data.db -check
 数据库。数据库不存在只记为警告，因为首次启动会创建并迁移；`-check` 不会创建、
 迁移或修改数据库。恢复后或升级前建议运行。
 
-通常设置一个简单的内存上限即可：
+SQLite 页缓存上限为 `TRICKLE_DB_CACHE_MIB + TRICKLE_DB_READ_CONNS ×
+TRICKLE_DB_READ_CACHE_MIB`（默认共 32 MiB），估算方式与实测基线见
+[配置文档](configuration.md#sqlite-内存调优)。通常设置一个简单的内存上限即可：
 
 ```yaml
 services:

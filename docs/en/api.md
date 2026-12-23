@@ -61,6 +61,7 @@ Umami-compatible collection API.
     "id": "...",
     "username": "admin",
     "role": "admin",
+    "mustChangePassword": false,
     "createdAt": 1736500000,
     "updatedAt": 1736500000
   }
@@ -70,6 +71,14 @@ Umami-compatible collection API.
 When not logged in, `authenticated` is `false` and `user` is absent.
 `hasUsers=false` is only possible before the first admin is created; normal
 startup creates one immediately.
+
+`mustChangePassword` is true when the account was created from a generated
+first-run password (printed once in the startup log). While it is true, every
+authenticated admin/read endpoint except `GET /api/auth/me`, `POST
+/api/auth/logout`, `POST /api/auth/logout-all` and `POST /api/auth/password`
+returns `403` with error code `password_change_required`. A successful password
+change clears the flag; explicitly configured passwords and existing accounts
+start with `false`.
 
 ### `POST /api/auth/login`
 
@@ -159,6 +168,7 @@ X-Trickle-Client: dashboard
 - `204` on success. Every old session of the user is revoked, and a fresh
   cookie and `auth_session` row are issued for this browser. Old cookies get
   `401`, which holds across restarts.
+- A successful change also clears `mustChangePassword`.
 - `400` when the new password is shorter than 8 characters.
 - `401` when the current password is wrong.
 
@@ -186,13 +196,15 @@ a masked hint:
   "provider": "local",
   "tokenConfigured": false,
   "tokenHint": "",
+  "allowInsecure": false,
   "localSource": "embedded",
   "localCityAvailable": false,
   "updatedAt": 0
 }
 ```
 
-- `provider` is `local`, `ipinfo`, or `ipapi`.
+- `provider` is `local`, `ipinfo`, or `ipapi`. `allowInsecure` records the
+  explicit confirmation required to call ip-api.com over plaintext HTTP.
 - `localSource` is `embedded` (country only), `file` (a MaxMind file), or
   `none`.
 - `localCityAvailable` is true when a mounted city database provides region and
@@ -201,7 +213,7 @@ a masked hint:
 `PUT` body:
 
 ```json
-{"provider":"ipinfo","token":"optional","clearToken":false}
+{"provider":"ipinfo","token":"optional","clearToken":false,"allowInsecure":false}
 ```
 
 - An omitted or empty `token` keeps the stored token, so the dashboard never has
@@ -209,8 +221,13 @@ a masked hint:
 - `clearToken=true` removes the token and resets the provider to `local`.
 - `400` for an unknown provider, an IPinfo provider without a token, or a token
   longer than 512 bytes.
-- The token is stored in the `app_setting` table. Responses only expose
-  `tokenConfigured` and `tokenHint` (for example `••••abcd`).
+- `provider=ipapi` returns `400` unless `allowInsecure=true` is sent explicitly;
+  without that confirmation no plaintext HTTP lookup is made and lookups fall
+  back to the local database.
+- The token is stored unencrypted in the `app_setting` table of `data.db`.
+  Responses only expose `tokenConfigured` and `tokenHint` (for example
+  `••••abcd`), and logs never include the token; backups contain it, so protect
+  the database and backups accordingly.
 
 `POST /api/settings/geoip/test` body `{"ip":"8.8.8.8"}` returns:
 
@@ -386,7 +403,10 @@ change):
 | POST | `/api/websites` | Create a website |
 | GET | `/api/websites/{id}` | Website details |
 | PATCH | `/api/websites/{id}` | Update name, domain, or timezone |
-| DELETE | `/api/websites/{id}` | Soft-delete, `204` |
+| DELETE | `/api/websites/{id}` | Move to the recycle bin (soft-delete), `204` |
+| GET | `/api/websites/deleted` | List soft-deleted websites in the recycle bin |
+| POST | `/api/websites/{id}/restore` | Restore a soft-deleted website |
+| POST | `/api/websites/{id}/purge` | Permanently delete a soft-deleted website and its data |
 | POST | `/api/websites/{id}/reset` | Delete the website's events and sessions, `204` |
 
 `Website`:
@@ -433,10 +453,30 @@ starting at 00:00.
 `PATCH` accepts any subset of `name`, `domain`, and `timezone` and returns the
 updated `Website`.
 
-`DELETE` is a soft delete: the website disappears from the API and dashboard,
-but its rows remain in the database. Automatic retention cleans up its events
-and sessions once they expire, but the website row itself is not purged
-automatically in this release.
+`DELETE` is a soft delete: the website leaves the live list and dashboard and
+moves to the recycle bin, while its events, sessions, share links and scoped
+API tokens remain in the database. Automatic retention cleans up expired events
+and sessions, but never restores or purges the website row itself.
+
+`GET /api/websites/deleted` returns `{"data":[Website...]}` for the recycle
+bin; each item includes `deletedAt` (Unix seconds). A deleted website still
+returns `404` from `GET /api/websites/{id}`.
+
+`POST /api/websites/{id}/restore` returns `200` with the restored `Website`;
+the site returns to the live list with all retained data. `404` when the id is
+not currently soft-deleted.
+
+`POST /api/websites/{id}/purge` permanently deletes a website that is in the
+recycle bin in one transaction: its events, sessions, share links and
+website-scoped API tokens (unscoped tokens remain), followed by a best-effort
+`VACUUM` to release disk space. It returns `200`:
+
+```json
+{"eventsDeleted": 1200, "sessionsDeleted": 300, "tokensDeleted": 1}
+```
+
+It returns `404` for a live or unknown website (soft-delete it first), and
+flushes the analytics response cache.
 
 `POST /api/websites/{id}/reset` permanently deletes that website's events and
 sessions. It also flushes the analytics response cache.
@@ -463,6 +503,13 @@ Allowed filter fields (anything else returns `400`):
 `path`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`,
 `device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_source`,
 `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`.
+
+Custom event properties can be filtered with `prop.<key>` (for example
+`filter=prop.plan:eq:pro` or nested `filter=prop.meta.tier:eq:gold`). Up to
+three dot-separated levels are accepted; each level is 1–40 characters of
+letters, digits or `_`. Invalid paths return `400`. Property values are read
+with SQLite JSON functions and safely embedded after this validation, and the
+filter works for stats, metrics, events, sessions and export.
 
 Example:
 
@@ -547,6 +594,7 @@ Query parameters: `type` (required), `limit` (default 20, max 100), `offset`
 | `event` | Custom event name | `signup` |
 | `tag` | Event tag | `docs` |
 | `utm_source` / `utm_medium` / `utm_campaign` / `utm_content` / `utm_term` | UTM | `newsletter` |
+| `prop.<key>` | Custom event property value (dot path up to 3 levels) | `pro` |
 
 Response:
 
@@ -567,9 +615,13 @@ Response:
 
 ### 3.4 `GET /api/websites/{id}/events`
 
-Query parameters: `page` (1-based, default 1), `pageSize` (default 50, max 200),
+Query parameters: `cursor` (opaque keyset cursor from a previous response),
+`page` (1-based, default 1, legacy offset mode), `pageSize` (default 50, max 200),
 `event` (exact event name), `search` (path/title/event/referrer), plus the common
-range/filter parameters.
+range/filter parameters. Pass the response's `nextCursor` as `cursor` to fetch
+the next page. When `cursor` is present it takes precedence over `page` and the
+list uses `(createdAt, id)` keyset pagination instead of `OFFSET`; `page`
+remains accepted for compatibility and returns the same rows.
 
 ```json
 {
@@ -605,6 +657,7 @@ range/filter parameters.
   "page": 1,
   "pageSize": 50,
   "total": 123,
+  "nextCursor": "eyJ0IjoxNzM2NTAwMDAwLCJpIjo0Mn0",
   "range": {
     "startAt": 1736500000000,
     "endAt": 1736586400000,
@@ -617,11 +670,36 @@ range/filter parameters.
 - `createdAt` is Unix seconds; the dashboard formats it in the website timezone.
 - `props` is a JSON string; parse it client-side.
 - Performance fields may be `null`.
+- `nextCursor` is present only when another page exists; it is opaque and must
+  not be parsed. A malformed cursor returns `400`.
+
+Property browser: `GET /api/websites/{id}/properties?event=signup` (plus the
+common range/filter parameters) returns the property keys and top values for
+one custom event. `event` is required (`400` when empty), `limit` defaults to
+20 (max 50 keys), and each key includes at most 10 values:
+
+```json
+{
+  "event": "signup",
+  "keys": [
+    {"key":"plan","count":2,"visitors":2,"values":[
+      {"value":"pro","count":1,"visitors":1},
+      {"value":"free","count":1,"visitors":1}
+    ]}
+  ]
+}
+```
+
+- Only custom events (`eventType=2`) with valid JSON object props are counted.
+- Nested object values are shown as their JSON text; missing values use
+  `(not set)` in metric breakdowns.
 
 ### 3.5 `GET /api/websites/{id}/sessions`
 
-Query parameters: `page`, `pageSize` (default 20, max 100), `search`, plus the
-common range/filter parameters.
+Query parameters: `cursor` (opaque keyset cursor from a previous response),
+`page`, `pageSize` (default 20, max 100), `search`, plus the common range/filter
+parameters. The cursor follows the session list order `(lastAt, session id)`;
+when present it takes precedence over `page` and avoids `OFFSET` scans.
 
 ```json
 {
@@ -649,6 +727,7 @@ common range/filter parameters.
   "page": 1,
   "pageSize": 20,
   "total": 2,
+  "nextCursor": "eyJ0IjoxNzM2NTAzNjAwLCJpIjoiYWJjIn0",
   "range": {
     "startAt": 1736500000000,
     "endAt": 1736586400000,
@@ -663,6 +742,8 @@ common range/filter parameters.
   range.
 - `events` counts custom/performance events; `pageviews` counts page views;
   `duration = lastAt - first event in range` (seconds, at least 0).
+- `nextCursor` is present only when another page exists; a malformed cursor
+  returns `400`.
 
 ### 3.6 `GET /api/websites/{id}/sessions/{sessionId}`
 
@@ -722,6 +803,18 @@ Query parameters: `minutes` (1–60, default 5).
 - Counts cover the last `minutes` minutes.
 - `series` always contains the last 30 one-minute buckets, zero-filled.
 - `pages`, `referrers`, and `countries` each return the top 5.
+
+### 3.7.1 `GET /api/websites/{id}/realtime/stream`
+
+Server-Sent Events endpoint with the same authentication/read scope and
+`minutes` parameter as §3.7. It sends `retry: 3000` followed by an
+`event: realtime` frame whose `data` is the same JSON snapshot immediately and
+every 5 seconds. Headers include `Content-Type: text/event-stream; charset=utf-8`,
+`Cache-Control: no-cache` and `X-Accel-Buffering: no`. The stream has no overall
+write deadline, but each write has a 5-second deadline so a slow client is
+closed instead of pinning resources; clients reconnect or fall back to polling
+after repeated errors. The dashboard uses this stream first and keeps the
+realtime polling endpoint as its fallback.
 
 ### 3.8 `GET /api/websites/{id}/export`
 
@@ -1378,4 +1471,136 @@ per minute; the first use is always recorded).
   Website create/update/delete/reset operations flush the cache; other writes do
   not.
 - `events`, `sessions`, `realtime`, and `export` are not cached.
+- `events` and `sessions` use keyset cursors (`nextCursor` / `cursor`) instead of
+  `OFFSET` on cursor pages; `page` remains as a legacy offset compatibility
+  mode. On a 1,000,000-event / 365-day fixture `make bench-large` measured an
+  event first page at ~56 ms, a deep keyset cursor page at ~53 ms, and the same
+  deep page via legacy `offset` at ~125 ms. Session list aggregation over the
+  whole range dominates at this size (~1.6 s for both keyset and offset), so
+  the cursor mainly avoids the additional offset scan.
+- `explain` regression tests assert both keyset list plans use
+  `idx_event_site_time` and contain no `SCAN event`/`SCAN session`.
 - Target: 30-day range with ~10k events, P95 under 400 ms.
+
+
+## 8. Dashboard extensions
+
+All endpoints below are administrator-session endpoints unless noted. Responses
+that return timestamps use Unix milliseconds for entity timestamps and Unix
+seconds inside analytics buckets, matching the rest of the API.
+
+### 8.1 Saved segments
+
+A saved segment is a named filter set, either tied to one website
+(`websiteId`) or global (`websiteId: null`).
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/segments?websiteId={id}` | Returns the site's segments plus global segments; omit `websiteId` for global segments only. |
+| `POST` | `/api/segments` | Body `{"name","websiteId"?,"filters":["field:op:value", ...]}`. Returns `201`. |
+| `PATCH` | `/api/segments/{segmentId}` | Partial `{"name"?,"filters"?}`. |
+| `DELETE` | `/api/segments/{segmentId}` | `204`. |
+
+Filters use the same canonical grammar and limits as share links (up to 10
+filters). Segment names are unique case-insensitively within their scope;
+duplicates return `409`. Invalid filters or names return `400`.
+
+### 8.2 Event annotations and chart comparison
+
+`GET /api/websites/{id}/pageviews` and the overview `pageviews` field accept
+`compare=prev`. When set, they include a `comparison` `SeriesResult` with the
+previous equal-length period (the same time shift used by `stats` comparison),
+so the trend chart overlay and KPI deltas describe the same two windows.
+
+Annotation endpoints:
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/websites/{id}/annotations` | Optional `startAt`/`endAt` (ms); without both bounds returns all annotations. Also available to read-only API tokens. |
+| `POST` | `/api/websites/{id}/annotations` | Body `{"title","description"?,"category"?,"at"}`; `category` is `deployment`, `release`, `marketing` or `other`. `at` is Unix ms. Returns `201`. |
+| `PATCH` | `/api/websites/{id}/annotations/{annotationId}` | Partial update of title/description/category/at. |
+| `DELETE` | `/api/websites/{id}/annotations/{annotationId}` | `204`. |
+
+Share links hide annotations by default. Creation accepts
+`includeAnnotations: true`; `PATCH /api/websites/{id}/shares/{shareId}` with
+`{"includeAnnotations": true|false}` toggles it for an active share. Public
+metadata includes `includeAnnotations`. Only when enabled does
+`GET /api/public/share/{token}/annotations` (same grant rules and range query
+parameters as other public endpoints) return the annotations; otherwise it
+returns `403` code `annotations_disabled`.
+
+### 8.3 Webhook notifications
+
+Manage outbound webhooks under `/api/settings/webhooks`:
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/settings/webhooks` | Lists endpoints; secrets are never returned (`hasSecret` only). |
+| `POST` | `/api/settings/webhooks` | Body `{"name","url","secret"?,"events":[...],"enabled"?,"maxRetries"?,"timeoutSeconds"?}`. If `secret` is omitted a 64-character hex secret is generated. The response includes `secret` once. |
+| `PATCH` | `/api/settings/webhooks/{id}` | Partial update of name, URL, events, enabled, maxRetries (0–5) and timeoutSeconds (1–60). |
+| `DELETE` | `/api/settings/webhooks/{id}` | `204`. |
+| `POST` | `/api/settings/webhooks/{id}/rotate-secret` | Returns a new `secret` once. |
+| `POST` | `/api/settings/webhooks/{id}/test` | Sends one test event with a single attempt and returns `{ok,statusCode,attempts,error,durationMs}`. |
+
+Subscribable events: `summary.daily`, `summary.weekly`,
+`alert.write_failure`, `alert.geoip_failure`, `alert.disk`,
+`alert.database` and `traffic.spike`. Events use the envelope
+`{"id","type","createdAt","version":1,"data":...}` and never include IP or
+session detail. Summaries contain per-site totals and top pages.
+
+Requests include `X-Trickle-Event`, `X-Trickle-Delivery`,
+`X-Trickle-Timestamp` (Unix seconds) and `X-Trickle-Signature`.
+Signature verification:
+
+```text
+signature = "sha256=" + hex(HMAC-SHA256(secret, timestamp + "." + raw_body))
+```
+
+Failed deliveries retry up to `maxRetries` using exponential backoff (2s, 10s,
+60s), with a per-attempt timeout from `timeoutSeconds`; redirects are not
+followed. Delivery logs redact URL query strings, secrets and credentials. A
+tiny built-in scheduler creates daily/weekly summaries per website timezone,
+checks disk usage and database health, and detects traffic spikes; no external
+queue or worker is required.
+
+### 8.4 Browser error monitoring
+
+Disabled by default. Enable with `TRICKLE_ERRORS_ENABLED=true`; retention is
+separate via `TRICKLE_ERROR_RETENTION_DAYS` (default 30, `0` disables error
+cleanup). When disabled, `type=error` collection requests keep the historical
+no-op response and error endpoints return empty/404 results.
+
+When enabled, the collector accepts tracker error payloads
+(`type:"error"`), stores them in `error_event`, rate-limits reports per website
+per minute (default 60), deduplicates tracker retries by `eventId` (or a
+derived key), trims limits (name 100, message 500, stack 8000, page 500,
+release 100, environment 50, up to 20 tags), and scrubs emails, JWTs, bearer
+tokens, secret-like key/value pairs, URL query strings and card-like numbers on
+the server as well as in the tracker. Errors are grouped by a fingerprint
+derived from an explicit tracker fingerprint or name/message/first stack
+frame/page/release/environment.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/websites/{id}/errors` | Query `startAt`/`endAt`/`unit` plus optional `fingerprint`, `release`, `page`, `browser`, `search`, `limit` (1–100), `offset`. Returns totals, fingerprint groups, trend series and release/page/browser breakdowns. |
+| `GET` | `/api/websites/{id}/errors/{fingerprint}` | Returns the group, its trend and up to 50 newest occurrences with scrubbed stack/tags. |
+
+### 8.5 Traffic filter rules
+
+Exclude or include internal traffic by IP/CIDR, path prefix, country or
+user-agent substring. Site rules apply only to their website; global rules
+(`websiteId: null`) apply to every website. Enabled rules are evaluated by
+priority descending; on ties site rules run before global rules. The first
+matching rule's action wins (`exclude` drops collection, `include` keeps it).
+Excluded requests still receive a normal `200` no-op collection response but
+write no events.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/filter-rules?websiteId={id}` | Site + global rules; omit `websiteId` for all rules. |
+| `POST` | `/api/filter-rules` | Body `{"websiteId"?,"name","type","value","action"?,"priority"?,"enabled"?}`. `type` is `ip`, `path_prefix`, `country` or `user_agent`; priority is -10000..10000. Returns `201`. |
+| `PATCH` | `/api/filter-rules/{ruleId}` | Partial update. |
+| `DELETE` | `/api/filter-rules/{ruleId}` | `204`. |
+| `POST` | `/api/filter-rules/preview` | Body `{"websiteId","type","value","action"?,"startAt"?,"endAt"?}`. Returns `{supported,matched,reason,startAt,endAt}`. Path prefix and country rules count historical matching events; IP/CIDR and user-agent rules return `supported:false` because raw IP addresses and user-agent strings are not stored. |
+
+Rule edits invalidate the collector's rule cache immediately.

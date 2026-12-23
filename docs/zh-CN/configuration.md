@@ -15,6 +15,9 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_ADMIN_PASSWORD` | 空 | 只在数据库没有用户时使用；为空时生成随机密码并打印一次。 |
 | `TRICKLE_COOKIE_SECURE` | `false` | 给会话 Cookie 加 `Secure`；HTTPS 部署应设为 `true`。 |
 | `TRICKLE_SESSION_TTL` | `720h` | 仪表盘会话有效期（Go duration）。必须为正数，最长 `2160h`（90 天）；只影响之后的新登录。 |
+| `TRICKLE_DB_CACHE_MIB` | `16` | 写连接的 SQLite 页缓存，单位 MiB（`1`–`4096`）。 |
+| `TRICKLE_DB_READ_CACHE_MIB` | `4` | 每个只读连接的 SQLite 页缓存，单位 MiB（`1`–`4096`）。 |
+| `TRICKLE_DB_READ_CONNS` | `4` | 只读连接池大小（`1`–`64`）。 |
 | `TRICKLE_SALT_ROTATION` | `month` | 访客身份轮换周期：`month`、`day` 或 `none`。 |
 | `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | 反向代理传递真实客户端 IP 的请求头。 |
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供客户端 IP 头的 CIDR，逗号分隔。 |
@@ -25,6 +28,9 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_GEOIP_DB` | 空 | 可选的 MaxMind 格式数据库（`.mmdb`），用于补充地区与城市。 |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | 使用编译进二进制的国家数据库。 |
 | `TRICKLE_GEOIP_DIR` | 数据库同目录的 `geoip/` | 设置页下载/上传的城市库存放目录。 |
+| `TRICKLE_GEOIP_AUTO_UPDATE` | `false` | 定期检查并下载更新的月度城市库。 |
+| `TRICKLE_GEOIP_UPDATE_INTERVAL` | `24h` | 自动更新检查发布站的间隔（正数 Go duration）。 |
+| `TRICKLE_GEOIP_SHA256` | 空 | 可选：期望的下载归档文件 SHA-256（64 位十六进制）；不匹配时拒绝并保留当前库。 |
 | `TRICKLE_QUEUE_SIZE` | `8192` | 等待写入的事件队列上限。 |
 | `TRICKLE_BATCH_SIZE` | `512` | 单个 SQLite 事务最多写入的事件数，不能大于队列长度。 |
 | `TRICKLE_FLUSH_INTERVAL` | `250ms` | 未满批次最长等待多久后提交。 |
@@ -36,6 +42,8 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_RETENTION_DAYS` | `0` | 删除超过该天数的事件与会话；`0` 表示不清理，可用范围 `0`–`365000`。 |
 | `TRICKLE_RETENTION_INTERVAL` | `1h` | 清理任务的运行间隔，也是启动后首次运行前的等待时间。 |
 | `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | 自启动或上次 `VACUUM` 以来累计删除多少行后执行一次回收空间的 `VACUUM`；`0` 关闭自动 `VACUUM`。 |
+| `TRICKLE_ERRORS_ENABLED` | `false` | 是否存储 tracker 通过 `data-errors` 发送的浏览器异常。默认关闭；关闭时错误请求返回 no-op 响应。 |
+| `TRICKLE_ERROR_RETENTION_DAYS` | `30` | 删除超过该天数的浏览器错误记录；独立于 `TRICKLE_RETENTION_DAYS`，`0` 关闭错误清理。只有 `TRICKLE_ERRORS_ENABLED=true` 时才执行错误清理。 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`、`info`、`warn` 或 `error`。 |
 | `TRICKLE_LOG_FORMAT` | `text` | 日志格式：`text`（`key=value`）或 `json`（每行一个 JSON 对象）。 |
 | `TRICKLE_METRICS_TOKEN` | 空 | `/metrics` 的 Bearer token；为空时 `/metrics` 仅允许已登录的管理员会话访问。 |
@@ -73,6 +81,29 @@ ID 的派生方式，已有访客可能被重新计数。单实例部署通常�
 没有后台清理任务。从尚未支持服务端会话的旧版本升级时，已有仪表盘 Cookie 会因为缺少
 `jti` 而一次性失效，重新登录即可。
 
+### SQLite 内存调优
+
+写连接有独立的页缓存，每个只读连接也各有一份页缓存。页缓存预算的上限为：
+
+```text
+TRICKLE_DB_CACHE_MIB + TRICKLE_DB_READ_CONNS × TRICKLE_DB_READ_CACHE_MIB
+```
+
+默认值为 `16 + 4 × 4 = 32 MiB`，取代了此前固定的 64 MiB 写连接加 4 × 8 MiB 读连接
+配置，以符合“几十 MB”的内存目标。SQLite 按需分配缓存页，空闲实例通常低于预算，
+预算代表查询运行时的上限。除此之外还要为 Go 运行时与 HTTP/服务状态预留约 15–25 MiB；
+启用内置 GeoIP 国家库时再增加约 8 MiB。
+
+这三个变量只在启动时读取，可用范围见上表。小内存 VPS 可设置
+`TRICKLE_DB_CACHE_MIB=4`、`TRICKLE_DB_READ_CACHE_MIB=1`、`TRICKLE_DB_READ_CONNS=1`，
+将上限降到 5 MiB；数据库较大或仪表盘访问较多时可以提高缓存（例如 `64`/`8`/`4`，
+上限 96 MiB）。
+
+在 Linux amd64 上对一个含 20 万条事件、72 MB 的数据库执行分组查询测得：小进程打开
+数据库时，`4/1/1` 约占用 21 MiB RSS，默认 `16/4/4` 约 27 MiB，`64/8/4` 约 33 MiB。
+完整服务还会加上仪表盘、GeoIP 与 HTTP 栈的开销（空库新启动时约 43–46 MiB RSS），
+规划内存上限时需要一并考虑。
+
 ### `TRICKLE_ADMIN_PASSWORD`
 
 只有 `app_user` 表为空时才会读取这个变量。第一个管理员创建后，该变量被忽略。
@@ -89,6 +120,10 @@ docker compose exec trickle trickle -db /data/data.db -create-user admin2
 ```
 
 省略 `-user-password` 时，命令会打印生成的随机密码。
+首次启动自动生成的密码，或 `-create-user` 省略 `-user-password` 时生成的密码，只会在
+日志中打印一次，并把账号标记为 `mustChangePassword`：首次登录时仪表盘会强制要求
+改密，改密完成前管理 API 返回 `403`。显式配置的 `TRICKLE_ADMIN_PASSWORD` /
+`-user-password` 不会设置该标记。
 
 ### `TRICKLE_METRICS_TOKEN`
 
@@ -252,9 +287,14 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 - **本地数据库**：默认选项。内置 DB-IP 国家库；`TRICKLE_GEOIP_DB` 指向城市库时
   优先使用本地省市，不会发起外部请求。
 - **IPinfo**：需要支持城市级查询的 token。免费 Lite 套餐只返回国家；token 保存在
-  `app_setting` 表，接口只返回 `••••` 掩码，不会回显明文。
+  `data.db` 的 `app_setting` 表中（未加密），通过 HTTPS 调用；接口只返回 `••••`
+  掩码，不会回显明文。数据库备份会包含该 token，请把数据目录和备份当作凭据保护
+  （服务端创建数据库时权限为 `0600`）。
 - **ip-api.com**：免费、不需要 token，返回中文省市；免费额度约 45 次/分钟。服务端
-  通过 HTTP 调用，超出额度或请求失败时自动回退到本地库。
+  通过明文 HTTP 调用，因此必须在设置页显式勾选确认（API 中为
+  `allowInsecure: true`）才能启用。未确认时不会发送 HTTP 请求，而是回退到本地库；
+  升级前已保存但没有确认标记的 `ipapi` 配置会在启动时记录 warning 并暂停使用。
+  超出额度或请求失败时自动回退到本地库。
 
 在线查询默认关闭。启用后，访客 IP 会发送给对应服务商，请先确认隐私要求。查询结果
 按 IP 缓存在内存中 24 小时（失败缓存 10 分钟），单次请求超时 1.2 秒；只有公网 IP
@@ -263,6 +303,26 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 本地库已经返回省份和城市时不会调用在线服务。设置损坏、provider 不受支持或 IPinfo
 缺少 token 时，启动或保存会回退到本地库并记录 warning。配置只影响之后采集的会话，
 已有历史数据不会回填。
+
+威胁模型说明：服务商 token 是保存在 SQLite 文件中的机密，没有用外部密钥单独加密。
+任何拿到 `data.db` 或备份的人都能读取 IPinfo token；日志只输出掩码提示和错误，但请
+像保护凭据一样保护备份和数据卷。需要更强隔离时，请使用独占主机/卷，或给 token 最小
+权限，并在备份泄露时及时轮换或撤销。
+
+### GeoIP 城市库自动更新
+
+自动月度更新默认关闭（`TRICKLE_GEOIP_AUTO_UPDATE=false`）。开启后，服务启动时会检查
+发布站，之后每隔 `TRICKLE_GEOIP_UPDATE_INTERVAL` 检查一次；只有最新发布月份与已安装
+元数据不同时才启动与设置页相同的可续传下载，若当月尚未发布则回退到上一个已发布月份。
+手动与自动下载共享同一套校验路径：`.part` 文件先按 MaxMind 数据库校验，再原子重命名
+提升并热切换到在线解析器。任何失败（网络、数据库无效、校验和不匹配）都会保留当前已
+挂载的数据库，并把错误记录在任务状态中。
+
+`TRICKLE_GEOIP_SHA256` 固定的是**从 URL 下载到的归档文件**（例如 `.mmdb.gz`）的
+SHA-256；校验在下载完成之后、解压/结构校验之前进行，不匹配会删除半成品文件。由于
+哈希每月都会变化，需要在新版本发布时更新该值，或留空并依赖 HTTPS 与 MMDB 结构校验。
+设置页上传的文件不受该固定值约束。中断的下载会保留 `.part` 文件，同一版本再次下载时
+使用 Range 续传。
 
 ### `TRICKLE_QUEUE_SIZE`、`TRICKLE_BATCH_SIZE`、`TRICKLE_FLUSH_INTERVAL`
 
@@ -295,6 +355,18 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 | `-create-user <name>` | 创建管理员用户后退出。 |
 | `-user-password <password>` | `-create-user` 的密码；省略时随机生成。 |
 | `-backup <path>` | 将数据库一致快照写入 `<path>` 后退出；目标不能已存在。 |
+| `-list-websites` | 列出在线与回收站站点，含 ID、域名、事件/会话计数与状态；支持 `-json`。 |
+| `-reset-password <user>` | 重置用户密码（省略 `-user-password` 时随机生成）并撤销其会话后退出；支持 `-json`。 |
+| `-purge-website <id>` | 彻底删除回收站站点及其数据（需要 `-yes`）；支持 `-json`。 |
+| `-cleanup` | 按 `TRICKLE_RETENTION_DAYS` 执行一次保留期清理后退出；支持 `-json`。 |
+| `-import <path>` | 导入 Umami 或 Plausible 的事件级导出文件后退出；支持 `-json`。详见[从 Umami/Plausible 迁移](migrate-from-umami.md)。 |
+| `-import-format <format>` | 导入格式：`auto`（默认）、`umami` 或 `plausible`。 |
+| `-import-website <id>` | 将所有记录强制导入一个已存在的 Trickle 站点。 |
+| `-import-dry-run` | 只预览导入（计数、重复与警告），不写入任何数据。 |
+| `-import-restart` | 忽略已保存的导入检查点并从文件开头扫描；去重仍会阻止重复事件。 |
+| `-verify <path>` | 以只读方式校验已有数据库文件的完整性与 schema；支持 `-json`。 |
+| `-yes` | 确认 `-purge-website` 等破坏性运维命令。 |
+| `-json` | 为 `-list-websites`、`-reset-password`、`-purge-website`、`-cleanup`、`-import`、`-verify` 输出 JSON。 |
 | `-migrate-down` | 回滚**全部**迁移后退出。破坏性操作。 |
 
 示例：
@@ -314,14 +386,38 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 
 # 启动前或恢复后做只读自检
 ./bin/trickle -db /var/lib/trickle/data.db -check
+
+# 针对运行中数据库的运维命令（会刻意跳过实例锁）
+./bin/trickle -db /var/lib/trickle/data.db -list-websites
+./bin/trickle -db /var/lib/trickle/data.db -list-websites -json
+./bin/trickle -db /var/lib/trickle/data.db -reset-password admin
+./bin/trickle -db /var/lib/trickle/data.db -purge-website <id> -yes
+TRICKLE_RETENTION_DAYS=90 ./bin/trickle -db /var/lib/trickle/data.db -cleanup -json
+./bin/trickle -verify /var/backups/trickle/data-latest.db
+./bin/trickle -db /var/lib/trickle/data.db -import umami-export.json -import-dry-run
 ```
 
-动作参数 `-backup`、`-create-website`、`-create-user`、`-migrate-down` 互斥：每个
-参数只执行一个动作并退出。`-backup` 打开数据库时不会执行迁移，因此可安全用于运行中
+历史数据可离线从 Umami 或 Plausible 事件导出导入；导出格式、字段映射、dry-run、
+去重与续传细节见[从 Umami/Plausible 迁移](migrate-from-umami.md)。
+
+```bash
+# （续）确认 dry-run 结果无误后正式导入。
+./bin/trickle -db /var/lib/trickle/data.db -import umami-export.json
+```
+
+动作参数 `-backup`、`-create-website`、`-create-user`、`-list-websites`、
+`-reset-password`、`-purge-website`、`-cleanup`、`-import`、`-verify`、`-migrate-down` 与
+`-check` 互斥：每个参数只执行一个动作并退出。`-backup` 打开数据库时不会执行迁移，因此可安全用于运行中
 的实例，并保持与运行进程当前一致的表结构。备份目标必须不存在；目标已存在时命令会
 以非零状态退出，不会覆盖。成功时打印 `backup written: <path> (<bytes>)`。
 
 `-migrate-down` 会删除表结构。执行前务必先备份，且没有自动回滚。
+
+`-reset-password` 会撤销该用户的所有现有仪表盘会话。随机生成的密码只打印一次，并把
+`mustChangePassword` 设为 true，下次登录必须改密。`-purge-website` 只接受回收站中的
+站点，未带 `-yes` 会拒绝执行；删除后执行 `VACUUM` 释放磁盘空间。`-cleanup` 是一次性
+保留期清理（正常服务自带后台调度）。`-verify` 不会以读写方式打开数据库，文件缺失、
+损坏或没有 Trickle schema 时以非零状态退出。
 
 `-check` 每项检查输出一行，以 `OK`、`WARN`、`FAIL`、`SKIP` 或 `INFO` 开头；
 存在关键失败时以非零状态退出。数据库以只读方式打开，不会创建、迁移或修改数据库。

@@ -16,6 +16,9 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_ADMIN_PASSWORD` | empty | Password used only when the database has no users. Empty means generate a random password and log it once. |
 | `TRICKLE_COOKIE_SECURE` | `false` | Adds `Secure` to the session cookie. Set to `true` behind HTTPS. |
 | `TRICKLE_SESSION_TTL` | `720h` | Dashboard session lifetime as a Go duration. Positive, at most `2160h` (90 days). Applies to new logins. |
+| `TRICKLE_DB_CACHE_MIB` | `16` | SQLite page cache of the write connection, in MiB (`1`–`4096`). |
+| `TRICKLE_DB_READ_CACHE_MIB` | `4` | SQLite page cache of each read-only connection, in MiB (`1`–`4096`). |
+| `TRICKLE_DB_READ_CONNS` | `4` | Read-only connection pool size (`1`–`64`). |
 | `TRICKLE_SALT_ROTATION` | `month` | Visitor identity rotation: `month`, `day`, or `none`. |
 | `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header carrying the client IP behind a reverse proxy. |
 | `TRICKLE_TRUSTED_PROXIES` | loopback and private CIDRs | Comma-separated CIDRs allowed to supply the client IP header. |
@@ -26,6 +29,9 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_GEOIP_DB` | empty | Optional MaxMind-format database (`.mmdb`) for region/city data. |
 | `TRICKLE_GEOIP_EMBEDDED` | `true` | Use the country database compiled into the binary. |
 | `TRICKLE_GEOIP_DIR` | `geoip/` next to the database | Where the city database downloaded from the settings page is stored. |
+| `TRICKLE_GEOIP_AUTO_UPDATE` | `false` | Periodically check for and download a newer monthly city database. |
+| `TRICKLE_GEOIP_UPDATE_INTERVAL` | `24h` | How often auto-update checks the release host (positive Go duration). |
+| `TRICKLE_GEOIP_SHA256` | empty | Optional expected SHA-256 (64 hex chars) of the downloaded archive file; a mismatch is rejected and keeps the current database. |
 | `TRICKLE_QUEUE_SIZE` | `8192` | Maximum number of events waiting for the writer. |
 | `TRICKLE_BATCH_SIZE` | `512` | Maximum events per SQLite transaction. Must not exceed the queue size. |
 | `TRICKLE_FLUSH_INTERVAL` | `250ms` | Maximum time before a partial batch is committed. |
@@ -37,6 +43,8 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_RETENTION_DAYS` | `0` | Delete events and sessions older than this many days. `0` disables cleanup; valid range `0`–`365000`. |
 | `TRICKLE_RETENTION_INTERVAL` | `1h` | How often cleanup runs, and how long after startup the first run happens. |
 | `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | Deleted rows since startup or the last `VACUUM` that trigger a space-reclaiming `VACUUM`. `0` disables automatic `VACUUM`. |
+| `TRICKLE_ERRORS_ENABLED` | `false` | Store browser exception reports sent by the tracker with `data-errors`. Disabled by default; when off, error requests return a no-op response. |
+| `TRICKLE_ERROR_RETENTION_DAYS` | `30` | Delete stored browser errors older than this many days. Independent of `TRICKLE_RETENTION_DAYS`; `0` disables error cleanup. Error cleanup only runs while `TRICKLE_ERRORS_ENABLED=true`. |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `TRICKLE_LOG_FORMAT` | `text` | `text` (`key=value`) or `json` (one JSON object per line). |
 | `TRICKLE_METRICS_TOKEN` | empty | Bearer token for `/metrics`. When empty, `/metrics` requires an authenticated administrator session. |
@@ -86,6 +94,35 @@ background cleanup job. Upgrading from a build that predates server-side
 sessions invalidates existing dashboard cookies once, because old tokens carry
 no `jti`; users simply sign in again.
 
+### SQLite memory tuning
+
+The write connection has its own page cache, and each read-only connection has
+one of its own. The worst-case page-cache budget is therefore:
+
+```text
+TRICKLE_DB_CACHE_MIB + TRICKLE_DB_READ_CONNS × TRICKLE_DB_READ_CACHE_MIB
+```
+
+The defaults are `16 + 4 × 4 = 32 MiB`, down from the earlier fixed 64 MiB
+writer plus 4 × 8 MiB readers that did not fit the "tens of megabytes" target.
+SQLite allocates cache pages on demand, so an idle instance uses less than the
+budget; the budget is the ceiling while queries run. On top of it, allow roughly
+15–25 MiB for the Go runtime and HTTP/server state, plus about 8 MiB when the
+embedded GeoIP country database is enabled.
+
+All three values are read at startup and accepted ranges are documented in the
+table above. For a small VPS, `TRICKLE_DB_CACHE_MIB=4`,
+`TRICKLE_DB_READ_CACHE_MIB=1` and `TRICKLE_DB_READ_CONNS=1` reduce the ceiling to
+5 MiB. For a large database and busier dashboard, raise the caches (for example
+`64`/`8`/`4`, a 96 MiB ceiling).
+
+Measured on Linux amd64 against a 72 MB database with 200,000 events and
+grouped dashboard scans, a small process opening the database used about
+21 MiB RSS with `4/1/1`, 27 MiB with the default `16/4/4`, and 33 MiB with
+`64/8/4`. A full server with the dashboard, GeoIP and HTTP stack adds its own
+overhead (about 43–46 MiB RSS when newly started on an empty database), so the
+page-cache settings are only one part of the limit to plan for.
+
 ### `TRICKLE_ADMIN_PASSWORD`
 
 This value is consulted only while there are no rows in `app_user`. After the
@@ -102,6 +139,11 @@ or, for a native binary:
 ```
 
 The command prints the generated password when `-user-password` is omitted.
+Passwords generated by the first-run bootstrap or by `-create-user` (when
+`-user-password` is omitted) are logged once and mark the account with
+`mustChangePassword`: the dashboard forces a password change on first sign-in
+and administrative APIs return `403` until it is completed. An explicitly set
+`TRICKLE_ADMIN_PASSWORD` / `-user-password` does not set the flag.
 
 ### `TRICKLE_METRICS_TOKEN`
 
@@ -301,11 +343,18 @@ source without environment variables. Changes apply immediately to every website
   `TRICKLE_GEOIP_DB` points at a city database, its region and city values are
   preferred and no external request is made.
 - **IPinfo**: requires a token with city-level access. The free Lite plan
-  returns country only. The token is stored in `app_setting`; the API returns a
-  masked hint and never the token itself.
+  returns country only and calls HTTPS. The token is stored unencrypted in
+  `app_setting` inside `data.db`; the API returns a masked hint and never the
+  token itself. Database backups contain the token, so keep the data directory
+  and backups private (the server creates the database with mode `0600`).
 - **ip-api.com**: free and tokenless, returns Chinese region/city names, and is
-  limited to roughly 45 requests per minute. Requests use HTTP; the collector
-  falls back to the local database on errors or rate limits.
+  limited to roughly 45 requests per minute. Requests use plaintext HTTP, so
+  enabling it requires ticking the explicit confirmation checkbox in the
+  settings page (`allowInsecure: true` in the API). Until confirmed, no HTTP
+  request is sent and lookups fall back to the local database; an existing
+  pre-upgrade `ipapi` setting without the confirmation is paused with a startup
+  warning. The collector falls back to the local database on errors or rate
+  limits.
 
 Online lookups are off by default. When enabled, visitor IPs are sent to the
 provider, so review your privacy requirements first. Results are cached in
@@ -319,6 +368,35 @@ region and city. An unreadable setting, an unsupported provider or an IPinfo
 entry without a token falls back to the local database and logs a warning. The
 configuration only affects sessions collected afterwards; existing data is not
 backfilled.
+
+Threat-model note: provider tokens are secrets stored in the SQLite file, not
+encrypted with an external key. Anyone who obtains `data.db` or a backup can
+read an IPinfo token; Trickle logs only masked hints and errors, but treat
+backups and the data volume with the same care as credentials. For stronger
+isolation, run the instance on a dedicated host/volume or use a token with the
+minimum provider permissions and revoke/rotate it if a backup leaks.
+
+### GeoIP city database auto-update
+
+Automatic monthly updates are off by default (`TRICKLE_GEOIP_AUTO_UPDATE=false`).
+When enabled, the server checks the release host at startup and then every
+`TRICKLE_GEOIP_UPDATE_INTERVAL`. It compares the newest published month with
+the installed metadata and starts the same resumable download used by the
+settings page only when they differ; if the current month is not published yet
+it falls back to the previous published month. Manual and automatic downloads
+share the same validation path: the `.part` file is checked as a MaxMind
+database, promoted by atomic rename, and then swapped into the live resolver.
+Any failure (network, invalid database, checksum mismatch) keeps the currently
+mounted database and records the error in the task status.
+
+`TRICKLE_GEOIP_SHA256` pins the SHA-256 of the archive **as downloaded from the
+URL** (for example the `.mmdb.gz` file); it is checked after a complete
+download and before decompression/validation, and a mismatch removes the
+partial file. Because the hash changes every month, either update this value
+when the provider publishes a new release or leave it empty and rely on the
+MMDB structure validation and HTTPS transport. Uploads via the settings page
+are not covered by this pin. Interrupted downloads preserve their `.part` file
+and resume with a Range request when the release is still the same.
 
 ### `TRICKLE_QUEUE_SIZE`, `TRICKLE_BATCH_SIZE`, `TRICKLE_FLUSH_INTERVAL`
 
@@ -355,6 +433,18 @@ reverse proxy already limits the endpoint.
 | `-create-user <name>` | Create an admin user and exit. |
 | `-user-password <password>` | Password for `-create-user`; generated when omitted. |
 | `-backup <path>` | Write a consistent snapshot of the database to `<path>` and exit; the target must not exist. |
+| `-list-websites` | List live and soft-deleted websites with ID, domain, event/session counts and state. Supports `-json`. |
+| `-reset-password <user>` | Replace a user's password (generated when `-user-password` is omitted), revoke their sessions, and exit. Supports `-json`. |
+| `-purge-website <id>` | Permanently delete a soft-deleted website and its data (requires `-yes`). Supports `-json`. |
+| `-cleanup` | Run one retention cleanup pass using `TRICKLE_RETENTION_DAYS` and exit. Supports `-json`. |
+| `-import <path>` | Import an Umami or Plausible event-level export file and exit. Supports `-json`. See [Migrating historical data](migrate-from-umami.md). |
+| `-import-format <format>` | Import format: `auto` (default), `umami` or `plausible`. |
+| `-import-website <id>` | Force every imported record into one existing Trickle website. |
+| `-import-dry-run` | Preview an import (counts, duplicates, warnings) without writing anything. |
+| `-import-restart` | Ignore a saved import checkpoint and scan the file from the start; dedup still prevents duplicate events. |
+| `-verify <path>` | Check an existing database file's integrity and schema without modifying it. Supports `-json`. |
+| `-yes` | Confirm destructive operator commands such as `-purge-website`. |
+| `-json` | Emit machine-readable JSON for `-list-websites`, `-reset-password`, `-purge-website`, `-cleanup`, `-import` and `-verify`. |
 | `-migrate-down` | Roll back **all** migrations and exit. Destructive. |
 
 Examples:
@@ -374,16 +464,45 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 
 # Read-only self-check before starting or after a restore.
 ./bin/trickle -db /var/lib/trickle/data.db -check
+
+# Operator commands against a live database (they intentionally skip the instance lock).
+./bin/trickle -db /var/lib/trickle/data.db -list-websites
+./bin/trickle -db /var/lib/trickle/data.db -list-websites -json
+./bin/trickle -db /var/lib/trickle/data.db -reset-password admin
+./bin/trickle -db /var/lib/trickle/data.db -purge-website <id> -yes
+TRICKLE_RETENTION_DAYS=90 ./bin/trickle -db /var/lib/trickle/data.db -cleanup -json
+./bin/trickle -verify /var/backups/trickle/data-latest.db
+./bin/trickle -db /var/lib/trickle/data.db -import umami-export.json -import-dry-run
 ```
 
-The action flags `-backup`, `-create-website`, `-create-user`, and
-`-migrate-down` are mutually exclusive: each performs one action and exits.
+Historical data can be imported offline from Umami or Plausible event exports;
+see [Migrating historical data](migrate-from-umami.md) for export formats,
+mapping rules, dry-run, dedup and resume details.
+
+```bash
+# (continued) real import after the dry-run looks correct.
+./bin/trickle -db /var/lib/trickle/data.db -import umami-export.json
+```
+
+The action flags `-backup`, `-create-website`, `-create-user`,
+`-list-websites`, `-reset-password`, `-purge-website`, `-cleanup`, `-import`, `-verify`,
+`-migrate-down` and `-check` are mutually exclusive: each performs one action
+and exits.
 `-backup` opens the database without migrating, so it is safe against a live
 server and captures the schema the running process uses. The backup target must
 not exist; the command exits non-zero instead of overwriting it. A successful
 run prints `backup written: <path> (<bytes>)`.
 
 `-migrate-down` drops the schema. Back up the database first; there is no undo.
+
+`-reset-password` revokes all existing dashboard sessions for that user. When
+the password is generated it is printed once and sets `mustChangePassword=true`
+so the next login must change it. `-purge-website` only accepts websites in the
+recycle bin and refuses to run without `-yes`; after deleting rows it runs
+`VACUUM` to release disk space. `-cleanup` is a one-shot retention run (the
+normal server has its own background scheduler). `-verify` never opens the
+database read-write and exits non-zero if the file is missing, corrupt or has
+no Trickle schema.
 
 `-check` prints one line per check with an `OK`, `WARN`, `FAIL`, `SKIP` or
 `INFO` tag and exits non-zero when a critical check fails. It opens the

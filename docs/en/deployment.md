@@ -69,6 +69,38 @@ and logs it once) and sets `TRICKLE_COOKIE_SECURE`; add any other setting under
 `environment:`. Edit the Compose file directly; it does not require an `.env`
 file.
 
+### Container hardening
+
+The example Compose file runs the container with a read-only root filesystem,
+a temporary `/tmp` tmpfs, `cap_drop: [ALL]`, and
+`security_opt: [no-new-privileges:true]`. The process already runs as uid/gid
+`10001` and only persists state under `/data`:
+
+- `data.db`, its WAL/SHM files, and pre-migration snapshots live in `/data`.
+- Downloaded or uploaded city databases default to `/data/geoip`; if you set
+  `TRICKLE_GEOIP_DIR` to another path, mount it read-write.
+- `/tmp` is scratch space only (for example GeoIP upload validation); it does
+  not need to persist across restarts.
+
+Verify the effective configuration with `docker compose config`, start it with
+`docker compose up -d`, and check health with `docker compose ps` or
+`curl -fsS http://127.0.0.1:3000/readyz` (`/readyz` is the health check).
+If you add another writable path, add a volume/tmpfs for it and keep the root
+filesystem read-only.
+
+## Single-instance database lock
+
+Every serving instance takes an exclusive OS lock on `<database>.lock` next to
+the SQLite file (flock on Unix, `LockFileEx` on Windows). Starting a second
+server on the same database exits non-zero with
+`store: database is already in use by another Trickle instance: <path>.lock`.
+The OS releases the lock when the process exits (a leftover `.lock` file is
+harmless), so after stopping the first instance the next start succeeds.
+Short-lived maintenance commands (`-backup`, `-create-user`, `-create-website`,
+`-list-websites`, `-reset-password`, `-purge-website`, `-cleanup`,
+`-migrate-down`) skip the lock so they can run against a live data volume; only
+use them deliberately while a server is running.
+
 ## Native binary
 
 Each release attaches self-contained archives to
@@ -579,7 +611,10 @@ database that startup would use. A missing database is reported as a warning
 because the first start creates and migrates it; `-check` never creates,
 migrates or modifies the database. Run it after a restore or before an upgrade.
 
-A simple memory limit is usually enough:
+The SQLite page-cache ceiling is `TRICKLE_DB_CACHE_MIB +
+TRICKLE_DB_READ_CONNS × TRICKLE_DB_READ_CACHE_MIB` (32 MiB by default); see
+[Configuration](configuration.md#sqlite-memory-tuning) for the formula and
+measured baseline. A simple memory limit is usually enough:
 
 ```yaml
 services:

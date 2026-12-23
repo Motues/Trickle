@@ -35,7 +35,9 @@
 - **一个二进制、一个文件。** 仪表盘、tracker、数据库迁移和 API 全部内嵌在可执行
   文件中，分析数据保存在 `data.db`。
 - **资源占用小。** SQLite WAL + 单写协程 + 批量提交，没有常驻的额外服务；设计目标
-  是几十 MB 内存，实际占用取决于流量、缓存和数据库大小。
+  是几十 MB 内存，默认 SQLite 页缓存上限为 32 MiB，可用 `TRICKLE_DB_CACHE_MIB`、
+  `TRICKLE_DB_READ_CACHE_MIB`、`TRICKLE_DB_READ_CONNS` 调整。实际占用取决于流量、
+  缓存和数据库大小。
 - **兼容 Umami 采集协议。** 复用 vendored Umami v3.5.1 tracker，实现
   `/api/send` 和 `/api/batch`。
 - **站点 ID 可省略。** 站点配置了域名后，可以不写 `data-website-id`，由服务端按
@@ -79,7 +81,8 @@ docker compose logs trickle | grep password
 ```
 
 该密码只在数据库还没有用户时使用。之后修改环境变量不会重置已有账号，请在
-仪表盘里修改密码。
+仪表盘里修改密码。自动生成的首次启动密码必须在首次登录时修改，改密完成前管理
+API 会被阻止。
 
 ### Docker
 
@@ -176,6 +179,9 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_ADMIN_PASSWORD` | 空 | 首次启动的管理员密码；为空时随机生成并打印一次 |
 | `TRICKLE_COOKIE_SECURE` | `false` | HTTPS 部署时设为 `true` |
 | `TRICKLE_SESSION_TTL` | `720h` | 仪表盘会话有效期（Go duration，最长 90 天） |
+| `TRICKLE_DB_CACHE_MIB` | `16` | 写连接的 SQLite 页缓存（MiB） |
+| `TRICKLE_DB_READ_CACHE_MIB` | `4` | 每个只读连接的 SQLite 页缓存（MiB） |
+| `TRICKLE_DB_READ_CONNS` | `4` | 只读连接池大小 |
 | `TRICKLE_SECRET` | 自动生成并保存 | 会话与缓存令牌的 HMAC 密钥 |
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供真实客户端 IP 的反向代理 |
 | `TRICKLE_GEOIP_DB` | 空 | 可选的城市级 MaxMind 数据库，用于地区/城市 |
@@ -203,7 +209,11 @@ IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表�
 - 公网站点建议设置 `TRICKLE_QUERY_PARAMS=redact` 或 `strip`，避免 URL 中的令牌和
   OAuth code 进入统计库；隐私边界见[埋点文档](docs/zh-CN/tracking.md)。
 - **一个数据库只跑一个实例。** SQLite 使用单写连接，不支持多个副本共享同一个
-  数据库。
+  数据库。服务实例会持有独占的 `<数据库>.lock` 文件；第二个服务会以明确的
+  “database is already in use by another Trickle instance” 错误退出，进程结束时
+  释放锁。短生命周期运维命令（`-backup`、`-create-user`、`-create-website`、
+  `-list-websites`、`-reset-password`、`-purge-website`、`-cleanup`、
+  `-migrate-down`）会刻意跳过该锁，以便在运行中的卷上使用。
 - 数据库必须放在本地磁盘。WAL 依赖共享内存，不要放在 NFS 或 SMB 上。
 - 容器监听 `3000` 端口；只发布到可信网络，或者放在反向代理后面。
 - `/healthz` 是最小存活探针，`/readyz` 是就绪探针（也是容器健康检查），
@@ -284,6 +294,7 @@ pnpm --dir web run lint         # ESLint（Vue + TypeScript）
 pnpm --dir web run format:check # Prettier 格式检查；`format` 自动修复
 make e2e                  # 真实浏览器端到端测试（需要 Chrome/Edge）
 make bench                # 分析查询基准
+make bench-large          # 100 万事件 / 365 天分页基准（准备数据较慢）
 ```
 
 开发脚本会构建临时二进制，并同时启动 API 与 Vite。测试矩阵和 PR 约定见
@@ -298,6 +309,7 @@ make bench                # 分析查询基准
 | 配置参考 | [Configuration](docs/en/configuration.md) | [配置](docs/zh-CN/configuration.md) |
 | Tracker 埋点 | [Tracking](docs/en/tracking.md) | [埋点](docs/zh-CN/tracking.md) |
 | HTTP API | [API](docs/en/api.md) | [API](docs/zh-CN/api.md) |
+| 从 Umami/Plausible 迁移 | [Migrating data](docs/en/migrate-from-umami.md) | [迁移数据](docs/zh-CN/migrate-from-umami.md) |
 
 ## 项目状态
 
@@ -305,7 +317,7 @@ Trickle 仍处于 1.0 之前。核心采集和仪表盘流程已经完成，并�
 浏览器测试和 Docker 冒烟测试覆盖。以下内容暂不在范围内：
 
 - 团队、角色和多用户权限
-- 漏斗、目标、热图、会话回放和错误监控
+- 漏斗、目标、热图和会话回放（可选浏览器错误监控已支持但默认关闭）
 - 内置的定时备份（可在 cron 或 systemd timer 中调用 `trickle -backup`）
 - 水平扩展，或多个副本共享同一个 SQLite 文件
 - 简体中文与英文之外的更多界面语言
