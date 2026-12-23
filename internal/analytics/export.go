@@ -3,6 +3,7 @@ package analytics
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -17,17 +18,25 @@ type ExportQuery struct {
 	Event string
 }
 
-// Export streams the event log as CSV. It intentionally has no row cap; the
-// caller's time range and filters bound the work.
-func (s *Service) Export(ctx context.Context, q Query, eq ExportQuery, dst io.Writer) error {
+// ExportPlan is a validated and prepared export. PrepareExport performs every
+// query validation and opens the cursor before the HTTP layer writes response
+// headers, so an invalid range/filter/type cannot become "200 + empty CSV".
+type ExportPlan struct {
+	rows *sql.Rows
+	loc  *time.Location
+}
+
+// PrepareExport validates q and eq and executes the export query. Callers must
+// either call Stream or Close to release the cursor.
+func (s *Service) PrepareExport(ctx context.Context, q Query, eq ExportQuery) (*ExportPlan, error) {
 	q, err := q.normalized()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	w, _, err := q.baseWhere()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if eq.Event != "" {
 		w.add("e.event_name = ?", eq.Event)
@@ -41,7 +50,7 @@ func (s *Service) Export(ctx context.Context, q Query, eq ExportQuery, dst io.Wr
 	case "performance":
 		w.add("e.event_type = 5")
 	default:
-		return fmt.Errorf("%w: unknown event type %q", ErrInvalid, eq.Type)
+		return nil, fmt.Errorf("%w: unknown event type %q", ErrInvalid, eq.Type)
 	}
 	if search, args := eventSearchClause(q.Search); search != "" {
 		w.add(search, args...)
@@ -57,9 +66,22 @@ func (s *Service) Export(ctx context.Context, q Query, eq ExportQuery, dst io.Wr
 
 	rows, err := s.st.Reader().QueryContext(ctx, query, w.args...)
 	if err != nil {
-		return fmt.Errorf("analytics: export: %w", err)
+		return nil, fmt.Errorf("analytics: export: %w", err)
 	}
-	defer rows.Close()
+	return &ExportPlan{rows: rows, loc: q.Loc}, nil
+}
+
+// Close releases the underlying cursor. It is safe to call more than once.
+func (p *ExportPlan) Close() {
+	if p != nil && p.rows != nil {
+		_ = p.rows.Close()
+	}
+}
+
+// Stream streams the prepared export as CSV, including the UTF-8 BOM.
+func (p *ExportPlan) Stream(dst io.Writer) error {
+	defer p.Close()
+	rows := p.rows
 
 	// UTF-8 BOM so Excel on Windows does not mangle Chinese values.
 	if _, err := dst.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
@@ -97,7 +119,7 @@ func (s *Service) Export(ctx context.Context, q Query, eq ExportQuery, dst io.Wr
 		}
 
 		record[0] = fmt.Sprintf("%d", createdAt)
-		record[1] = time.Unix(createdAt, 0).In(q.Loc).Format(time.RFC3339)
+		record[1] = time.Unix(createdAt, 0).In(p.loc).Format(time.RFC3339)
 		record[2] = csvSafe(urlPath)
 		record[3] = csvSafe(urlQuery)
 		record[4] = csvSafe(pageTitle)
@@ -133,6 +155,16 @@ func (s *Service) Export(ctx context.Context, q Query, eq ExportQuery, dst io.Wr
 		return fmt.Errorf("analytics: export flush: %w", err)
 	}
 	return nil
+}
+
+// Export streams the event log as CSV. It intentionally has no row cap; the
+// caller's time range and filters bound the work.
+func (s *Service) Export(ctx context.Context, q Query, eq ExportQuery, dst io.Writer) error {
+	plan, err := s.PrepareExport(ctx, q, eq)
+	if err != nil {
+		return err
+	}
+	return plan.Stream(dst)
 }
 
 // csvSafe neutralises spreadsheet formula injection. Analytics values such as

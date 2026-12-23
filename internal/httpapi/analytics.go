@@ -296,12 +296,18 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	exportType := strings.TrimSpace(r.URL.Query().Get("type"))
-	switch exportType {
-	case "", "all", "pageview", "custom", "performance":
-	default:
-		writeError(w, http.StatusBadRequest, "type must be all, pageview, custom or performance")
+	// Validate and prepare the query before committing any response headers:
+	// an invalid range/type/filter must be a 4xx JSON error, never a 200 with
+	// an empty or truncated CSV body.
+	plan, err := s.analytics.PrepareExport(r.Context(), q, analytics.ExportQuery{
+		Type:  exportType,
+		Event: strings.TrimSpace(r.URL.Query().Get("event")),
+	})
+	if err != nil {
+		s.writeAnalyticsError(w, err)
 		return
 	}
+	defer plan.Close()
 
 	filename := fmt.Sprintf("trickle-%s.csv", site.ID[:8])
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -309,11 +315,17 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	if err := s.analytics.Export(r.Context(), q, analytics.ExportQuery{
-		Type:  exportType,
-		Event: strings.TrimSpace(r.URL.Query().Get("event")),
-	}, w); err != nil {
+	if s.exportStream != nil {
+		err = s.exportStream(w, plan)
+	} else {
+		err = plan.Stream(w)
+	}
+	if err != nil {
 		s.log.Error("export csv", "website", site.ID, "err", err)
+		// Headers and possibly some rows are already on the wire. Abort the
+		// connection instead of finishing normally, so the client can tell the
+		// download is incomplete.
+		panic(http.ErrAbortHandler)
 	}
 }
 

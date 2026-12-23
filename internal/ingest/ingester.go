@@ -9,7 +9,9 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +43,13 @@ type Options struct {
 	BatchSize     int
 	FlushInterval time.Duration
 	Logger        *slog.Logger
+	// MaxAttempts bounds how many times a failed batch/identify write is tried
+	// (including the first attempt).
+	MaxAttempts int
+	// RetryBaseDelay and RetryMaxDelay control the exponential backoff between
+	// attempts. They are variables for tests.
+	RetryBaseDelay time.Duration
+	RetryMaxDelay  time.Duration
 }
 
 func (o Options) withDefaults() Options {
@@ -53,6 +62,15 @@ func (o Options) withDefaults() Options {
 	if o.FlushInterval <= 0 {
 		o.FlushInterval = 250 * time.Millisecond
 	}
+	if o.MaxAttempts <= 0 {
+		o.MaxAttempts = 5
+	}
+	if o.RetryBaseDelay <= 0 {
+		o.RetryBaseDelay = 50 * time.Millisecond
+	}
+	if o.RetryMaxDelay <= 0 {
+		o.RetryMaxDelay = 2 * time.Second
+	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
@@ -61,11 +79,15 @@ func (o Options) withDefaults() Options {
 
 // Stats is a point-in-time snapshot for health checks.
 type Stats struct {
-	QueueDepth int   `json:"queueDepth"`
-	Enqueued   int64 `json:"enqueued"`
-	Written    int64 `json:"written"`
-	Batches    int64 `json:"batches"`
-	Failed     int64 `json:"failed"`
+	QueueDepth     int   `json:"queueDepth"`
+	Enqueued       int64 `json:"enqueued"`
+	Written        int64 `json:"written"`
+	Batches        int64 `json:"batches"`
+	Failed         int64 `json:"failed"`
+	BatchFailed    int64 `json:"batchFailed"`
+	IdentifyFailed int64 `json:"identifyFailed"`
+	Dropped        int64 `json:"dropped"`
+	Retries        int64 `json:"retries"`
 }
 
 // Ingester owns the write goroutine.
@@ -81,23 +103,38 @@ type Ingester struct {
 	stopOnce  sync.Once
 	wg        sync.WaitGroup
 	stopping  atomic.Bool
+	// admission serializes Submit's check-and-enqueue against Stop: a Submit
+	// that has been admitted always finishes enqueueing before Stop closes
+	// stopCh, and a Submit arriving after Stop sees stopping and is rejected.
+	admission sync.RWMutex
 
-	enqueued atomic.Int64
-	written  atomic.Int64
-	batches  atomic.Int64
-	failed   atomic.Int64
+	enqueued       atomic.Int64
+	written        atomic.Int64
+	batches        atomic.Int64
+	failed         atomic.Int64
+	batchFailed    atomic.Int64
+	identifyFailed atomic.Int64
+	dropped        atomic.Int64
+	retries        atomic.Int64
+
+	// writeBatch and updateIdentity are seams for failure-injection tests.
+	writeBatch     func(context.Context, []store.Session, []store.Event) error
+	updateIdentity func(context.Context, string, string, string, string) error
 }
 
 // New creates an ingester. Call Start before serving traffic.
 func New(st *store.Store, opts Options) *Ingester {
 	opts = opts.withDefaults()
-	return &Ingester{
-		st:     st,
-		opts:   opts,
-		log:    opts.Logger,
-		queue:  make(chan Item, opts.QueueSize),
-		stopCh: make(chan struct{}),
+	i := &Ingester{
+		st:             st,
+		opts:           opts,
+		log:            opts.Logger,
+		queue:          make(chan Item, opts.QueueSize),
+		stopCh:         make(chan struct{}),
+		writeBatch:     st.WriteBatch,
+		updateIdentity: st.UpdateSessionIdentity,
 	}
+	return i
 }
 
 // Start launches the writer goroutine. It is safe to call once.
@@ -112,11 +149,17 @@ func (i *Ingester) Start() {
 // or the ingester is shutting down. Blocking instead of dropping is deliberate:
 // it pushes back on the HTTP handler rather than losing analytics.
 func (i *Ingester) Submit(ctx context.Context, item Item) error {
-	if i.stopping.Load() {
-		return ErrClosed
-	}
 	if item.Session == nil && item.Event == nil && item.Identify == nil {
 		return nil
+	}
+
+	// Hold the read lock across the channel send so Stop cannot close stopCh
+	// and let the writer drain while this item is still in flight between the
+	// stopping check and the enqueue.
+	i.admission.RLock()
+	defer i.admission.RUnlock()
+	if i.stopping.Load() {
+		return ErrClosed
 	}
 
 	select {
@@ -130,8 +173,10 @@ func (i *Ingester) Submit(ctx context.Context, item Item) error {
 
 // Stop drains the queue and flushes the final batch.
 func (i *Ingester) Stop(ctx context.Context) error {
+	i.admission.Lock()
 	i.stopping.Store(true)
 	i.stopOnce.Do(func() { close(i.stopCh) })
+	i.admission.Unlock()
 
 	done := make(chan struct{})
 	go func() {
@@ -150,11 +195,15 @@ func (i *Ingester) Stop(ctx context.Context) error {
 // Stats returns a snapshot for /healthz.
 func (i *Ingester) Stats() Stats {
 	return Stats{
-		QueueDepth: len(i.queue),
-		Enqueued:   i.enqueued.Load(),
-		Written:    i.written.Load(),
-		Batches:    i.batches.Load(),
-		Failed:     i.failed.Load(),
+		QueueDepth:     len(i.queue),
+		Enqueued:       i.enqueued.Load(),
+		Written:        i.written.Load(),
+		Batches:        i.batches.Load(),
+		Failed:         i.failed.Load(),
+		BatchFailed:    i.batchFailed.Load(),
+		IdentifyFailed: i.identifyFailed.Load(),
+		Dropped:        i.dropped.Load(),
+		Retries:        i.retries.Load(),
 	}
 }
 
@@ -221,9 +270,16 @@ func (i *Ingester) flush(items []Item) {
 	defer cancel()
 
 	if len(sessions) > 0 || len(events) > 0 {
-		if err := i.st.WriteBatch(ctx, sessions, events); err != nil {
+		err := i.withRetry(ctx, "batch", func() error {
+			return i.writeBatch(ctx, sessions, events)
+		})
+		if err != nil {
 			i.failed.Add(1)
-			i.log.Error("ingest batch failed", "items", len(items), "events", len(events), "err", err)
+			i.batchFailed.Add(1)
+			i.dropped.Add(int64(len(events)))
+			i.log.Error("ingest batch dropped",
+				"items", len(items), "events", len(events), "sessions", len(sessions),
+				"attempts", i.opts.MaxAttempts, "dropped", len(events), "err", err)
 			return
 		}
 		i.batches.Add(1)
@@ -231,9 +287,64 @@ func (i *Ingester) flush(items []Item) {
 	}
 
 	for _, id := range identifies {
-		if err := i.st.UpdateSessionIdentity(ctx, id.WebsiteID, id.SessionID, id.DistinctID, id.Props); err != nil {
+		iden := id
+		err := i.withRetry(ctx, "identify", func() error {
+			return i.updateIdentity(ctx, iden.WebsiteID, iden.SessionID, iden.DistinctID, iden.Props)
+		})
+		if err != nil {
 			i.failed.Add(1)
-			i.log.Error("ingest identify failed", "website", id.WebsiteID, "session", id.SessionID, "err", err)
+			i.identifyFailed.Add(1)
+			i.log.Error("ingest identify failed",
+				"website", id.WebsiteID, "session", id.SessionID,
+				"attempts", i.opts.MaxAttempts, "err", err)
 		}
 	}
+}
+
+// withRetry retries fn on transient storage errors with exponential backoff.
+// WriteBatch is transactional, so retrying the same batch after a failed
+// commit cannot duplicate events: SQLite rolls the failed transaction back
+// before the error is returned.
+func (i *Ingester) withRetry(ctx context.Context, kind string, fn func() error) error {
+	delay := i.opts.RetryBaseDelay
+	for attempt := 1; ; attempt++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if attempt >= i.opts.MaxAttempts || !isRetryable(err) || ctx.Err() != nil {
+			return err
+		}
+
+		i.retries.Add(1)
+		i.log.Warn("ingest write failed; retrying",
+			"kind", kind, "attempt", attempt, "maxAttempts", i.opts.MaxAttempts,
+			"delay", delay, "err", err)
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("%w: %w", err, ctx.Err())
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > i.opts.RetryMaxDelay {
+			delay = i.opts.RetryMaxDelay
+		}
+	}
+}
+
+func isRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if store.IsBusy(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "disk i/o error") ||
+		strings.Contains(msg, "sqlite_ioerr")
 }

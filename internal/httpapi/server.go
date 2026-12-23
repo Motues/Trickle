@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -63,23 +64,59 @@ type Server struct {
 	geoLib  *collect.GeoLibrary
 	web     fs.FS
 	handler http.Handler
+	// exportStream is overridden by tests to inject a mid-stream failure.
+	exportStream func(io.Writer, *analytics.ExportPlan) error
+	// ioTimeouts are the per-route read/write deadlines. The HTTP server leaves
+	// its global ReadTimeout/WriteTimeout unset so long uploads and exports can
+	// opt out of the short defaults without weakening every other endpoint.
+	ioTimeouts ioTimeouts
+}
+
+// ioTimeouts groups the read/write deadlines applied per route. A zero value
+// disables that deadline.
+type ioTimeouts struct {
+	DefaultRead  time.Duration
+	DefaultWrite time.Duration
+	UploadRead   time.Duration
+	UploadWrite  time.Duration
+	ExportRead   time.Duration
+	ExportWrite  time.Duration
+}
+
+const (
+	defaultReadTimeout  = 15 * time.Second
+	defaultWriteTimeout = 20 * time.Second
+	uploadTimeout       = 30 * time.Minute
+	exportTimeout       = 30 * time.Minute
+)
+
+func defaultIOTimeouts() ioTimeouts {
+	return ioTimeouts{
+		DefaultRead:  defaultReadTimeout,
+		DefaultWrite: defaultWriteTimeout,
+		UploadRead:   uploadTimeout,
+		UploadWrite:  uploadTimeout,
+		ExportRead:   defaultReadTimeout,
+		ExportWrite:  exportTimeout,
+	}
 }
 
 // New builds the router.
 func New(deps Deps) *Server {
 	s := &Server{
-		cfg:       deps.Config,
-		st:        deps.Store,
-		col:       deps.Collector,
-		ing:       deps.Ingester,
-		auth:      deps.Auth,
-		analytics: deps.Analytics,
-		log:       deps.Logger,
-		version:   deps.Version,
-		started:   time.Now(),
-		cache:     newResponseCache(30*time.Second, 256),
-		limiter:   newLoginLimiter(5, 15*time.Minute),
-		web:       deps.WebFS,
+		cfg:        deps.Config,
+		st:         deps.Store,
+		col:        deps.Collector,
+		ing:        deps.Ingester,
+		auth:       deps.Auth,
+		analytics:  deps.Analytics,
+		log:        deps.Logger,
+		version:    deps.Version,
+		started:    time.Now(),
+		cache:      newResponseCache(30*time.Second, 256),
+		limiter:    newLoginLimiter(5, 15*time.Minute),
+		web:        deps.WebFS,
+		ioTimeouts: defaultIOTimeouts(),
 	}
 	s.ingestLimit = newTokenLimiter(deps.Config.IngestRatePerMin, deps.Config.IngestBurst)
 	if deps.Config.MaxInflight > 0 {
@@ -107,6 +144,7 @@ func (s *Server) routes() http.Handler {
 	mux := chi.NewRouter()
 	mux.Use(middleware.Recoverer)
 	mux.Use(s.securityHeaders)
+	mux.Use(s.requestDeadlines)
 	mux.Use(s.accessLog)
 	mux.Use(s.csrfProtection)
 
@@ -233,6 +271,41 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// requestDeadlines applies the per-route read/write deadlines. The upload
+// endpoint accepts large databases over slow links and the CSV export streams
+// an unbounded number of rows, so both get a much longer budget than the JSON
+// API.
+func (s *Server) requestDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		read, write := s.timeoutsFor(r.URL.Path)
+		controller := http.NewResponseController(w)
+		now := time.Now()
+		if read > 0 {
+			_ = controller.SetReadDeadline(now.Add(read))
+		} else {
+			_ = controller.SetReadDeadline(time.Time{})
+		}
+		if write > 0 {
+			_ = controller.SetWriteDeadline(now.Add(write))
+		} else {
+			_ = controller.SetWriteDeadline(time.Time{})
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) timeoutsFor(path string) (read, write time.Duration) {
+	t := s.ioTimeouts
+	switch {
+	case path == "/api/settings/geoip/local/upload":
+		return t.UploadRead, t.UploadWrite
+	case strings.HasPrefix(path, "/api/websites/") && strings.HasSuffix(path, "/export"):
+		return t.ExportRead, t.ExportWrite
+	default:
+		return t.DefaultRead, t.DefaultWrite
+	}
+}
+
 // limitCollection charges one token per collection request before the body is
 // decoded. /api/batch additionally charges for the number of events it
 // carries (see handleBatch).
@@ -286,6 +359,9 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 }
+
+// Unwrap lets http.ResponseController reach the underlying connection.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status

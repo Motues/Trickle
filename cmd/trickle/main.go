@@ -191,11 +191,12 @@ func run() error {
 		Addr:              cfg.Addr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      20 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+	// Read/write deadlines are applied per route by the HTTP API: the JSON API
+	// keeps the short 15 s/20 s budgets while slow GeoIP uploads and long CSV
+	// exports get a much longer one.
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -219,15 +220,19 @@ func run() error {
 	}
 
 	logger.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := srv.Shutdown(httpCtx); err != nil {
 		logger.Warn("http shutdown", "err", err)
 	}
-	if err := ing.Stop(shutdownCtx); err != nil {
+	cancelHTTP()
+
+	// Give the ingest queue its own budget: a slow HTTP drain must not eat the
+	// time available to flush accepted events.
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := ing.Stop(drainCtx); err != nil {
 		logger.Warn("ingest drain", "err", err)
 	}
+	cancelDrain()
 
 	stats := ing.Stats()
 	logger.Info("stopped", "written", stats.Written, "batches", stats.Batches, "failed", stats.Failed)

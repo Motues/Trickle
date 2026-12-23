@@ -39,6 +39,7 @@ type testServer struct {
 	ing  *ingest.Ingester
 	site *store.Website
 	auth *auth.Manager
+	srv  *Server
 }
 
 func quietLogger() *slog.Logger {
@@ -147,7 +148,7 @@ type testServerDeps struct {
 func newTestServerWithDeps(t *testing.T, deps testServerDeps) *testServer {
 	t.Helper()
 
-	ts := httptest.NewServer(New(Deps{
+	srv := New(Deps{
 		Config:    deps.config,
 		Store:     deps.store,
 		Collector: deps.collector,
@@ -157,7 +158,8 @@ func newTestServerWithDeps(t *testing.T, deps testServerDeps) *testServer {
 		Logger:    deps.logger,
 		Version:   "test",
 		WebFS:     deps.webFS,
-	}).Handler())
+	})
+	ts := httptest.NewServer(srv.Handler())
 
 	t.Cleanup(func() {
 		ts.Close()
@@ -167,7 +169,7 @@ func newTestServerWithDeps(t *testing.T, deps testServerDeps) *testServer {
 		_ = deps.store.Close()
 	})
 
-	return &testServer{ts: ts, st: deps.store, ing: deps.ingester, site: deps.site, auth: deps.auth}
+	return &testServer{ts: ts, st: deps.store, ing: deps.ingester, site: deps.site, auth: deps.auth, srv: srv}
 }
 
 func (s *testServer) event(typ, url string) map[string]any {

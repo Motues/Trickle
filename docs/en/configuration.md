@@ -262,10 +262,14 @@ docker compose exec trickle trickle -version
 
 - `TRICKLE_ADDR=:3000` listens on all interfaces. Use `127.0.0.1:3000` when a
   reverse proxy on the same host is the only client.
-- The server has a 5s read-header timeout, 15s read timeout, 20s write timeout,
-  and 60s idle timeout.
+- The server has a 5s read-header timeout and a 60s idle timeout. Read/write
+  deadlines are applied per route: JSON API requests keep a 15s read / 20s
+  write budget, the GeoIP upload endpoint gets 30 minutes for reading and
+  writing, and CSV exports get a 30-minute write budget so long downloads are
+  not cut off.
 - On `SIGINT`/`SIGTERM`, it stops accepting requests, drains the ingest queue,
-  checkpoints WAL, and exits. Compose allows 30 seconds for this.
+  checkpoints WAL, and exits. HTTP shutdown has its own 10s budget and the
+  ingest drain gets a separate 30s budget. Compose allows 30 seconds for this.
 - `/healthz` returns `200` with version, uptime, database file name, and queue
   stats when SQLite responds; it returns `503` if the database ping fails.
 
