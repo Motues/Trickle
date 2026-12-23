@@ -82,6 +82,7 @@ func metricSpec(typ string) (metricDef, error) {
 
 // Metrics returns the top values of one dimension, ordered by event count.
 func (s *Service) Metrics(ctx context.Context, q Query, mq MetricsQuery) ([]MetricValue, error) {
+	s.noteQuery("metrics:" + mq.Type)
 	q, err := q.normalized()
 	if err != nil {
 		return nil, err

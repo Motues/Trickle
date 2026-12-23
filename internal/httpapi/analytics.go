@@ -141,6 +141,26 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	s.writeCachedJSON(w, r, stats)
 }
 
+// handleOverview serves the dashboard overview in one response: stats (with
+// the previous period when compare=prev), the pageviews series, ten top-10
+// dimension breakdowns and the full country list for the map. It accepts the
+// same startAt/endAt/unit/filter/search parameters as the dedicated endpoints,
+// and its sections are identical to what those endpoints return.
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+	compare := r.URL.Query().Get("compare") == "prev"
+
+	result, err := s.analytics.Overview(r.Context(), q, compare)
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	s.writeCachedJSON(w, r, result)
+}
+
 func (s *Server) handlePageviews(w http.ResponseWriter, r *http.Request) {
 	_, q, ok := s.analyticsQuery(w, r)
 	if !ok {
@@ -374,8 +394,8 @@ func (s *Server) writeAnalyticsError(w http.ResponseWriter, err error) {
 	}
 }
 
-// writeCachedJSON serves stats/pageviews/metrics/vitals from the 30 s cache when
-// possible and stores a freshly built payload otherwise.
+// writeCachedJSON serves stats/pageviews/metrics/vitals/overview from the 30 s
+// cache when possible and stores a freshly built payload otherwise.
 func (s *Server) writeCachedJSON(w http.ResponseWriter, r *http.Request, payload any) {
 	key := r.URL.RequestURI()
 	if body, ok := s.cache.get(key); ok {

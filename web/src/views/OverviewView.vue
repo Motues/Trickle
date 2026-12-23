@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Filter, MetricValue, PageviewsResponse, StatsResponse } from '../api/types'
+import type { Filter, OverviewQuery } from '../api/types'
 import { t } from '../i18n'
 import { isCountryCode, countryLabel } from '../lib/countries'
-import { errorMessage } from '../lib/errors'
 import type { Delta } from '../lib/format'
 import { computeDelta, formatDuration, formatNumber, formatRatio } from '../lib/format'
 import type { MapSelection } from '../lib/map'
 import { CHINA_REGIONS } from '../lib/map'
 import { overviewMetrics } from '../lib/metrics'
 import type { OverviewMetric } from '../lib/metrics'
+import {
+  cancelOverview,
+  createOverviewState,
+  loadOverview,
+  overviewErrors,
+  overviewMetricValues,
+} from '../lib/overview'
+import type { OverviewState } from '../lib/overview'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
 import { websites } from '../stores/websites'
@@ -21,18 +28,6 @@ import MetricList from '../components/MetricList.vue'
 import TrendChart from '../components/TrendChart.vue'
 import WorldMap from '../components/WorldMap.vue'
 
-interface Loadable<T> {
-  loading: boolean
-  error: string | null
-  data: T | null
-}
-
-interface MetricState {
-  loading: boolean
-  error: string | null
-  values: MetricValue[]
-}
-
 interface KpiItem {
   label: string
   value: string
@@ -42,115 +37,68 @@ interface KpiItem {
 
 const { id, website, timezone, detailError } = useSite()
 
-const statsState = reactive<Loadable<StatsResponse>>({ loading: true, error: null, data: null })
-const seriesState = reactive<Loadable<PageviewsResponse>>({
-  loading: true,
-  error: null,
-  data: null,
-})
-/** Every country, not just the ten shown in the ranking card, so the map is complete. */
-const mapState = reactive<MetricState>({ loading: true, error: null, values: [] })
-const metricStates = reactive<Record<string, MetricState>>({})
+/**
+ * The whole overview is one request. Every section derives its loading, error
+ * and data from this shared state, so a failure still renders an error with a
+ * retry action inside each section instead of blanking the page.
+ */
+const overviewState = reactive<OverviewState>(createOverviewState())
+const blockErrors = computed(() => overviewErrors(overviewState.error))
 
-/** Placeholder for the first render, before `load()` registers every metric. */
-const EMPTY_METRIC_STATE: MetricState = { loading: true, error: null, values: [] }
+const statsState = computed(() => ({
+  loading: overviewState.loading,
+  error: blockErrors.value.stats,
+  data: overviewState.data?.stats ?? null,
+}))
+const seriesState = computed(() => ({
+  loading: overviewState.loading,
+  error: blockErrors.value.trend,
+  data: overviewState.data?.pageviews ?? null,
+}))
+/** Every country, not just the ten shown in the ranking card, so the map is complete. */
+const mapState = computed(() => ({
+  loading: overviewState.loading,
+  error: blockErrors.value.map,
+  values: overviewState.data?.countries ?? [],
+}))
 
 /** Ranking titles follow the active language, so they are rebuilt on a switch. */
 const metrics = computed<readonly OverviewMetric[]>(() => overviewMetrics())
 
-function metricState(type: string): MetricState {
-  let state = metricStates[type]
-  if (!state) {
-    state = { loading: true, error: null, values: [] }
-    metricStates[type] = state
-  }
-  return state
-}
-
+/** The country card slices its top ten from the same list that feeds the map. */
 const metricCards = computed(() =>
   metrics.value.map((metric) => ({
     metric,
-    state: metricStates[metric.type] ?? EMPTY_METRIC_STATE,
+    loading: overviewState.loading,
+    error: blockErrors.value.metric,
+    values: overviewMetricValues(overviewState.data, metric.type),
   })),
 )
 
 const filters = ref<Filter[]>([])
-let requestId = 0
 
-function queryArgs() {
+function fetchOverview(siteId: string, query: OverviewQuery) {
+  return api.overview(siteId, query)
+}
+
+function overviewQuery(): OverviewQuery {
   const range = currentRange.value
-  return { startAt: range.startAt, endAt: range.endAt, filters: filters.value }
+  return {
+    startAt: range.startAt,
+    endAt: range.endAt,
+    filters: filters.value,
+    compare: true,
+  }
 }
 
 async function load(): Promise<void> {
   const siteId = id.value
   if (!siteId) return
-  const current = ++requestId
-  const args = queryArgs()
-
-  statsState.loading = true
-  statsState.error = null
-  seriesState.loading = true
-  seriesState.error = null
-  mapState.loading = true
-  mapState.error = null
-  for (const metric of metrics.value) {
-    const state = metricState(metric.type)
-    state.loading = true
-    state.error = null
-  }
-
-  const statsPromise = api.stats(siteId, { ...args, compare: true })
-  const seriesPromise = api.pageviews(siteId, args)
-  const mapPromise = (async () => {
-    try {
-      // The metrics endpoint caps a single page at 100 rows, which covers every
-      // country a personal site realistically sees.
-      const response = await api.metrics(siteId, 'country', { ...args, limit: 100 })
-      if (current !== requestId) return
-      mapState.values = response.values
-    } catch (error) {
-      if (current !== requestId) return
-      mapState.error = errorMessage(error, 'overview.mapLoadFailed')
-    } finally {
-      if (current === requestId) mapState.loading = false
-    }
-  })()
-  const metricPromises = metrics.value.map(async (metric) => {
-    const state = metricState(metric.type)
-    try {
-      const response = await api.metrics(siteId, metric.type, { ...args, limit: 10 })
-      if (current !== requestId) return
-      state.values = response.values
-    } catch (error) {
-      if (current !== requestId) return
-      state.error = errorMessage(error, 'overview.metricLoadFailed')
-    } finally {
-      if (current === requestId) state.loading = false
-    }
-  })
-
-  try {
-    statsState.data = await statsPromise
-  } catch (error) {
-    if (current === requestId) statsState.error = errorMessage(error, 'overview.statsLoadFailed')
-  } finally {
-    if (current === requestId) statsState.loading = false
-  }
-
-  try {
-    seriesState.data = await seriesPromise
-  } catch (error) {
-    if (current === requestId) seriesState.error = errorMessage(error, 'overview.trendLoadFailed')
-  } finally {
-    if (current === requestId) seriesState.loading = false
-  }
-
-  await Promise.all([...metricPromises, mapPromise])
+  await loadOverview(overviewState, fetchOverview, siteId, overviewQuery())
 }
 
 const kpis = computed<KpiItem[]>(() => {
-  const data = statsState.data
+  const data = statsState.value.data
   if (!data) return []
   const previous = data.comparison
 
@@ -198,9 +146,12 @@ const kpis = computed<KpiItem[]>(() => {
   ]
 })
 
-const kpiLoading = computed(() => statsState.loading && !statsState.data)
+const kpiLoading = computed(() => statsState.value.loading && !statsState.value.data)
 const showEmptyHint = computed(
-  () => statsState.data !== null && statsState.data.pageviews === 0 && filters.value.length === 0,
+  () =>
+    statsState.value.data !== null &&
+    statsState.value.data.pageviews === 0 &&
+    filters.value.length === 0,
 )
 
 function countryMetric(): OverviewMetric | undefined {
@@ -209,7 +160,7 @@ function countryMetric(): OverviewMetric | undefined {
 
 const mapCountries = computed(() => {
   const codes = new Set<string>()
-  for (const value of mapState.values) {
+  for (const value of mapState.value.values) {
     const code = value.value.trim().toUpperCase()
     if (!isCountryCode(code)) continue
     codes.add((CHINA_REGIONS as readonly string[]).includes(code) ? 'CN' : code)
@@ -217,8 +168,9 @@ const mapCountries = computed(() => {
   return codes.size
 })
 const mapMeta = computed(() => {
-  if (mapState.loading && mapState.values.length === 0) return t('overview.map.loading')
-  if (mapState.error && mapState.values.length === 0) return t('overview.map.failed')
+  const state = mapState.value
+  if (state.loading && state.values.length === 0) return t('overview.map.loading')
+  if (state.error && state.values.length === 0) return t('overview.map.failed')
   if (mapCountries.value === 0) return t('overview.map.empty')
   return t('overview.map.count', { count: mapCountries.value })
 })
@@ -276,7 +228,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  requestId++
+  cancelOverview(overviewState)
 })
 </script>
 
@@ -358,9 +310,9 @@ onBeforeUnmount(() => {
           v-for="card in metricCards"
           :key="card.metric.type"
           :title="card.metric.title"
-          :values="card.state.values"
-          :loading="card.state.loading"
-          :error="card.state.error"
+          :values="card.values"
+          :loading="card.loading"
+          :error="card.error"
           :value-label="card.metric.type === 'country' ? countryLabel : undefined"
           @select="onMetricSelect(card.metric, $event)"
           @retry="load"

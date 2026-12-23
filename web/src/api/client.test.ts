@@ -180,6 +180,48 @@ describe('query strings', () => {
     expect(url.searchParams.getAll('filter')).toEqual(['path:eq:/pricing'])
   })
 
+  it('fetches the combined overview endpoint in one request', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ stats: {}, pageviews: {}, metrics: {}, countries: [] }),
+    )
+
+    await api.overview('site', {
+      startAt: 100,
+      endAt: 200,
+      unit: 'day',
+      compare: true,
+      filters: [{ field: 'country', op: 'eq', value: 'CN' }],
+      search: 'blog',
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/overview')
+    expect(url.searchParams.get('startAt')).toBe('100')
+    expect(url.searchParams.get('endAt')).toBe('200')
+    expect(url.searchParams.get('unit')).toBe('day')
+    expect(url.searchParams.get('compare')).toBe('prev')
+    expect(url.searchParams.getAll('filter')).toEqual(['country:eq:CN'])
+    expect(url.searchParams.get('search')).toBe('blog')
+    // None of the per-section parameters belong to the combined request.
+    expect(url.searchParams.has('type')).toBe(false)
+    expect(url.searchParams.has('limit')).toBe(false)
+    expect(url.searchParams.has('offset')).toBe(false)
+  })
+
+  it('omits an empty overview search and filters', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}))
+
+    await api.overview('site', { startAt: 1, endAt: 2, search: '' })
+
+    const url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/overview')
+    expect(url.searchParams.has('search')).toBe(false)
+    expect(url.searchParams.has('filter')).toBe(false)
+    expect(url.searchParams.has('compare')).toBe(false)
+    expect(url.searchParams.has('unit')).toBe(false)
+  })
+
   it('omits empty optional filters and passes zero-valued options', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ data: [] }))
 

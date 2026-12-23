@@ -832,6 +832,58 @@ range. It accepts the common range, `filter`, and `search` parameters plus:
   narrow every breakdown the same way as the other analytics endpoints.
 - Cached for 30 seconds like `stats`, `pageviews`, and `metrics`.
 
+### 3.10 `GET /api/websites/{id}/overview`
+
+The dashboard overview in one response. Query parameters: the common range,
+filter, `unit` and `search` parameters, plus `compare` (`prev` adds the previous
+equal-length period to `stats`).
+
+```json
+{
+  "stats": {
+    "pageviews": 1234,
+    "visitors": 567,
+    "visits": 890,
+    "bounces": 321,
+    "totaltime": 45678,
+    "comparison": null,
+    "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
+  },
+  "pageviews": {
+    "unit": "day",
+    "series": [{"t": 1736500000000, "pageviews": 10, "sessions": 4}],
+    "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
+  },
+  "metrics": {
+    "path": [{"value": "/", "count": 100, "visitors": 50}],
+    "referrer": [],
+    "browser": [],
+    "os": [],
+    "device": [],
+    "country": [{"value": "CN", "count": 80, "visitors": 40}],
+    "region": [],
+    "city": [],
+    "channel": [],
+    "event": []
+  },
+  "countries": [
+    {"value": "CN", "count": 80, "visitors": 40}
+  ]
+}
+```
+
+- `stats` is identical to `GET /stats` for the same query, including
+  `comparison` when `compare=prev`.
+- `pageviews` is identical to `GET /pageviews`.
+- `metrics` always contains the ten overview dimensions (`path`, `referrer`,
+  `browser`, `os`, `device`, `country`, `region`, `city`, `channel`, `event`),
+  each limited to the top 10. `search` filters values the same way as on
+  `/metrics`.
+- `countries` is the complete country list (`limit=100`, same rows as
+  `/metrics?type=country`). The map uses it and the country card reuses its top
+  ten, so the country dimension is queried once.
+- `events`, `sessions`, and `realtime` have no combined form.
+
 ## 4. Collection and health endpoints
 
 | Method | Path | Description |
@@ -1321,7 +1373,7 @@ per minute; the first use is always recorded).
 
 ## 7. Caching and performance
 
-- Successful `stats`, `pageviews`, `metrics`, and `vitals` responses are cached
+- Successful `stats`, `pageviews`, `metrics`, `vitals`, and `overview` responses are cached
   in memory for **30 seconds**. The key is the full path plus query string.
   Website create/update/delete/reset operations flush the cache; other writes do
   not.

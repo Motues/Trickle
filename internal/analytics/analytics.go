@@ -171,6 +171,16 @@ type Service struct {
 	// Tests set it to prove the query count does not grow with the number of
 	// websites; production leaves it nil.
 	onQuery func(query string)
+	// queryHook, when set by tests, observes each aggregate read query so the
+	// overview endpoint can assert it does not duplicate work.
+	queryHook func(string)
+}
+
+// noteQuery reports one aggregate read query to the test hook, when present.
+func (s *Service) noteQuery(label string) {
+	if s.queryHook != nil {
+		s.queryHook(label)
+	}
 }
 
 // New builds a Service.

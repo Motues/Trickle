@@ -776,6 +776,55 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
   其他分析端点一致，并同时作用于所有分组。
 - 与 `stats`、`pageviews`、`metrics` 一样缓存 30 秒。
 
+### 3.10 `GET /api/websites/{id}/overview`
+
+一次返回仪表盘概览所需的全部数据。查询参数：公共范围/筛选参数、`unit`、
+`search`，以及 `compare`（`prev` 时 `stats` 附带上一等长周期）。
+
+```json
+{
+  "stats": {
+    "pageviews": 1234,
+    "visitors": 567,
+    "visits": 890,
+    "bounces": 321,
+    "totaltime": 45678,
+    "comparison": null,
+    "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
+  },
+  "pageviews": {
+    "unit": "day",
+    "series": [{"t": 1736500000000, "pageviews": 10, "sessions": 4}],
+    "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
+  },
+  "metrics": {
+    "path": [{"value": "/", "count": 100, "visitors": 50}],
+    "referrer": [],
+    "browser": [],
+    "os": [],
+    "device": [],
+    "country": [{"value": "CN", "count": 80, "visitors": 40}],
+    "region": [],
+    "city": [],
+    "channel": [],
+    "event": []
+  },
+  "countries": [
+    {"value": "CN", "count": 80, "visitors": 40}
+  ]
+}
+```
+
+- `stats` 与同一查询下的 `GET /stats` 完全一致；带 `compare=prev` 时包含
+  `comparison`。
+- `pageviews` 与 `GET /pageviews` 完全一致。
+- `metrics` 始终包含概览的十个维度（`path`、`referrer`、`browser`、`os`、
+  `device`、`country`、`region`、`city`、`channel`、`event`），每个只取前 10；
+  `search` 的过滤语义与 `/metrics` 相同。
+- `countries` 是完整国家列表（`limit=100`，与 `/metrics?type=country` 行一致）。
+  地图使用这份数据，国家卡片复用其前 10 行，因此国家维度只查询一次。
+- `events`、`sessions`、`realtime` 没有对应的组合形式。
+
 ## 4. 采集与健康检查
 
 | 方法 | 路径 | 说明 |
@@ -1213,7 +1262,7 @@ link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时�
 
 ## 7. 缓存与性能
 
-- `stats` / `pageviews` / `metrics` / `vitals` 的 200 响应在内存中缓存 **30 秒**，
+- `stats` / `pageviews` / `metrics` / `vitals` / `overview` 的 200 响应在内存中缓存 **30 秒**，
   key 为完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动
   失效。
 - `events` / `sessions` / `realtime` / `export` 不缓存。

@@ -44,6 +44,7 @@ func (s *Service) Stats(ctx context.Context, q Query, compare bool) (*Stats, err
 // totals runs the single-scan aggregate over the filtered events. Sessions with
 // only custom events (pv = 0) are excluded from every headline metric.
 func (s *Service) totals(ctx context.Context, q Query) (Totals, error) {
+	s.noteQuery("stats")
 	w, needsSession, err := q.baseWhere()
 	if err != nil {
 		return Totals{}, err

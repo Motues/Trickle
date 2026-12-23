@@ -13,6 +13,8 @@ import type {
   MetricType,
   MetricsQuery,
   MetricsResponse,
+  OverviewQuery,
+  OverviewResponse,
   PageviewsResponse,
   PublicShareMeta,
   RealtimeResponse,
@@ -457,6 +459,12 @@ export const api = {
   },
   pageviews(id: string, query: AnalyticsQuery): Promise<PageviewsResponse> {
     return request<PageviewsResponse>(sitePath(id, '/pageviews'), { query: analyticsQuery(query) })
+  },
+  /** One request for the whole overview; see docs/api.md §3.9. */
+  overview(id: string, query: OverviewQuery): Promise<OverviewResponse> {
+    return request<OverviewResponse>(sitePath(id, '/overview'), {
+      query: { ...analyticsQuery(query), search: query.search || undefined },
+    })
   },
   metrics(id: string, type: MetricType, query: MetricsQuery): Promise<MetricsResponse> {
     return request<MetricsResponse>(sitePath(id, '/metrics'), {

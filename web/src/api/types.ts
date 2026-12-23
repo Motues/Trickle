@@ -228,6 +228,19 @@ export interface MetricsResponse {
   values: MetricValue[]
 }
 
+/**
+ * The dashboard overview payload: every section matches the dedicated endpoint
+ * for the same query. `metrics` holds top-10 values per overview dimension;
+ * `countries` is the complete list (up to 100) used by the map, and the country
+ * card reuses its top ten instead of querying again.
+ */
+export interface OverviewResponse {
+  stats: StatsResponse
+  pageviews: PageviewsResponse
+  metrics: Partial<Record<MetricType, MetricValue[]>>
+  countries: MetricValue[]
+}
+
 export interface EventRecord {
   id: number
   websiteId: string
@@ -426,6 +439,10 @@ export interface AnalyticsQuery {
 export interface MetricsQuery extends AnalyticsQuery {
   limit?: number
   offset?: number
+  search?: string
+}
+
+export interface OverviewQuery extends AnalyticsQuery {
   search?: string
 }
 

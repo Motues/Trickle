@@ -112,6 +112,7 @@ func nextBucketStart(t time.Time, unit Unit, loc *time.Location) time.Time {
 
 // Pageviews returns the pageviews/sessions series with zero-filled buckets.
 func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error) {
+	s.noteQuery("pageviews")
 	q, err := q.normalized()
 	if err != nil {
 		return nil, err
