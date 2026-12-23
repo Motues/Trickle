@@ -36,7 +36,8 @@ export const accountEn = {
   'account.sessions.confirmTitle': 'Sign out of all devices?',
   'account.sessions.confirmBody':
     'Every device signed in to this account will be signed out immediately, including this browser. Cookies saved in other browsers stop working and those devices must sign in again.',
-  'account.sessions.confirmHint': 'This cannot be undone. It does not change your password or analytics data.',
+  'account.sessions.confirmHint':
+    'This cannot be undone. It does not change your password or analytics data.',
   'account.sessions.confirm': 'Sign out all devices',
   'account.sessions.working': 'Signing out…',
   'account.sessions.loggedOut': 'Signed out on all devices. Please sign in again.',
