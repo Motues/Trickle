@@ -23,9 +23,11 @@ var ErrInvalidPayload = errors.New("collect: invalid payload")
 // deleted website.
 var ErrWebsiteNotFound = errors.New("collect: website not found")
 
-// MaxBodyBytes caps a single collection request. The tracker sends well under
-// 2 KB; 16 KB leaves room for large custom-event properties.
-const MaxBodyBytes = 16 << 10
+// MaxBodyBytes caps a single collection request. Normal events are well under
+// 2 KB; browser error reports may carry a stack trace, and the tracker caps its
+// error body at 48 KB, so 64 KB keeps valid error reports deliverable while
+// still bounding allocation.
+const MaxBodyBytes = 64 << 10
 
 // Payload mirrors the JSON body the Umami tracker sends. Unknown fields are
 // ignored on purpose: the tracker may add fields in a patch release.
@@ -43,6 +45,16 @@ type Payload struct {
 	Name      string          `json:"name"`
 	Data      json.RawMessage `json:"data"`
 	Timestamp int64           `json:"timestamp"`
+	// Browser error reports (type=error). Name doubles as the exception name for
+	// error requests and the custom event name for event requests.
+	EventID     string          `json:"eventId"`
+	Message     string          `json:"message"`
+	Stack       string          `json:"stack"`
+	Handled     *bool           `json:"handled"`
+	Release     string          `json:"release"`
+	Environment string          `json:"environment"`
+	Tags        json.RawMessage `json:"tags"`
+	Fingerprint []string        `json:"fingerprint"`
 
 	// Web vitals, present on performance events.
 	LCP      *float64 `json:"lcp"`

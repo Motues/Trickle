@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func TestOnlineGeoIPInfoNestedShape(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	o := newOnlineGeo(GeoProviderIPInfo, "test-token", srv.URL+"/lookup/", "")
+	o := newOnlineGeo(GeoProviderIPInfo, "test-token", srv.URL+"/lookup/", "", true)
 	result, ok := o.lookup("8.8.8.8")
 	if !ok {
 		t.Fatal("lookup did not resolve")
@@ -62,7 +63,7 @@ func TestOnlineGeoIPInfoLegacyShape(t *testing.T) {
 	srv := newJSONServer(t, http.StatusOK,
 		`{"city":"Paris","region":"Ile-de-France","country":"France","country_code":"FR"}`, nil)
 
-	o := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL+"/lookup/", "")
+	o := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL+"/lookup/", "", true)
 	result, ok := o.lookup("8.8.4.4")
 	if !ok {
 		t.Fatal("lookup did not resolve")
@@ -82,7 +83,7 @@ func TestOnlineGeoIPAPI(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/")
+	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/", true)
 	result, ok := o.lookup("8.8.8.8")
 	if !ok {
 		t.Fatal("lookup did not resolve")
@@ -108,7 +109,7 @@ func TestOnlineGeoCachesResults(t *testing.T) {
 		&requests)
 
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/")
+	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/", true)
 	o.now = func() time.Time { return now }
 
 	for i := 0; i < 3; i++ {
@@ -143,7 +144,7 @@ func TestOnlineGeoNegativeCache(t *testing.T) {
 	srv := newJSONServer(t, http.StatusInternalServerError, `{}`, &requests)
 
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	o := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL+"/lookup/", "")
+	o := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL+"/lookup/", "", true)
 	o.now = func() time.Time { return now }
 
 	for i := 0; i < 2; i++ {
@@ -164,11 +165,118 @@ func TestOnlineGeoNegativeCache(t *testing.T) {
 	}
 }
 
+func TestOnlineGeoCoalescesConcurrentLookups(t *testing.T) {
+	var requests atomic.Int32
+	release := make(chan struct{})
+	var started atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		started.Add(1)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","country":"US","countryCode":"US","regionName":"California","city":"Los Angeles"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/", true)
+	const callers = 32
+	results := make([]geoResult, callers)
+	oks := make([]bool, callers)
+	var wg sync.WaitGroup
+	begin := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-begin
+			results[i], oks[i] = o.lookup("8.8.8.8")
+		}(i)
+	}
+	close(begin)
+	// Let the single leader reach the upstream and the other callers join it.
+	deadline := time.Now().Add(2 * time.Second)
+	for started.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if started.Load() != 1 {
+		t.Fatalf("upstream requests started = %d, want 1", started.Load())
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want 1 shared upstream request", got)
+	}
+	for i := range results {
+		if !oks[i] || results[i].City != "Los Angeles" {
+			t.Fatalf("caller %d result = (%+v, %v)", i, results[i], oks[i])
+		}
+	}
+	// The shared result is cached for the next lookup.
+	if _, ok := o.lookup("8.8.8.8"); !ok {
+		t.Fatal("cached lookup did not resolve")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests after cache hit = %d, want 1", got)
+	}
+}
+
+func TestOnlineGeoCoalescesConcurrentFailures(t *testing.T) {
+	var requests atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		<-release
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	o := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL+"/lookup/", "", true)
+	const callers = 16
+	oks := make([]bool, callers)
+	var wg sync.WaitGroup
+	begin := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-begin
+			_, oks[i] = o.lookup("1.1.1.1")
+		}(i)
+	}
+	close(begin)
+	deadline := time.Now().Add(2 * time.Second)
+	for requests.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want 1 shared failed request", got)
+	}
+	for i, ok := range oks {
+		if ok {
+			t.Fatalf("caller %d reported a failed lookup as success", i)
+		}
+	}
+	// Failure is negative-cached; a later lookup does not hit the provider.
+	if _, ok := o.lookup("1.1.1.1"); ok {
+		t.Fatal("negative-cached lookup reported success")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests after negative cache hit = %d, want 1", got)
+	}
+}
+
 func TestOnlineGeoSkipsNonPublicAddresses(t *testing.T) {
 	var requests atomic.Int32
 	srv := newJSONServer(t, http.StatusOK, `{"status":"success"}`, &requests)
 
-	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/")
+	o := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/", true)
 	for _, ip := range []string{
 		"", "not-an-ip", "127.0.0.1", "::1", "10.1.2.3", "172.16.0.1", "192.168.1.1",
 		"169.254.1.1", "fe80::1", "0.0.0.0", "ff02::1", "224.0.0.1",
@@ -179,6 +287,57 @@ func TestOnlineGeoSkipsNonPublicAddresses(t *testing.T) {
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("sent %d requests for non-public addresses", got)
+	}
+}
+
+func TestOnlineGeoBlocksPlaintextWithoutConfirmation(t *testing.T) {
+	var requests atomic.Int32
+	srv := newJSONServer(t, http.StatusOK,
+		`{"status":"success","country":"US","countryCode":"US","regionName":"California","city":"Los Angeles"}`,
+		&requests)
+
+	blocked := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/", false)
+	if _, ok := blocked.lookup("8.8.8.8"); ok {
+		t.Fatal("blocked plaintext lookup reported success")
+	}
+	if _, err := blocked.fresh(context.Background(), "8.8.8.8"); err == nil || !strings.Contains(err.Error(), "allowInsecure") {
+		t.Fatalf("fresh error = %v, want allowInsecure explanation", err)
+	}
+	// The blocked path must not even send a request to the HTTP endpoint.
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("blocked plaintext endpoint received %d requests", got)
+	}
+
+	allowed := newOnlineGeo(GeoProviderIPAPI, "", "", srv.URL+"/json/", true)
+	if result, ok := allowed.lookup("8.8.8.8"); !ok || result.City != "Los Angeles" {
+		t.Fatalf("confirmed lookup = (%+v, %v)", result, ok)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("confirmed endpoint requests = %d, want 1", got)
+	}
+}
+
+func TestGeoResolverBlocksPlaintextWithoutConfirmation(t *testing.T) {
+	var requests atomic.Int32
+	srv := newJSONServer(t, http.StatusOK,
+		`{"status":"success","country":"US","countryCode":"US","regionName":"California","city":"Los Angeles"}`,
+		&requests)
+
+	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/"}, nil)
+	if country, region, city := r.Lookup("8.8.8.8"); country != "" || region != "" || city != "" {
+		t.Fatalf("blocked lookup = (%q, %q, %q)", country, region, city)
+	}
+	_, err := r.Fresh(context.Background(), "8.8.8.8")
+	if err == nil || !strings.Contains(err.Error(), "allowInsecure") {
+		t.Fatalf("blocked Fresh error = %v, want allowInsecure explanation", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("blocked resolver sent %d requests", got)
+	}
+
+	r.Configure(GeoProviderIPAPI, "", true)
+	if country, region, city := r.Lookup("8.8.8.8"); country != "US" || region != "California" || city != "Los Angeles" {
+		t.Fatalf("confirmed lookup = (%q, %q, %q)", country, region, city)
 	}
 }
 
@@ -216,7 +375,7 @@ func TestOnlineGeoHTTPFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newJSONServer(t, tt.status, tt.body, nil)
-			o := newOnlineGeo(tt.provider, token, srv.URL+"/lookup/", srv.URL+"/json/")
+			o := newOnlineGeo(tt.provider, token, srv.URL+"/lookup/", srv.URL+"/json/", true)
 
 			_, err := o.fresh(context.Background(), "8.8.8.8")
 			if err == nil {
@@ -257,7 +416,7 @@ func TestGeoResolverLocalCitySkipsOnline(t *testing.T) {
 		`{"status":"success","country":"United States","countryCode":"US","regionName":"California","city":"Los Angeles"}`,
 		&requests)
 
-	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/"}, nil)
+	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/", AllowInsecure: true}, nil)
 	r.local = &fakeGeo{country: "CN", region: "北京市", city: "北京", source: "file", hasCity: true}
 
 	country, region, city := r.Lookup("8.8.8.8")
@@ -286,7 +445,7 @@ func TestGeoResolverLocalCountryWinsOnlineFill(t *testing.T) {
 		`{"status":"success","country":"美国","countryCode":"US","regionName":"加利福尼亚州","city":"洛杉矶"}`,
 		&requests)
 
-	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/"}, nil)
+	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/", AllowInsecure: true}, nil)
 	r.local = &fakeGeo{country: "CN", source: "embedded"}
 
 	country, region, city := r.Lookup("8.8.8.8")
@@ -311,7 +470,7 @@ func TestGeoResolverUsesOnlineCountryWhenLocalEmpty(t *testing.T) {
 	srv := newJSONServer(t, http.StatusOK,
 		`{"status":"success","country":"美国","countryCode":"US","regionName":"加利福尼亚州","city":"洛杉矶"}`, nil)
 
-	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/"}, nil)
+	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/", AllowInsecure: true}, nil)
 	country, region, city := r.Lookup("8.8.8.8")
 	if country != "US" || region != "加利福尼亚州" || city != "洛杉矶" {
 		t.Fatalf("lookup = (%q, %q, %q)", country, region, city)
@@ -322,7 +481,7 @@ func TestGeoResolverLocalProviderMakesNoRequests(t *testing.T) {
 	var requests atomic.Int32
 	srv := newJSONServer(t, http.StatusOK, `{}`, &requests)
 
-	r := newGeoResolver(nil, GeoProviderLocal, "", geoEndpoints{IPAPI: srv.URL + "/json/"}, nil)
+	r := newGeoResolver(nil, GeoProviderLocal, "", geoEndpoints{IPAPI: srv.URL + "/json/", AllowInsecure: true}, nil)
 	r.local = &fakeGeo{country: "DE", source: "embedded"}
 
 	country, region, city := r.Lookup("8.8.8.8")
@@ -340,19 +499,19 @@ func TestGeoResolverConfigureAndStatus(t *testing.T) {
 		t.Fatalf("default status = %+v", status)
 	}
 
-	r.Configure(GeoProviderIPInfo, "token")
+	r.Configure(GeoProviderIPInfo, "token", false)
 	if status := r.Status(); status.Provider != GeoProviderIPInfo {
 		t.Fatalf("status after configure = %+v", status)
 	}
 
 	// ipinfo cannot work without a token and must not leave the resolver in a
 	// broken online mode.
-	r.Configure(GeoProviderIPInfo, "")
+	r.Configure(GeoProviderIPInfo, "", false)
 	if status := r.Status(); status.Provider != GeoProviderLocal {
 		t.Fatalf("status without token = %+v", status)
 	}
 
-	r.Configure("bogus", "token")
+	r.Configure("bogus", "token", false)
 	if status := r.Status(); status.Provider != GeoProviderLocal {
 		t.Fatalf("status with bogus provider = %+v", status)
 	}
@@ -366,7 +525,7 @@ func TestGeoResolverNilSafety(t *testing.T) {
 	if status := r.Status(); status.LocalSource != "none" || status.Provider != GeoProviderLocal {
 		t.Errorf("nil status = %+v", status)
 	}
-	r.Configure(GeoProviderIPAPI, "token")
+	r.Configure(GeoProviderIPAPI, "token", true)
 	if _, err := r.Fresh(context.Background(), "8.8.8.8"); !errors.Is(err, ErrGeoInvalidIP) {
 		t.Errorf("nil Fresh error = %v, want ErrGeoInvalidIP", err)
 	}
@@ -389,7 +548,7 @@ func TestGeoResolverStatusEmbedded(t *testing.T) {
 func TestGeoResolverFreshRejectsNonPublic(t *testing.T) {
 	var requests atomic.Int32
 	srv := newJSONServer(t, http.StatusOK, `{}`, &requests)
-	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/"}, nil)
+	r := newGeoResolver(nil, GeoProviderIPAPI, "", geoEndpoints{IPAPI: srv.URL + "/json/", AllowInsecure: true}, nil)
 
 	for _, ip := range []string{"127.0.0.1", "10.0.0.1", "not-an-ip"} {
 		if _, err := r.Fresh(context.Background(), ip); !errors.Is(err, ErrGeoInvalidIP) {
@@ -407,11 +566,12 @@ func TestCollectorHandleUsesOnlineGeo(t *testing.T) {
 
 	env := newTestEnv(t)
 	env.col = New(env.st, env.ing, nil, Options{
-		Secret:       []byte("test-secret"),
-		SaltRotation: "month",
-		Now:          func() time.Time { return env.now },
-		GeoProvider:  GeoProviderIPAPI,
-		GeoIPAPIURL:  srv.URL + "/json/",
+		Secret:           []byte("test-secret"),
+		SaltRotation:     "month",
+		Now:              func() time.Time { return env.now },
+		GeoProvider:      GeoProviderIPAPI,
+		GeoIPAPIURL:      srv.URL + "/json/",
+		GeoAllowInsecure: true,
 	})
 
 	res, err := env.col.Handle(context.Background(),
@@ -444,20 +604,20 @@ func TestCollectorGeoStatusAndConfigure(t *testing.T) {
 		t.Fatalf("initial status = %+v", status)
 	}
 
-	env.col.ConfigureGeo(GeoProviderIPAPI, "")
+	env.col.ConfigureGeo(GeoProviderIPAPI, "", true)
 	if status := env.col.GeoStatus(); status.Provider != GeoProviderIPAPI {
 		t.Fatalf("status after ConfigureGeo = %+v", status)
 	}
 
 	// An invalid runtime configuration must fall back to local instead of
 	// leaving the collector in a broken online mode.
-	env.col.ConfigureGeo("bogus", "")
+	env.col.ConfigureGeo("bogus", "", false)
 	if status := env.col.GeoStatus(); status.Provider != GeoProviderLocal {
 		t.Fatalf("status after bogus provider = %+v", status)
 	}
 
 	var nilCollector *Collector
-	nilCollector.ConfigureGeo(GeoProviderIPAPI, "token")
+	nilCollector.ConfigureGeo(GeoProviderIPAPI, "token", true)
 	if status := nilCollector.GeoStatus(); status.LocalSource != "none" || status.Provider != GeoProviderLocal {
 		t.Fatalf("nil collector status = %+v", status)
 	}

@@ -22,7 +22,7 @@ func TestOnlineGeoStats(t *testing.T) {
 	defer srv.Close()
 
 	before := OnlineGeoStats().IPInfo
-	online := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL, "")
+	online := newOnlineGeo(GeoProviderIPInfo, "token", srv.URL, "", true)
 	if _, err := online.fresh(context.Background(), "8.8.8.8"); err != nil {
 		t.Fatalf("successful lookup: %v", err)
 	}

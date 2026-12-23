@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // Online geolocation defaults. The timeout is deliberately short: the lookup
@@ -100,10 +102,12 @@ type GeoResolver struct {
 }
 
 // geoEndpoints overrides provider base URLs. Empty values keep the defaults;
-// only tests set them.
+// only tests set them. AllowInsecure permits plaintext HTTP endpoints; the
+// settings UI sets it only after the operator explicitly confirms ip-api.com.
 type geoEndpoints struct {
-	IPInfo string
-	IPAPI  string
+	IPInfo        string
+	IPAPI         string
+	AllowInsecure bool
 }
 
 // NewGeoResolver builds the combined resolver. local may be nil (no local
@@ -124,14 +128,14 @@ func newGeoResolver(local *Geo, provider, token string, endpoints geoEndpoints, 
 	if local != nil {
 		r.local = local
 	}
-	r.Configure(provider, token)
+	r.Configure(provider, token, endpoints.AllowInsecure)
 	return r
 }
 
 // Configure switches the online provider at runtime. An unknown provider, or
 // ipinfo without a token, falls back to local-only so collecting keeps working
 // with a broken configuration stored in the database.
-func (r *GeoResolver) Configure(provider, token string) {
+func (r *GeoResolver) Configure(provider, token string, allowInsecure bool) {
 	if r == nil {
 		return
 	}
@@ -152,7 +156,7 @@ func (r *GeoResolver) Configure(provider, token string) {
 
 	var online *onlineGeo
 	if normalized != GeoProviderLocal {
-		online = newOnlineGeo(normalized, token, r.ipinfoEndpoint, r.ipapiEndpoint)
+		online = newOnlineGeo(normalized, token, r.ipinfoEndpoint, r.ipapiEndpoint, allowInsecure)
 	}
 
 	r.mu.Lock()
@@ -309,6 +313,7 @@ func (r *GeoResolver) Fresh(ctx context.Context, ip string) (GeoResult, error) {
 type onlineGeo struct {
 	provider       string
 	token          string
+	allowInsecure  bool
 	client         *http.Client
 	ipinfoEndpoint string
 	ipapiEndpoint  string
@@ -316,6 +321,9 @@ type onlineGeo struct {
 
 	mu    sync.Mutex
 	cache map[string]geoCacheEntry
+	// flights coalesces concurrent cache misses for the same IP so only one
+	// upstream request is sent and the waiters share its result.
+	flights singleflight.Group
 }
 
 type geoCacheEntry struct {
@@ -334,7 +342,7 @@ func (r geoResult) empty() bool {
 	return r.Country == "" && r.Region == "" && r.City == ""
 }
 
-func newOnlineGeo(provider, token, ipinfoEndpoint, ipapiEndpoint string) *onlineGeo {
+func newOnlineGeo(provider, token, ipinfoEndpoint, ipapiEndpoint string, allowInsecure bool) *onlineGeo {
 	if ipinfoEndpoint == "" {
 		ipinfoEndpoint = defaultIPInfoEndpoint
 	}
@@ -344,12 +352,36 @@ func newOnlineGeo(provider, token, ipinfoEndpoint, ipapiEndpoint string) *online
 	return &onlineGeo{
 		provider:       provider,
 		token:          token,
+		allowInsecure:  allowInsecure,
 		client:         &http.Client{Timeout: geoRequestTimeout},
 		ipinfoEndpoint: ipinfoEndpoint,
 		ipapiEndpoint:  ipapiEndpoint,
 		now:            time.Now,
 		cache:          make(map[string]geoCacheEntry, 64),
 	}
+}
+
+// rawEndpoint is the base URL configured for the active provider.
+func (o *onlineGeo) rawEndpoint() string {
+	switch o.provider {
+	case GeoProviderIPInfo:
+		return o.ipinfoEndpoint
+	case GeoProviderIPAPI:
+		return o.ipapiEndpoint
+	default:
+		return ""
+	}
+}
+
+// plaintextBlocked reports whether the active endpoint is HTTP and the
+// operator has not explicitly acknowledged plaintext lookups. Blocked lookups
+// fall back to the local database and never contact the provider.
+func (o *onlineGeo) plaintextBlocked() bool {
+	if o.allowInsecure {
+		return false
+	}
+	u, err := url.Parse(o.rawEndpoint())
+	return err == nil && strings.EqualFold(u.Scheme, "http")
 }
 
 // lookup returns the cached result when possible. Positive and negative
@@ -372,24 +404,52 @@ func (o *onlineGeo) lookup(ip string) (geoResult, bool) {
 	if cached && now.Before(entry.expires) {
 		return entry.result, entry.ok
 	}
+	if o.plaintextBlocked() {
+		return geoResult{}, false
+	}
 
-	result, err := o.fetch(context.Background(), key)
-	if err != nil {
-		o.store(key, geoResult{}, false)
-		return geoResult{}, false
-	}
-	if result.empty() {
-		o.store(key, geoResult{}, false)
-		return geoResult{}, false
-	}
-	o.store(key, result, true)
-	return result, true
+	// A miss joins an in-flight lookup for the same IP (if any). Waiters are
+	// bounded by the provider's request timeout, and the result -- positive or
+	// negative -- is written to the cache by the single flight that did the
+	// fetch, so the next lookup is a cache hit.
+	v, _, _ := o.flights.Do(key, func() (any, error) {
+		// Re-check inside the flight: another goroutine's flight may have
+		// filled the cache after this caller's first check.
+		o.mu.Lock()
+		entry, cached := o.cache[key]
+		o.mu.Unlock()
+		if cached && o.now().Before(entry.expires) {
+			return geoLookupResult{result: entry.result, ok: entry.ok}, nil
+		}
+
+		result, err := o.fetch(context.Background(), key)
+		if err != nil {
+			o.store(key, geoResult{}, false)
+			return geoLookupResult{result: geoResult{}, ok: false}, nil
+		}
+		if result.empty() {
+			o.store(key, geoResult{}, false)
+			return geoLookupResult{result: geoResult{}, ok: false}, nil
+		}
+		o.store(key, result, true)
+		return geoLookupResult{result: result, ok: true}, nil
+	})
+	res := v.(geoLookupResult)
+	return res.result, res.ok
+}
+
+type geoLookupResult struct {
+	result geoResult
+	ok     bool
 }
 
 // fresh bypasses the cache and reports errors, for the settings test action.
 func (o *onlineGeo) fresh(ctx context.Context, ip string) (geoResult, error) {
 	if o == nil {
 		return geoResult{}, errors.New("collect: geoip provider is not configured")
+	}
+	if o.plaintextBlocked() {
+		return geoResult{}, fmt.Errorf("geoip %s: plaintext HTTP is disabled until allowInsecure is confirmed", o.provider)
 	}
 	addr, ok := publicAddr(ip)
 	if !ok {
@@ -407,6 +467,9 @@ func (o *onlineGeo) fresh(ctx context.Context, ip string) (geoResult, error) {
 }
 
 func (o *onlineGeo) fetch(ctx context.Context, ip string) (geoResult, error) {
+	if o.plaintextBlocked() {
+		return geoResult{}, fmt.Errorf("geoip %s: plaintext HTTP is disabled until allowInsecure is confirmed", o.provider)
+	}
 	recordGeoOnlineRequest(o.provider)
 	var (
 		result geoResult
@@ -489,6 +552,9 @@ func (o *onlineGeo) fetchIPAPI(ctx context.Context, ip string) (geoResult, error
 }
 
 func (o *onlineGeo) getJSON(ctx context.Context, endpoint string, headers map[string]string, dst any) error {
+	if u, err := url.Parse(endpoint); err == nil && strings.EqualFold(u.Scheme, "http") && !o.allowInsecure {
+		return fmt.Errorf("geoip %s: plaintext HTTP is disabled until allowInsecure is confirmed", o.provider)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("geoip %s: build request: %w", o.provider, err)

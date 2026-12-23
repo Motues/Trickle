@@ -3,6 +3,9 @@ package collect
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,6 +92,9 @@ var (
 	ErrGeoDownloadBusy = errors.New("collect: geoip download already running")
 	// ErrGeoInvalidURLTemplate is returned for an unusable download template.
 	ErrGeoInvalidURLTemplate = errors.New("collect: invalid geoip url template")
+	// ErrGeoChecksumMismatch is returned when the optional expected SHA-256 does
+	// not match the downloaded archive. The old database stays mounted.
+	ErrGeoChecksumMismatch = errors.New("collect: geoip download checksum mismatch")
 	// ErrGeoInvalidDatabase is returned when the downloaded or uploaded bytes
 	// are not a readable MaxMind database.
 	ErrGeoInvalidDatabase = errors.New("collect: invalid geoip database")
@@ -212,19 +218,35 @@ type GeoLibraryOptions struct {
 	HTTPClient *http.Client
 	// Now is injectable for tests.
 	Now func() time.Time
+	// AutoUpdate enables the periodic monthly release check/download loop when
+	// StartAutoUpdate is called. Default false.
+	AutoUpdate bool
+	// UpdateInterval is how often auto-update checks; zero uses 24 hours.
+	UpdateInterval time.Duration
+	// ExpectedSHA256 is an optional lowercase hex SHA-256 of the downloaded
+	// archive file (.mmdb.gz or plain .mmdb) as fetched from the URL.
+	ExpectedSHA256 string
+	// OnUpdateFailure is called when an automatic update check or a download
+	// fails. It should return quickly; notification dispatch is asynchronous.
+	OnUpdateFailure func(err error)
 }
 
 // GeoLibrary owns the managed database file, its metadata and the single
 // download task. All methods are safe on a nil receiver and for concurrent use.
 type GeoLibrary struct {
-	dir          string
-	st           SettingStore
-	swapper      LocalGeoSwapper
-	fallbackFile string
-	embedded     bool
-	log          *slog.Logger
-	client       *http.Client
-	now          func() time.Time
+	dir             string
+	st              SettingStore
+	swapper         LocalGeoSwapper
+	fallbackFile    string
+	embedded        bool
+	log             *slog.Logger
+	client          *http.Client
+	now             func() time.Time
+	autoUpdate      bool
+	updateEvery     time.Duration
+	expectedSHA     string
+	onUpdateFailure func(err error)
+	autoOnce        sync.Once
 
 	mu    sync.Mutex
 	state GeoDownloadState
@@ -265,17 +287,25 @@ func NewGeoLibrary(opts GeoLibraryOptions) *GeoLibrary {
 		// short timeouts used for API requests.
 		client = &http.Client{Timeout: geoDownloadTimeout}
 	}
+	updateEvery := opts.UpdateInterval
+	if updateEvery <= 0 {
+		updateEvery = 24 * time.Hour
+	}
 
 	return &GeoLibrary{
-		dir:          dir,
-		st:           opts.Store,
-		swapper:      opts.Swapper,
-		fallbackFile: opts.FallbackFile,
-		embedded:     opts.Embedded,
-		log:          log,
-		client:       client,
-		now:          now,
-		state:        GeoDownloadState{State: GeoStateIdle},
+		dir:             dir,
+		st:              opts.Store,
+		swapper:         opts.Swapper,
+		fallbackFile:    opts.FallbackFile,
+		embedded:        opts.Embedded,
+		log:             log,
+		client:          client,
+		now:             now,
+		autoUpdate:      opts.AutoUpdate,
+		updateEvery:     updateEvery,
+		expectedSHA:     strings.ToLower(strings.TrimSpace(opts.ExpectedSHA256)),
+		onUpdateFailure: opts.OnUpdateFailure,
+		state:           GeoDownloadState{State: GeoStateIdle},
 	}
 }
 
@@ -447,6 +477,13 @@ func (l *GeoLibrary) download(ctx context.Context, requested string) {
 		l.beginAttempt(month)
 		err := l.fetch(ctx, month, template)
 		if err == nil {
+			if err := l.verifyDownloadChecksum(); err != nil {
+				l.discardPart()
+				l.finish(GeoStateFailed, err)
+				l.log.Warn("geoip download checksum failed", "month", month, "err", err)
+				l.notifyUpdateFailure(err)
+				return
+			}
 			l.setState(GeoStateValidating)
 			meta := ManagedGeoMetadata{Month: month, SourceURL: RenderGeoURL(template, month)}
 			if template != DefaultGeoURLTemplate {
@@ -455,6 +492,7 @@ func (l *GeoLibrary) download(ctx context.Context, requested string) {
 			if err := l.install(ctx, meta); err != nil {
 				l.finish(GeoStateFailed, err)
 				l.log.Warn("install geoip city database", "month", month, "err", err)
+				l.notifyUpdateFailure(err)
 				return
 			}
 			// install works on a copy of the metadata; report the size it measured.
@@ -491,6 +529,98 @@ func (l *GeoLibrary) download(ctx context.Context, requested string) {
 	}
 	l.finish(GeoStateFailed, lastErr)
 	l.log.Warn("geoip download failed", "err", lastErr, "total_bytes", l.totalBytes())
+	l.notifyUpdateFailure(lastErr)
+}
+
+// verifyDownloadChecksum checks the optional operator-configured SHA-256 over
+// the downloaded archive bytes. It runs before validation or installation, so
+// a mismatch leaves the currently mounted database untouched.
+func (l *GeoLibrary) verifyDownloadChecksum() error {
+	if l.expectedSHA == "" {
+		return nil
+	}
+	f, err := os.Open(l.partPath())
+	if err != nil {
+		return fmt.Errorf("collect: open geoip download for checksum: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("collect: hash geoip download: %w", err)
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(l.expectedSHA)) != 1 {
+		return fmt.Errorf("%w: expected %s, got %s", ErrGeoChecksumMismatch, l.expectedSHA, actual)
+	}
+	return nil
+}
+
+// StartAutoUpdate starts the periodic monthly release check when auto-update
+// is enabled. It is safe to call more than once and does nothing on nil,
+// disabled or directory-less libraries. The loop stops when ctx is canceled.
+func (l *GeoLibrary) StartAutoUpdate(ctx context.Context) {
+	if l == nil || l.dir == "" || !l.autoUpdate {
+		return
+	}
+	l.autoOnce.Do(func() { go l.autoUpdateLoop(ctx) })
+}
+
+func (l *GeoLibrary) autoUpdateLoop(ctx context.Context) {
+	l.log.Info("geoip auto-update enabled", "interval", l.updateEvery)
+	l.runAutoUpdate(ctx)
+	ticker := time.NewTicker(l.updateEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			l.runAutoUpdate(ctx)
+		}
+	}
+}
+
+func (l *GeoLibrary) runAutoUpdate(ctx context.Context) {
+	if err := l.AutoUpdateOnce(ctx); err != nil {
+		l.log.Warn("geoip auto-update failed; keeping the current database", "err", err)
+		l.notifyUpdateFailure(err)
+	}
+}
+
+func (l *GeoLibrary) notifyUpdateFailure(err error) {
+	if l != nil && l.onUpdateFailure != nil && err != nil {
+		l.onUpdateFailure(err)
+	}
+}
+
+// AutoUpdateOnce probes for the latest published release and starts a download
+// only when it differs from the mounted metadata. It is exported so tests and
+// operations can trigger the same path used by the background loop.
+func (l *GeoLibrary) AutoUpdateOnce(ctx context.Context) error {
+	if l == nil || l.dir == "" {
+		return ErrGeoLibraryUnavailable
+	}
+	release, err := l.CheckLatest(ctx, true)
+	if err != nil {
+		return err
+	}
+	if release.Month == "" {
+		return nil
+	}
+	if meta, ok := l.loadMetadata(ctx); ok && meta.Month == release.Month {
+		if _, err := os.Stat(l.Path()); err == nil {
+			return nil
+		}
+	}
+	err = l.StartDownload(release.Month, false)
+	if errors.Is(err, ErrGeoAlreadyCurrent) || errors.Is(err, ErrGeoDownloadBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	l.log.Info("geoip auto-update started", "month", release.Month)
+	return nil
 }
 
 // fetch streams one month into the .part file, reporting progress as it goes. A

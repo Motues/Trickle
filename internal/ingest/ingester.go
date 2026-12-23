@@ -35,6 +35,7 @@ type Item struct {
 	Session  *store.Session
 	Event    *store.Event
 	Identify *Identify
+	Error    *store.ErrorEvent
 }
 
 // Options tunes the queue and flush cadence.
@@ -50,6 +51,19 @@ type Options struct {
 	// attempts. They are variables for tests.
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
+	// OnWriteFailure is called after a batch or identify write is finally
+	// dropped. It must return quickly; webhook dispatch is asynchronous.
+	OnWriteFailure func(WriteFailure)
+}
+
+// WriteFailure describes a batch or identify write that exhausted its retries.
+type WriteFailure struct {
+	Kind      string
+	WebsiteID string
+	Events    int
+	Sessions  int
+	Attempts  int
+	Err       string
 }
 
 func (o Options) withDefaults() Options {
@@ -120,6 +134,7 @@ type Ingester struct {
 	// writeBatch and updateIdentity are seams for failure-injection tests.
 	writeBatch     func(context.Context, []store.Session, []store.Event) error
 	updateIdentity func(context.Context, string, string, string, string) error
+	insertError    func(context.Context, store.ErrorEvent) (bool, error)
 }
 
 // New creates an ingester. Call Start before serving traffic.
@@ -133,6 +148,7 @@ func New(st *store.Store, opts Options) *Ingester {
 		stopCh:         make(chan struct{}),
 		writeBatch:     st.WriteBatch,
 		updateIdentity: st.UpdateSessionIdentity,
+		insertError:    st.InsertErrorEvent,
 	}
 	return i
 }
@@ -149,7 +165,7 @@ func (i *Ingester) Start() {
 // or the ingester is shutting down. Blocking instead of dropping is deliberate:
 // it pushes back on the HTTP handler rather than losing analytics.
 func (i *Ingester) Submit(ctx context.Context, item Item) error {
-	if item.Session == nil && item.Event == nil && item.Identify == nil {
+	if item.Session == nil && item.Event == nil && item.Identify == nil && item.Error == nil {
 		return nil
 	}
 
@@ -253,6 +269,7 @@ func (i *Ingester) flush(items []Item) {
 	sessions := make([]store.Session, 0, len(items))
 	events := make([]store.Event, 0, len(items))
 	identifies := make([]Identify, 0, len(items))
+	errorsList := make([]store.ErrorEvent, 0, len(items))
 
 	for _, item := range items {
 		if item.Session != nil {
@@ -263,6 +280,9 @@ func (i *Ingester) flush(items []Item) {
 		}
 		if item.Identify != nil {
 			identifies = append(identifies, *item.Identify)
+		}
+		if item.Error != nil {
+			errorsList = append(errorsList, *item.Error)
 		}
 	}
 
@@ -280,6 +300,10 @@ func (i *Ingester) flush(items []Item) {
 			i.log.Error("ingest batch dropped",
 				"items", len(items), "events", len(events), "sessions", len(sessions),
 				"attempts", i.opts.MaxAttempts, "dropped", len(events), "err", err)
+			i.notifyFailure(WriteFailure{
+				Kind: "batch", Events: len(events), Sessions: len(sessions),
+				Attempts: i.opts.MaxAttempts, Err: truncateFailureError(err),
+			})
 			return
 		}
 		i.batches.Add(1)
@@ -297,8 +321,37 @@ func (i *Ingester) flush(items []Item) {
 			i.log.Error("ingest identify failed",
 				"website", id.WebsiteID, "session", id.SessionID,
 				"attempts", i.opts.MaxAttempts, "err", err)
+			i.notifyFailure(WriteFailure{
+				Kind: "identify", WebsiteID: id.WebsiteID,
+				Attempts: i.opts.MaxAttempts, Err: truncateFailureError(err),
+			})
 		}
 	}
+
+	for _, errorEvent := range errorsList {
+		event := errorEvent
+		if _, err := i.insertError(ctx, event); err != nil {
+			i.failed.Add(1)
+			i.log.Error("ingest error event failed", "website", event.WebsiteID, "err", err)
+		}
+	}
+}
+
+func (i *Ingester) notifyFailure(failure WriteFailure) {
+	if i.opts.OnWriteFailure != nil {
+		i.opts.OnWriteFailure(failure)
+	}
+}
+
+func truncateFailureError(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.Join(strings.Fields(err.Error()), " ")
+	if len(message) > 300 {
+		message = message[:300]
+	}
+	return message
 }
 
 // withRetry retries fn on transient storage errors with exponential backoff.

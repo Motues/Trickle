@@ -34,6 +34,14 @@ func TestParseGeoConfiguration(t *testing.T) {
 	if cfg.Provider != GeoProviderIPInfo || cfg.Token != "abc" {
 		t.Fatalf("valid setting = %+v", cfg)
 	}
+	cfg, err = ParseGeoConfiguration(`{"provider":"ipapi","allowInsecure":true}`)
+	if err != nil || cfg.Provider != GeoProviderIPAPI || !cfg.AllowInsecure {
+		t.Fatalf("ipapi confirmed setting = (%+v, %v)", cfg, err)
+	}
+	cfg, err = ParseGeoConfiguration(`{"provider":"ipapi"}`)
+	if err != nil || cfg.Provider != GeoProviderIPAPI || cfg.AllowInsecure {
+		t.Fatalf("ipapi unconfirmed setting = (%+v, %v)", cfg, err)
+	}
 
 	for name, raw := range map[string]string{
 		"malformed":   `{"provider":`,

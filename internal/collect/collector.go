@@ -44,6 +44,9 @@ type Options struct {
 	// injectable for tests; empty values use the public services.
 	GeoIPInfoURL string
 	GeoIPAPIURL  string
+	// GeoAllowInsecure explicitly permits plaintext HTTP provider endpoints
+	// (ip-api.com). Without it, HTTP endpoints are disabled and fall back local.
+	GeoAllowInsecure bool
 	// QueryParams controls how the page URL query string is stored:
 	// "all" (default), "redact" or "strip". See QueryParamsAll,
 	// QueryParamsRedact and QueryParamsStrip.
@@ -53,6 +56,12 @@ type Options struct {
 	// are dropped. In redact mode allowlisted sensitive names are still
 	// redacted. strip mode ignores the allowlist.
 	QueryParamAllowlist []string
+	// ErrorsEnabled stores browser exception reports (type=error). Disabled by
+	// default, matching the historical no-op behaviour.
+	ErrorsEnabled bool
+	// ErrorRatePerMinute caps stored error reports per website per minute.
+	// Zero uses the default (60).
+	ErrorRatePerMinute int
 }
 
 // Collector turns a tracker request into database work.
@@ -73,6 +82,14 @@ type Collector struct {
 	domainMisses    map[string]time.Time
 	domainMissTTL   time.Duration
 	domainMissLimit int
+	errorMu         sync.Mutex
+	errorWindows    map[string]errorWindow
+	rules           *filterRuleCache
+}
+
+type errorWindow struct {
+	minute int64
+	count  int
 }
 
 // New builds a collector. geo may be nil.
@@ -84,8 +101,9 @@ func New(st *store.Store, ing *ingest.Ingester, geo *Geo, opts Options) *Collect
 		opts.Logger = slog.Default()
 	}
 	geoResolver := newGeoResolver(geo, opts.GeoProvider, opts.GeoToken, geoEndpoints{
-		IPInfo: opts.GeoIPInfoURL,
-		IPAPI:  opts.GeoIPAPIURL,
+		IPInfo:        opts.GeoIPInfoURL,
+		IPAPI:         opts.GeoIPAPIURL,
+		AllowInsecure: opts.GeoAllowInsecure,
 	}, opts.Logger)
 	return &Collector{
 		opts:            opts,
@@ -100,16 +118,18 @@ func New(st *store.Store, ing *ingest.Ingester, geo *Geo, opts Options) *Collect
 		domainMisses:    make(map[string]time.Time, 16),
 		domainMissTTL:   unconfiguredDomainLogTTL,
 		domainMissLimit: unconfiguredDomainLogLimit,
+		errorWindows:    make(map[string]errorWindow, 16),
+		rules:           newFilterRuleCache(st, opts.Logger),
 	}
 }
 
 // ConfigureGeo switches the online geolocation provider at runtime. It is safe
 // on a nil collector and invalid configurations fall back to local-only.
-func (c *Collector) ConfigureGeo(provider, token string) {
+func (c *Collector) ConfigureGeo(provider, token string, allowInsecure bool) {
 	if c == nil || c.geo == nil {
 		return
 	}
-	c.geo.Configure(provider, token)
+	c.geo.Configure(provider, token, allowInsecure)
 }
 
 // GeoStatus reports the local database source and the active provider so the
@@ -157,6 +177,14 @@ func (c *Collector) InvalidateWebsite(id string) {
 	c.sites.Invalidate(id)
 }
 
+// InvalidateFilterRules drops cached exclusion rules after a dashboard edit.
+func (c *Collector) InvalidateFilterRules() {
+	if c == nil || c.rules == nil {
+		return
+	}
+	c.rules.invalidate()
+}
+
 // Result describes what the HTTP layer should answer.
 type Result struct {
 	// Bot means the request was dropped as a bot; answer 200 with a beep.
@@ -177,9 +205,11 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 		return nil, err
 	}
 
-	// We deliberately do not store JavaScript errors (M2 scope).
 	if req.Type == TypeError {
-		return &Result{Noop: true}, nil
+		if !c.opts.ErrorsEnabled {
+			return &Result{Noop: true}, nil
+		}
+		return c.handleError(ctx, req, client)
 	}
 
 	now := c.now()
@@ -209,14 +239,17 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 		return &Result{Bot: true}, nil
 	}
 
+	country, region, city := c.geo.Lookup(client.IP)
+	if c.isFiltered(ctx, site.ID, client, country, payload) {
+		return &Result{Noop: true}, nil
+	}
+
 	sessionID, visitID := c.resolveIdentity(site.ID, client, now)
 
 	props, err := req.Props(maxPropsBytes)
 	if err != nil {
 		return nil, err
 	}
-
-	country, region, city := c.geo.Lookup(client.IP)
 
 	session := &store.Session{
 		ID:        sessionID,

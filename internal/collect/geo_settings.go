@@ -28,6 +28,10 @@ const MaxGeoTokenBytes = 512
 type GeoConfiguration struct {
 	Provider string `json:"provider"`
 	Token    string `json:"token"`
+	// AllowInsecure acknowledges that the selected provider endpoint uses
+	// plaintext HTTP (ip-api.com does). It must be set explicitly for HTTP
+	// endpoints; lookups are refused otherwise.
+	AllowInsecure bool `json:"allowInsecure,omitempty"`
 }
 
 // NormalizeGeoProvider lowercases and trims a provider name, returning "" when
@@ -68,7 +72,7 @@ func ParseGeoConfiguration(raw string) (GeoConfiguration, error) {
 	if len(token) > MaxGeoTokenBytes {
 		return fallback, fmt.Errorf("collect: geoip token exceeds %d bytes", MaxGeoTokenBytes)
 	}
-	return GeoConfiguration{Provider: provider, Token: token}, nil
+	return GeoConfiguration{Provider: provider, Token: token, AllowInsecure: stored.AllowInsecure}, nil
 }
 
 // Encode serialises the configuration for app_setting.
