@@ -407,14 +407,23 @@ func (o *onlineGeo) fresh(ctx context.Context, ip string) (geoResult, error) {
 }
 
 func (o *onlineGeo) fetch(ctx context.Context, ip string) (geoResult, error) {
+	recordGeoOnlineRequest(o.provider)
+	var (
+		result geoResult
+		err    error
+	)
 	switch o.provider {
 	case GeoProviderIPInfo:
-		return o.fetchIPInfo(ctx, ip)
+		result, err = o.fetchIPInfo(ctx, ip)
 	case GeoProviderIPAPI:
-		return o.fetchIPAPI(ctx, ip)
+		result, err = o.fetchIPAPI(ctx, ip)
 	default:
-		return geoResult{}, fmt.Errorf("collect: unsupported geoip provider %q", o.provider)
+		err = fmt.Errorf("collect: unsupported geoip provider %q", o.provider)
 	}
+	if err != nil {
+		recordGeoOnlineError(o.provider)
+	}
+	return result, err
 }
 
 type ipinfoResponse struct {

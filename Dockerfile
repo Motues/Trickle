@@ -68,7 +68,11 @@ ENV TRICKLE_DB=/data/data.db \
     TRICKLE_ADDR=:3000 \
     TRICKLE_LOG_LEVEL=info
 
+# Use readiness for container health: it checks SQLite, the schema version and
+# the ingest queue, so a database outage is visible as unhealthy. /healthz is
+# the minimal liveness probe for orchestrators that must not restart the
+# process on dependency hiccups.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["wget", "-q", "--spider", "http://127.0.0.1:3000/healthz"]
+    CMD ["wget", "-q", "--spider", "http://127.0.0.1:3000/readyz"]
 
 ENTRYPOINT ["/usr/local/bin/trickle"]

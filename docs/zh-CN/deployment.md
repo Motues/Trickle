@@ -171,14 +171,15 @@ location / {
 `X-Forwarded-For` 前缀无法冒充真实地址。
 
 验证方式：设置 `TRICKLE_LOG_LEVEL=debug` 后访问一次面板。成功请求只在 debug 级别
-输出，且每行同时带两个地址：
+输出，每行同时带两个地址和请求 ID：
 
 ```text
-level=DEBUG msg=http method=GET path=/api/auth/status status=200 ip=203.0.113.9 peer=172.18.0.1
+level=DEBUG msg=http method=GET path=/api/auth/status status=200 duration_ms=1 ip=203.0.113.9 request_id=4f9c2a7b0d1e4f6a8b3c5d7e9f0a1b2c peer=172.18.0.1
 ```
 
-`ip` 是 Trickle 实际使用的地址；`peer` 是 TCP 对端，仅在两者不同时输出。如果 `ip`
-仍然是代理地址，说明转发头缺失或代理不在受信列表中。概览页的访客地图是最直观的
+`ip` 是 Trickle 实际使用的地址；`peer` 是 TCP 对端，仅在两者不同时输出。
+`request_id` 与响应头 `X-Request-ID` 以及 JSON 错误响应里的 `requestId` 一致。
+如果 `ip` 仍然是代理地址，说明转发头缺失或代理不在受信列表中。概览页的访客地图是最直观的
 检查：来自各地的流量却只点亮同一个国家，就说明地址没有传进来。
 
 私有地址（`10/8`、`172.16/12`、`192.168/16`、环回）永远不会解析出国家。只在局域网
@@ -258,9 +259,9 @@ docker compose run --rm --user root --entrypoint sh trickle -c \
 docker compose start trickle
 ```
 
-用 `curl -fsS http://127.0.0.1:3000/healthz` 和登录验证恢复结果。备份命令生成的是
-独立 SQLite 文件，没有需要一起复制的 WAL/SHM；但仍必须删除旧数据库残留的
-`data.db-wal` / `data.db-shm`。
+用 `curl -fsS http://127.0.0.1:3000/readyz`、`trickle -check` 和登录验证恢复结果。
+备份命令生成的是独立 SQLite 文件，没有需要一起复制的 WAL/SHM；但仍必须删除旧数据库
+残留的 `data.db-wal` / `data.db-shm`。
 
 如果使用 bind mount，停止容器后在宿主目录按同样方式替换文件（修正 uid 10001 的
 所有者，并删除旁边的残留 WAL/SHM）。
@@ -424,23 +425,95 @@ services:
 [配置](configuration.md)。设置 `TRICKLE_GEOIP_EMBEDDED=false` 可完全移除内置库。
 分发数据库前请确认其许可。
 
-## 健康检查、日志与资源
+## 健康检查、指标与资源
 
 ```bash
 docker compose ps
 docker compose logs --tail=200 trickle
 curl -fsS http://127.0.0.1:3000/healthz
+curl -fsS http://127.0.0.1:3000/readyz
 ```
 
-只有 SQLite 正常时，`/healthz` 才返回 HTTP 200：
+`/healthz` 是最小存活（liveness）端点：只要进程还能响应 HTTP 就返回
+`200 {"ok":true}`，不检查依赖；用于不应因 SQLite 短暂不可用而重启进程的存活探针。
+
+`/readyz` 是就绪（readiness）端点：只有 SQLite 能响应、schema 与二进制内嵌的最新
+迁移一致、写入队列未满且最近 60 秒没有写入失败时才返回 200：
 
 ```json
-{"ok":true,"version":"v0.1.0","uptimeSeconds":42,"database":"/data/data.db",
- "ingest":{"queueDepth":0,"enqueued":120,"written":120,"batches":2,"failed":0}}
+{"ok":true,"version":"v0.1.0","uptimeSeconds":42,
+ "checks":{"database":{"ok":true},"schema":{"ok":true,"version":2,"expectedVersion":2},
+           "ingest":{"ok":true,"queueDepth":0,"queueSize":8192,"failed":0,
+                     "recentFailures":0,"recentFailureWindowSeconds":60}}}
 ```
 
-镜像内置 `HEALTHCHECK`；启动完成后 Compose 会显示 `healthy`。通常设置一个简单的
-内存上限即可：
+否则返回 `503`，失败的检查项标记 `"ok":false` 并带简短静态 `status`（例如
+`database unavailable` 或 `recent write failures`）。响应不包含路径、配置或原始
+错误。
+
+镜像内置的 `HEALTHCHECK`（以及 Compose 健康检查）使用 `/readyz`，因此数据库故障
+或持续写入失败会把容器标为不健康。Docker 本身不会因不健康而重启容器；Kubernetes
+存活探针或进程守护使用 `/healthz`，就绪探针和监控面板使用 `/readyz`。启动完成后
+Compose 会显示 `healthy`。
+
+### Prometheus 指标
+
+把 `TRICKLE_METRICS_TOKEN` 设为足够长的随机值，抓取 `/metrics` 时带 Bearer token：
+
+```bash
+curl -fsS -H "Authorization: Bearer $TRICKLE_METRICS_TOKEN" http://127.0.0.1:3000/metrics
+```
+
+```yaml
+scrape_configs:
+  - job_name: trickle
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/trickle-metrics-token
+    static_configs:
+      - targets: ["127.0.0.1:3000"]
+```
+
+如果未配置 `TRICKLE_METRICS_TOKEN`，`/metrics` 只接受已登录管理员会话，因此
+Prometheus 实践中需要设置 token。所有指标族见 [API](api.md#45-metrics)。常用查询与
+告警：
+
+```promql
+# 队列利用率与最近写入失败
+trickle_ingest_queue_depth / trickle_ingest_queue_capacity
+trickle_ingest_recent_failures > 0
+increase(trickle_ingest_failed_total[5m]) > 0
+
+# GeoIP 上游错误
+increase(trickle_geoip_upstream_errors_total[15m]) > 0
+
+# 分析查询 P95 延迟
+histogram_quantile(0.95,
+  sum by (le, query) (rate(trickle_query_duration_seconds_bucket[5m])))
+```
+
+写入队列也可在 `/readyz` 观察。如果 `trickle_ingest_queue_depth` 长期接近
+`trickle_ingest_queue_capacity`，或 `failed` 持续增长，请检查磁盘 I/O，并适当
+调整 `TRICKLE_QUEUE_SIZE` / `TRICKLE_BATCH_SIZE`。
+
+### 自检
+
+`trickle -check` 在不启动服务、不触碰数据库的前提下校验配置与安装：
+
+```bash
+docker compose run --rm trickle -db /data/data.db -check
+# 原生二进制：
+./bin/trickle -db /var/lib/trickle/data.db -check
+```
+
+每项检查输出一行 `OK` / `WARN` / `FAIL` / `SKIP` / `INFO`，存在关键失败时以
+非零状态退出。它检查配置与 `TRICKLE_SECRET`，以只读方式打开已有数据库检查 schema
+版本和 `PRAGMA integrity_check`，验证内嵌仪表盘，并打开启动时会使用的 GeoIP
+数据库。数据库不存在只记为警告，因为首次启动会创建并迁移；`-check` 不会创建、
+迁移或修改数据库。恢复后或升级前建议运行。
+
+通常设置一个简单的内存上限即可：
 
 ```yaml
 services:
@@ -450,9 +523,6 @@ services:
         limits:
           memory: 256M
 ```
-
-如果 `queueDepth` 长期接近 `TRICKLE_QUEUE_SIZE`，或者 `failed` 持续增长，请检查
-磁盘 I/O，并适当增大 `TRICKLE_QUEUE_SIZE` / `TRICKLE_BATCH_SIZE`。
 
 ## 常见问题
 
@@ -466,3 +536,5 @@ services:
 | 恢复后容器不健康 | 残留 `data.db-wal` / `data.db-shm`、文件所有者错误，或备份损坏。 |
 | 启动失败并提示 `pre-migration backup ... failed (upgrade aborted)` | `/data` 只读或已满，或快照路径被目录/文件占用；表结构未被修改，排除原因后重启。 |
 | `-backup` 提示 `backup target already exists` | 每次调用都需要新的目标路径；请使用带时间戳的文件名，不要覆盖旧备份。 |
+| `/metrics` 返回 `401` | 设置 `TRICKLE_METRICS_TOKEN` 后发送 `Authorization: Bearer <token>`，或以管理员身份登录。 |
+| 容器不健康但 `/healthz` 返回 `200` | `/readyz` 失败；检查 SQLite、schema 版本或最近的写入失败。 |

@@ -186,15 +186,17 @@ proxies. A client-supplied `X-Forwarded-For` prefix therefore cannot spoof the
 address.
 
 To verify, set `TRICKLE_LOG_LEVEL=debug` and load the dashboard once. Successful
-requests are debug-only, and each line carries both addresses:
+requests are debug-only, and each line carries both addresses plus the request
+id:
 
 ```text
-level=DEBUG msg=http method=GET path=/api/auth/status status=200 ip=203.0.113.9 peer=172.18.0.1
+level=DEBUG msg=http method=GET path=/api/auth/status status=200 duration_ms=1 ip=203.0.113.9 request_id=4f9c2a7b0d1e4f6a8b3c5d7e9f0a1b2c peer=172.18.0.1
 ```
 
 `ip` is what Trickle stores; `peer` is the TCP peer and is printed only when it
-differs. If `ip` is still the proxy address, the forwarding header is missing or
-the proxy is not trusted. The visitor map on the overview page is the quick
+differs. `request_id` matches the `X-Request-ID` response header and the
+`requestId` field of JSON error responses. If `ip` is still the proxy address,
+the forwarding header is missing or the proxy is not trusted. The visitor map on the overview page is the quick
 visual check: one uniformly colored country for traffic from everywhere means the
 addresses are not arriving.
 
@@ -284,10 +286,10 @@ docker compose run --rm --user root --entrypoint sh trickle -c \
 docker compose start trickle
 ```
 
-Verify with `curl -fsS http://127.0.0.1:3000/healthz` and by logging in. The
-backup command creates standalone SQLite files, so there is no WAL/SHM pair to
-copy with the backup; removing any stale `data.db-wal` / `data.db-shm` from the
-previous database is still required.
+Verify with `curl -fsS http://127.0.0.1:3000/readyz`, `trickle -check`, and by
+logging in. The backup command creates standalone SQLite files, so there is no
+WAL/SHM pair to copy with the backup; removing any stale `data.db-wal` /
+`data.db-shm` from the previous database is still required.
 
 If you use a bind mount, replace the host file the same way after stopping the
 container (fix ownership for uid 10001 and remove stale WAL/SHM files next to
@@ -479,23 +481,105 @@ The built-in database is embedded at build time. Refresh it with
 Set `TRICKLE_GEOIP_EMBEDDED=false` to drop it entirely. Check the database
 vendor's license before redistributing it.
 
-## Health, logs, and resources
+## Health, metrics, and resources
 
 ```bash
 docker compose ps
 docker compose logs --tail=200 trickle
 curl -fsS http://127.0.0.1:3000/healthz
+curl -fsS http://127.0.0.1:3000/readyz
 ```
 
-`/healthz` returns HTTP 200 only when SQLite responds:
+`/healthz` is the minimal liveness endpoint. It returns `200 {"ok":true}` as
+long as the process can answer HTTP and does not check dependencies; use it for
+liveness probes that should not restart the process when SQLite is briefly
+unavailable.
+
+`/readyz` is the readiness endpoint. It returns HTTP 200 only when SQLite
+responds, the schema matches the binary's latest migration, the ingest queue is
+not full and no write failure was observed in the last 60 seconds:
 
 ```json
-{"ok":true,"version":"v0.1.0","uptimeSeconds":42,"database":"/data/data.db",
- "ingest":{"queueDepth":0,"enqueued":120,"written":120,"batches":2,"failed":0}}
+{"ok":true,"version":"v0.1.0","uptimeSeconds":42,
+ "checks":{"database":{"ok":true},"schema":{"ok":true,"version":2,"expectedVersion":2},
+           "ingest":{"ok":true,"queueDepth":0,"queueSize":8192,"failed":0,
+                     "recentFailures":0,"recentFailureWindowSeconds":60}}}
 ```
 
-The image includes a `HEALTHCHECK`; Compose reports the container as `healthy`
-after startup. A simple memory limit is usually enough:
+Otherwise it returns `503` with the failing check marked `"ok":false` and a
+short static `status` (for example `database unavailable` or
+`recent write failures`). The response never includes paths, configuration or
+raw errors.
+
+The image's `HEALTHCHECK` (and the Compose healthcheck) use `/readyz`, so a
+database outage or sustained ingest failure makes the container unhealthy.
+Docker does not restart unhealthy containers by itself; use `/healthz` for
+Kubernetes liveness probes or a process supervisor and `/readyz` for readiness
+probes and dashboards. Compose reports the container as `healthy` after
+startup.
+
+### Prometheus metrics
+
+Set `TRICKLE_METRICS_TOKEN` to a long random value and scrape `/metrics` with a
+bearer token:
+
+```bash
+curl -fsS -H "Authorization: Bearer $TRICKLE_METRICS_TOKEN" http://127.0.0.1:3000/metrics
+```
+
+```yaml
+scrape_configs:
+  - job_name: trickle
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/trickle-metrics-token
+    static_configs:
+      - targets: ["127.0.0.1:3000"]
+```
+
+If `TRICKLE_METRICS_TOKEN` is unset, `/metrics` only accepts an authenticated
+administrator session, so Prometheus needs the token in practice. See
+[API](api.md#45-metrics) for every metric family. Useful queries and alerts:
+
+```promql
+# Queue utilisation and recent write failures
+trickle_ingest_queue_depth / trickle_ingest_queue_capacity
+trickle_ingest_recent_failures > 0
+increase(trickle_ingest_failed_total[5m]) > 0
+
+# GeoIP upstream errors
+increase(trickle_geoip_upstream_errors_total[15m]) > 0
+
+# P95 analytics query latency
+histogram_quantile(0.95,
+  sum by (le, query) (rate(trickle_query_duration_seconds_bucket[5m])))
+```
+
+The ingest queue is also visible in `/readyz`. If `trickle_ingest_queue_depth`
+stays near `trickle_ingest_queue_capacity` or `failed` keeps growing, check
+disk I/O and tune `TRICKLE_QUEUE_SIZE` / `TRICKLE_BATCH_SIZE`.
+
+### Self-check
+
+`trickle -check` validates the configuration and installation without starting
+the server or touching the database:
+
+```bash
+docker compose run --rm trickle -db /data/data.db -check
+# Native binary:
+./bin/trickle -db /var/lib/trickle/data.db -check
+```
+
+It prints one `OK` / `WARN` / `FAIL` / `SKIP` / `INFO` line per check and exits
+non-zero when a critical check fails. It checks configuration and
+`TRICKLE_SECRET`, opens an existing database read-only for schema version and
+`PRAGMA integrity_check`, verifies the embedded dashboard, and opens the GeoIP
+database that startup would use. A missing database is reported as a warning
+because the first start creates and migrates it; `-check` never creates,
+migrates or modifies the database. Run it after a restore or before an upgrade.
+
+A simple memory limit is usually enough:
 
 ```yaml
 services:
@@ -505,10 +589,6 @@ services:
         limits:
           memory: 256M
 ```
-
-If the ingest queue is consistently full (`queueDepth` near
-`TRICKLE_QUEUE_SIZE`) or `failed` grows, check disk I/O and increase
-`TRICKLE_QUEUE_SIZE` / `TRICKLE_BATCH_SIZE`.
 
 ## Troubleshooting
 
@@ -522,3 +602,5 @@ If the ingest queue is consistently full (`queueDepth` near
 | Container unhealthy after a restore | Stale `data.db-wal` / `data.db-shm`, wrong file ownership, or a corrupt backup. |
 | Startup fails with `pre-migration backup ... failed (upgrade aborted)` | `/data` is read-only or full, or a directory/file is blocking the snapshot path; the schema was not changed, so fix it and restart. |
 | `-backup` exits with `backup target already exists` | Each invocation needs a fresh target path; generate a timestamped name and do not overwrite earlier backups. |
+| `/metrics` returns `401` | Send `Authorization: Bearer <TRICKLE_METRICS_TOKEN>` after setting the token, or sign in as an administrator. |
+| Container is unhealthy while `/healthz` returns `200` | `/readyz` is failing; check SQLite, the schema version, or recent ingest write failures. |

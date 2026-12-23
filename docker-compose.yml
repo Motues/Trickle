@@ -13,8 +13,21 @@ services:
       TRICKLE_ADMIN_PASSWORD: ""
       # Set to "true" when the dashboard is served over HTTPS.
       TRICKLE_COOKIE_SECURE: "false"
+      # Optional: protect /metrics with a bearer token for Prometheus. When
+      # empty, /metrics is only available to an authenticated admin session.
+      # TRICKLE_METRICS_TOKEN: ""
+      # Optional: "json" emits one JSON object per log line for log collectors.
+      # TRICKLE_LOG_FORMAT: "text"
     volumes:
       - trickle-data:/data
+    # Mirrors the image HEALTHCHECK so the endpoint is visible in Compose. It
+    # uses readiness (/readyz); /healthz is the minimal liveness endpoint.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/readyz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     stop_grace_period: 30s
 
 volumes:

@@ -26,6 +26,7 @@ import (
 	"github.com/Motues/trickle/internal/httpapi"
 	"github.com/Motues/trickle/internal/ingest"
 	"github.com/Motues/trickle/internal/retention"
+	"github.com/Motues/trickle/internal/selfcheck"
 	"github.com/Motues/trickle/internal/store"
 	"github.com/Motues/trickle/tracker"
 	"github.com/Motues/trickle/web"
@@ -47,6 +48,7 @@ func run() error {
 		addr        = flag.String("addr", "", "listen address (overrides TRICKLE_ADDR)")
 		migrateDown = flag.Bool("migrate-down", false, "roll back every migration and exit (destructive)")
 		showVersion = flag.Bool("version", false, "print the version and exit")
+		check       = flag.Bool("check", false, "validate configuration, database, embedded assets and GeoIP, then exit (read-only)")
 		createSite  = flag.String("create-website", "", "create a website with this name, print its ID and exit")
 		createUser  = flag.String("create-user", "", "create a dashboard user with this username and exit")
 		userPass    = flag.String("user-password", "", "password for -create-user (generated when empty)")
@@ -61,10 +63,15 @@ func run() error {
 	if err := validateModes(
 		modeFlag{name: "-backup", set: *backupPath != ""},
 		modeFlag{name: "-migrate-down", set: *migrateDown},
+		modeFlag{name: "-check", set: *check},
 		modeFlag{name: "-create-website", set: *createSite != ""},
 		modeFlag{name: "-create-user", set: *createUser != ""},
 	); err != nil {
 		return err
+	}
+
+	if *check {
+		return selfcheck.Run(context.Background(), os.Stdout, *dbPath, *addr)
 	}
 
 	cfg, err := config.Load()
@@ -78,7 +85,7 @@ func run() error {
 		cfg.Addr = *addr
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	logger := newLogger(cfg)
 	slog.SetDefault(logger)
 
 	// -backup opens the database without migrating, so it can snapshot a live
@@ -361,11 +368,6 @@ func backupDatabase(dbPath, dst string, logger *slog.Logger, out io.Writer) erro
 	return nil
 }
 
-// minSecretBytes is the shortest accepted TRICKLE_SECRET. The secret is the
-// only thing standing between an attacker and a forged administrator session,
-// so a short value must fail loudly instead of silently weakening every token.
-const minSecretBytes = 32
-
 // openGeo picks the local database. The priority is the explicitly configured
 // MaxMind file, then the city database the settings page installed, then the
 // country database compiled into the binary. Geolocation is optional: a broken
@@ -455,8 +457,8 @@ func loadGeoConfig(st *store.Store, logger *slog.Logger) collect.GeoConfiguratio
 // start so session IDs survive restarts and deploys.
 func resolveSecret(st *store.Store, configured string) ([]byte, error) {
 	if configured != "" {
-		if len(configured) < minSecretBytes {
-			return nil, fmt.Errorf("config: TRICKLE_SECRET must be at least %d bytes", minSecretBytes)
+		if len(configured) < config.MinSecretBytes {
+			return nil, fmt.Errorf("config: TRICKLE_SECRET must be at least %d bytes", config.MinSecretBytes)
 		}
 		return []byte(configured), nil
 	}

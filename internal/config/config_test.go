@@ -151,6 +151,8 @@ var envKeys = []string{
 	"TRICKLE_INGEST_BURST",
 	"TRICKLE_MAX_INFLIGHT",
 	"TRICKLE_LOG_LEVEL",
+	"TRICKLE_LOG_FORMAT",
+	"TRICKLE_METRICS_TOKEN",
 	"TRICKLE_MIGRATE_BACKUP",
 	"TRICKLE_MIGRATE_BACKUP_KEEP",
 	"TRICKLE_RETENTION_DAYS",
@@ -257,5 +259,50 @@ func TestLoadLifecycleValidation(t *testing.T) {
 				t.Errorf("error = %v, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadObservabilityDefaults(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.LogFormat != LogFormatText {
+		t.Errorf("LogFormat = %q, want %q", cfg.LogFormat, LogFormatText)
+	}
+	if cfg.MetricsToken != "" {
+		t.Errorf("MetricsToken = %q, want empty", cfg.MetricsToken)
+	}
+}
+
+func TestLoadObservabilityOverrides(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("TRICKLE_LOG_FORMAT", "JSON")
+	t.Setenv("TRICKLE_METRICS_TOKEN", "  secret-token  ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.LogFormat != LogFormatJSON {
+		t.Errorf("LogFormat = %q, want %q", cfg.LogFormat, LogFormatJSON)
+	}
+	if cfg.MetricsToken != "secret-token" {
+		t.Errorf("MetricsToken = %q, want trimmed token", cfg.MetricsToken)
+	}
+}
+
+func TestLoadRejectsUnknownLogFormat(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("TRICKLE_LOG_FORMAT", "yaml")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load accepted TRICKLE_LOG_FORMAT=yaml")
+	}
+	if !strings.Contains(err.Error(), "TRICKLE_LOG_FORMAT") {
+		t.Errorf("error = %v, want it to mention TRICKLE_LOG_FORMAT", err)
 	}
 }

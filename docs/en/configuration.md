@@ -38,6 +38,8 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_RETENTION_INTERVAL` | `1h` | How often cleanup runs, and how long after startup the first run happens. |
 | `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | Deleted rows since startup or the last `VACUUM` that trigger a space-reclaiming `VACUUM`. `0` disables automatic `VACUUM`. |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `TRICKLE_LOG_FORMAT` | `text` | `text` (`key=value`) or `json` (one JSON object per line). |
+| `TRICKLE_METRICS_TOKEN` | empty | Bearer token for `/metrics`. When empty, `/metrics` requires an authenticated administrator session. |
 
 Booleans accept the usual Go/strconv forms: `true`, `false`, `1`, `0`, `t`, `f`.
 An empty value is treated as unset, so leaving a variable empty in Compose uses
@@ -100,6 +102,24 @@ or, for a native binary:
 ```
 
 The command prints the generated password when `-user-password` is omitted.
+
+### `TRICKLE_METRICS_TOKEN`
+
+`GET /metrics` exposes Prometheus text metrics. Set this variable to a long
+random value and scrape with `Authorization: Bearer <token>`:
+
+```bash
+curl -fsS -H "Authorization: Bearer $TRICKLE_METRICS_TOKEN" http://127.0.0.1:3000/metrics
+```
+
+When the variable is empty (the default), `/metrics` is still protected: it
+only accepts an authenticated administrator session (the dashboard cookie) and
+returns `401` otherwise. There is no unauthenticated loopback exception,
+because behind a reverse proxy every request looks local. The token is compared
+in constant time and is never logged. An administrator session remains valid
+even when a token is configured. See
+[Deployment](deployment.md#prometheus-metrics) for a scrape configuration and
+example alert queries.
 
 ### `TRICKLE_SALT_ROTATION`
 
@@ -330,6 +350,7 @@ reverse proxy already limits the endpoint.
 | `-db <path>` | Override `TRICKLE_DB`. |
 | `-addr <addr>` | Override `TRICKLE_ADDR`. |
 | `-version` | Print the build version and exit. |
+| `-check` | Validate configuration, database, schema, embedded dashboard and GeoIP read-only, then exit. |
 | `-create-website <name>` | Create a website, print `website_id=<uuid>`, and exit. |
 | `-create-user <name>` | Create an admin user and exit. |
 | `-user-password <password>` | Password for `-create-user`; generated when omitted. |
@@ -350,6 +371,9 @@ docker compose exec trickle trickle -version
 
 # Online backup while the server is running (or before an upgrade).
 docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%S).db"
+
+# Read-only self-check before starting or after a restore.
+./bin/trickle -db /var/lib/trickle/data.db -check
 ```
 
 The action flags `-backup`, `-create-website`, `-create-user`, and
@@ -360,6 +384,14 @@ not exist; the command exits non-zero instead of overwriting it. A successful
 run prints `backup written: <path> (<bytes>)`.
 
 `-migrate-down` drops the schema. Back up the database first; there is no undo.
+
+`-check` prints one line per check with an `OK`, `WARN`, `FAIL`, `SKIP` or
+`INFO` tag and exits non-zero when a critical check fails. It opens the
+database read-only and never creates, migrates or modifies it. A missing
+database file is a warning (it will be created and migrated on first start); a
+missing embedded dashboard and an unusable optional GeoIP database are also
+warnings. Invalid configuration, a short `TRICKLE_SECRET`, an unreadable or
+corrupt database, and a schema newer than the binary are failures.
 
 ## HTTP behavior
 
@@ -373,8 +405,16 @@ run prints `backup written: <path> (<bytes>)`.
 - On `SIGINT`/`SIGTERM`, it stops accepting requests, drains the ingest queue,
   checkpoints WAL, and exits. HTTP shutdown has its own 10s budget and the
   ingest drain gets a separate 30s budget. Compose allows 30 seconds for this.
-- `/healthz` returns `200` with version, uptime, database file name, and queue
-  stats when SQLite responds; it returns `503` if the database ping fails.
+- `/healthz` is the minimal liveness endpoint: it returns `200 {"ok":true}` as
+  long as the process can answer HTTP and performs no dependency checks, so a
+  database outage does not trigger a restart loop. `/readyz` is the readiness
+  endpoint: it checks the SQLite ping, schema/migration version, ingest queue
+  depth and recent write failures, returns `503` when a check fails, and never
+  includes file paths, configuration values or raw errors. Container health
+  checks use `/readyz`; liveness probes should use `/healthz`.
+- `GET /metrics` serves Prometheus text format (see
+  [API](api.md#45-metrics) and [Deployment](deployment.md#prometheus-metrics)).
+  It is protected by `TRICKLE_METRICS_TOKEN` or an administrator session.
 
 ## Data lifecycle
 
@@ -436,17 +476,33 @@ run prints `backup written: <path> (<bytes>)`.
 
 ## Logging
 
-Logs go to stderr as structured `key=value` text. The default level is `info`
-and stays deliberately quiet, so an operator only sees what needs attention:
+Logs go to stderr. `TRICKLE_LOG_LEVEL` defaults to `info` and stays
+deliberately quiet, so an operator only sees what needs attention.
+`TRICKLE_LOG_FORMAT` selects the handler: `text` (the default, structured
+`key=value`) or `json` (one JSON object per line for log collectors such as
+Loki, Fluent Bit or the Docker json-file driver).
 
 - startup and shutdown, the first-run generated password, and every warning or
   error;
 - a request that fails (`4xx`/`5xx`) or takes longer than one second, with
-  method, path, status, duration and the resolved client IP;
+  method, path, status, duration, the resolved client IP and `request_id`;
 - a collection request whose hostname matches no website domain, as one
   `unconfigured website domain` warning with the host, page path (query string
   removed) and client IP; each host is logged at most once every 30 seconds;
 - successful requests, at `debug` only.
+
+Every response carries `X-Request-ID`. A well-formed inbound value
+(`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `:`; at most 128 characters) is
+reused so one id can span a reverse proxy and Trickle; otherwise a random
+128-bit hex id is generated. Log lines use the same value as `request_id`, and
+JSON error responses include it as a top-level `requestId` field alongside the
+unchanged `error.code` / `error.message` envelope.
+
+With `TRICKLE_LOG_FORMAT=json` the same records are one JSON object per line:
+
+```json
+{"time":"2026-12-23T12:00:00Z","level":"WARN","msg":"http","method":"GET","path":"/api/websites","status":401,"duration_ms":1,"ip":"203.0.113.9","request_id":"4f9c2a7b0d1e4f6a8b3c5d7e9f0a1b2c","peer":"172.18.0.1"}
+```
 
 ```bash
 docker compose logs -f trickle

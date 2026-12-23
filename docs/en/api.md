@@ -12,8 +12,12 @@ Umami-compatible collection API.
   use milliseconds for ranges and series buckets, except event `createdAt`,
   which is Unix **seconds** like the tracker and database.
 - Time ranges are `[startAt, endAt)`.
-- Error format: `{"error":{"code":"400","message":"..."}}`; the HTTP status is
-  also set.
+- Error format: `{"error":{"code":"400","message":"..."},"requestId":"..."}`;
+  the HTTP status is also set. `requestId` is additive and mirrors the
+  `X-Request-ID` response header.
+- Every response carries `X-Request-ID`. A well-formed inbound value is reused
+  so a correlation id can cross reverse proxies; otherwise a random 128-bit hex
+  id is generated.
 - Every state-changing request under `/api` (including login and logout) must
   send `X-Trickle-Client: dashboard`. If an `Origin` header is present, its host
   must equal the request `Host`. The only exceptions are `/api/send` and
@@ -736,7 +740,9 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 | POST | `/api/send` | Tracker collection, CORS, no auth; `website` may be omitted |
 | POST | `/api/batch` | Offline replay, at most 500 requests |
 | GET | `/script.js` | Embedded tracker script (ETag) |
-| GET | `/healthz` | Health check and ingest stats |
+| GET | `/healthz` | Minimal liveness probe |
+| GET | `/readyz` | Readiness probe (database, schema, ingest queue) |
+| GET | `/metrics` | Prometheus metrics (bearer token or admin session) |
 
 ### 4.1 `/api/send`
 
@@ -768,7 +774,8 @@ When `payload.website` is empty, the server resolves the website by hostname:
   `*.example.com` / `.example.com` wildcards.
 - The earliest-created matching website wins.
 - The domain index is cached for 60 seconds and invalidated on website changes.
-- No match returns `400 {"error":{"code":"400","message":"website not found"}}`.
+- No match returns
+  `400 {"error":{"code":"400","message":"website not found"},"requestId":"..."}`.
 
 `x-umami-website-id` and `x-umami-hostname` headers are accepted for
 compatibility, but the payload is authoritative.
@@ -789,23 +796,96 @@ Content-Type: application/json
 ### 4.3 `/healthz`
 
 ```json
+{"ok": true}
+```
+
+The liveness endpoint only reports that the process is alive and able to answer
+HTTP. It performs no database or queue checks and always returns `200` while
+the server is running, so a dependency outage does not trigger a restart loop.
+It is unauthenticated and deliberately minimal: use `/readyz` for dependency
+status and `/metrics` for the ingest counters.
+
+### 4.4 `/readyz`
+
+```json
 {
   "ok": true,
   "version": "v0.1.0",
   "uptimeSeconds": 42,
-  "database": "data.db",
-  "ingest": {
-    "queueDepth": 0,
-    "enqueued": 120,
-    "written": 120,
-    "batches": 2,
-    "failed": 0
+  "checks": {
+    "database": {"ok": true},
+    "schema": {"ok": true, "version": 2, "expectedVersion": 2},
+    "ingest": {
+      "ok": true,
+      "queueDepth": 0,
+      "queueSize": 8192,
+      "failed": 0,
+      "recentFailures": 0,
+      "recentFailureWindowSeconds": 60
+    }
   }
 }
 ```
 
-Returns `200` when SQLite responds, `503` otherwise. The endpoint is
-unauthenticated, so `database` carries the file name only, never the full path.
+Returns `200` when every check passes and `503` when one fails. The endpoint is
+unauthenticated for orchestrators, but it never contains file paths,
+configuration values or raw error strings; details stay in the server log.
+
+- `database`: SQLite ping; failure reports `{"ok":false,"status":"database unavailable"}`.
+- `schema`: compares the applied goose schema version with the newest
+  migration embedded in the binary. Statuses include `migrations pending`,
+  `database schema is newer than this binary` and `database unavailable`.
+- `ingest`: reports `queueDepth` against `queueSize`, the cumulative
+  `failed` counter and `recentFailures` observed within the last 60 seconds.
+  It fails with `status: "recent write failures"` while failures were seen in
+  that window, or `status: "queue full"` when the queue is at capacity. A
+  failure keeps readiness false for the window even if a later write succeeds.
+
+Use `/healthz` for liveness probes and `/readyz` for readiness probes and
+container health checks.
+
+### 4.5 `/metrics`
+
+Prometheus text exposition format (`text/plain; version=0.0.4`). Access is
+protected:
+
+- With `TRICKLE_METRICS_TOKEN` set, send
+  `Authorization: Bearer <token>` (compared in constant time).
+- An authenticated administrator session cookie is accepted too.
+- With the token unset, only an administrator session is accepted; there is no
+  unauthenticated loopback exception.
+- Unauthorized requests receive `401` with the normal JSON error envelope
+  (including `requestId`). When a token is configured, the response also
+  carries `WWW-Authenticate: Bearer`.
+
+Metric families:
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `trickle_build_info` | gauge | `version` | Always `1`; build version label. |
+| `trickle_uptime_seconds` | gauge | | Seconds since the server started. |
+| `trickle_ingest_queue_depth` | gauge | | Events waiting in the ingest queue. |
+| `trickle_ingest_queue_capacity` | gauge | | Configured queue size. |
+| `trickle_ingest_enqueued_total` | counter | | Events submitted to the queue. |
+| `trickle_ingest_written_total` | counter | | Events written to SQLite. |
+| `trickle_ingest_batches_total` | counter | | Successful write batches. |
+| `trickle_ingest_failed_total` | counter | | Failed write batches and identify updates. |
+| `trickle_ingest_dropped_total` | counter | | Events permanently dropped after ingest retries were exhausted. |
+| `trickle_ingest_retried_total` | counter | | Ingest write attempts retried after transient storage errors. |
+| `trickle_ingest_recent_failures` | gauge | | Ingest failures observed within the readiness window. |
+| `trickle_http_requests_total` | counter | `method`, `route`, `status` | HTTP requests handled. |
+| `trickle_http_request_duration_seconds` | histogram | `method`, `route` | HTTP request duration. |
+| `trickle_query_duration_seconds` | histogram | `query` | Analytics query endpoint duration. |
+| `trickle_geoip_upstream_requests_total` | counter | `provider` | Online GeoIP lookups attempted. |
+| `trickle_geoip_upstream_errors_total` | counter | `provider` | Online GeoIP lookups that failed. |
+
+`route` is the chi route pattern (for example
+`/api/websites/{websiteID}/stats`), never the raw path, so website IDs and
+asset names do not become label values. `query` is one of `stats`,
+`pageviews`, `metrics`, `events`, `sessions`, `session`, `realtime` or
+`export`; it includes cache lookups and response rendering. `provider` is
+`ipinfo` or `ipapi`; local lookups are not counted. Histograms use buckets
+from 5 ms to 10 s plus `+Inf`.
 
 ## 5. Caching and performance
 

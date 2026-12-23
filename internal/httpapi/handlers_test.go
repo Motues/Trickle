@@ -437,12 +437,13 @@ func TestHealth(t *testing.T) {
 	if err := json.Unmarshal(body, &health); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !health.OK || health.Version != "test" {
+	if !health.OK {
 		t.Fatalf("health = %+v", health)
 	}
-	// /healthz is unauthenticated; it must not leak the full database path.
-	if strings.ContainsAny(health.Database, `/\`) {
-		t.Fatalf("health exposes a database path: %q", health.Database)
+	// Liveness is minimal and unauthenticated: no database, queue or config
+	// details may leak. Readiness and metrics carry the dependency checks.
+	if strings.TrimSpace(string(body)) != `{"ok":true}` {
+		t.Fatalf("health body = %s, want minimal ok response", body)
 	}
 }
 

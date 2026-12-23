@@ -170,6 +170,8 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_MIGRATE_BACKUP_KEEP` | `3` | 数据库同目录保留的升级前快照份数 |
 | `TRICKLE_RETENTION_DAYS` | `0` | 删除超过该天数的过期事件与会话；`0` 表示不清理 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+| `TRICKLE_LOG_FORMAT` | `text` | `text` 或 `json` 日志格式 |
+| `TRICKLE_METRICS_TOKEN` | 空 | `/metrics` 的 Bearer token；为空时仅接受管理员会话 |
 
 完整参数（包括队列调优和数据生命周期说明）见[配置文档](docs/zh-CN/configuration.md)，
 英文版见 [Configuration](docs/en/configuration.md)。
@@ -187,6 +189,9 @@ IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表�
   数据库。
 - 数据库必须放在本地磁盘。WAL 依赖共享内存，不要放在 NFS 或 SMB 上。
 - 容器监听 `3000` 端口；只发布到可信网络，或者放在反向代理后面。
+- `/healthz` 是最小存活探针，`/readyz` 是就绪探针（也是容器健康检查），
+  `GET /metrics` 提供 Prometheus 指标，由 `TRICKLE_METRICS_TOKEN` 或管理员会话保护。
+  `trickle -check` 可在不修改数据库的前提下校验安装。
 - 服务运行时可用 `trickle -backup <path>` 在线备份，也可以停止容器后复制
   `/data` 卷。备份、恢复、反向代理、GeoIP 和升级步骤见
   [部署文档](docs/zh-CN/deployment.md)。

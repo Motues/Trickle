@@ -182,6 +182,8 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_MIGRATE_BACKUP_KEEP` | `3` | Pre-migration snapshots kept next to the database |
 | `TRICKLE_RETENTION_DAYS` | `0` | Delete events and sessions older than this many days; `0` disables cleanup |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
+| `TRICKLE_LOG_FORMAT` | `text` | `text` or `json` log output |
+| `TRICKLE_METRICS_TOKEN` | empty | Bearer token for `/metrics`; when empty only an admin session is accepted |
 
 The complete reference, including queue tuning and data lifecycle notes, is in
 [Configuration](docs/en/configuration.md). The Chinese version is
@@ -204,6 +206,10 @@ variables; changes and downloads apply immediately.
   safe on NFS or SMB.
 - The container listens on port `3000`; publish it only to a trusted network or
   put a reverse proxy in front of it.
+- `/healthz` is the minimal liveness probe, `/readyz` is readiness (and the
+  container health check), and `GET /metrics` exposes Prometheus metrics
+  protected by `TRICKLE_METRICS_TOKEN` or an administrator session.
+  `trickle -check` validates an installation without modifying the database.
 - Back up with `trickle -backup <path>` while the server runs, or copy the
   `/data` volume after stopping it. See [Deployment](docs/en/deployment.md) for
   backup, restore, reverse proxy, GeoIP, and upgrade instructions.

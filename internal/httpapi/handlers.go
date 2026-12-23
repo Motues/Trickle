@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
-	"time"
 
 	"github.com/Motues/trickle/internal/collect"
 	"github.com/Motues/trickle/internal/ingest"
@@ -160,34 +158,16 @@ func (s *Server) handleScript(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// healthResponse is the whole liveness payload. A liveness probe only asks
+// whether the process is alive enough to answer HTTP; dependencies, schema and
+// queue health belong to /readyz so a database outage does not trigger a
+// restart loop.
 type healthResponse struct {
-	OK       bool         `json:"ok"`
-	Version  string       `json:"version"`
-	UptimeS  int64        `json:"uptimeSeconds"`
-	Database string       `json:"database"`
-	Ingest   ingest.Stats `json:"ingest"`
+	OK bool `json:"ok"`
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-
-	resp := healthResponse{
-		OK:       true,
-		Version:  s.version,
-		UptimeS:  int64(time.Since(s.started).Seconds()),
-		Database: filepath.Base(s.cfg.DBPath),
-		Ingest:   s.ing.Stats(),
-	}
-
-	if err := s.st.Ping(ctx); err != nil {
-		resp.OK = false
-		s.log.Error("health: database ping failed", "err", err)
-		writeJSONStatus(w, http.StatusServiceUnavailable, resp)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, healthResponse{OK: true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -215,6 +195,10 @@ type errorBody struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+	// RequestID mirrors the X-Request-ID response header so a failed request
+	// can be matched with its access-log line. It is additive: error.code and
+	// error.message keep their existing shape and meaning.
+	RequestID string `json:"requestId,omitempty"`
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
@@ -227,5 +211,6 @@ func writeErrorCode(w http.ResponseWriter, status int, code, message string) {
 	var body errorBody
 	body.Error.Code = code
 	body.Error.Message = message
+	body.RequestID = requestIDFromWriter(w)
 	writeJSONStatus(w, status, body)
 }

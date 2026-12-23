@@ -75,6 +75,9 @@ type Server struct {
 	// its global ReadTimeout/WriteTimeout unset so long uploads and exports can
 	// opt out of the short defaults without weakening every other endpoint.
 	ioTimeouts ioTimeouts
+	// obs holds request metrics and the recent-write-failure window used by
+	// /metrics and /readyz.
+	obs *observability
 }
 
 // ioTimeouts groups the read/write deadlines applied per route. A zero value
@@ -139,6 +142,7 @@ func New(deps Deps) *Server {
 		Embedded:     deps.Config.GeoIPEmbedded,
 		Logger:       deps.Logger,
 	})
+	s.obs = newObservability()
 	s.handler = s.routes()
 	return s
 }
@@ -149,12 +153,16 @@ func (s *Server) Handler() http.Handler { return s.handler }
 func (s *Server) routes() http.Handler {
 	mux := chi.NewRouter()
 	mux.Use(middleware.Recoverer)
+	mux.Use(s.withRequestID)
 	mux.Use(s.securityHeaders)
 	mux.Use(s.requestDeadlines)
+	mux.Use(s.observeRequests)
 	mux.Use(s.accessLog)
 	mux.Use(s.csrfProtection)
 
 	mux.Get("/healthz", s.handleHealth)
+	mux.Get("/readyz", s.handleReady)
+	mux.Get("/metrics", s.handlePrometheusMetrics)
 	mux.Get("/script.js", s.handleScript)
 
 	// Registered with Handle (not Post) so the CORS wrapper also sees the
@@ -212,6 +220,8 @@ func (s *Server) routes() http.Handler {
 	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") ||
 			r.URL.Path == "/healthz" ||
+			r.URL.Path == "/readyz" ||
+			r.URL.Path == "/metrics" ||
 			r.URL.Path == "/script.js" {
 			writeError(w, http.StatusNotFound, "not found")
 			return
@@ -371,9 +381,6 @@ type statusRecorder struct {
 	status int
 }
 
-// Unwrap lets http.ResponseController reach the underlying connection.
-func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
@@ -385,6 +392,14 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	}
 	return r.ResponseWriter.Write(b)
 }
+
+// RequestID forwards the id assigned by withRequestID; writeError uses it to
+// add requestId to JSON errors without receiving the *http.Request.
+func (r *statusRecorder) RequestID() string { return requestIDFromWriter(r.ResponseWriter) }
+
+// Unwrap lets http.ResponseController reach the underlying writer (for
+// example to flush a streaming export).
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // slowRequestThreshold promotes a completed request to a warning. The dashboard
 // is a small admin UI, so a request over a second means a slow query or a
@@ -416,7 +431,7 @@ func peerHost(remote string) string {
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Health checks would otherwise dominate the log.
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -448,6 +463,9 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 			"status", rec.status,
 			"duration_ms", elapsed.Milliseconds(),
 			"ip", ip,
+		}
+		if id := requestIDFromContext(r.Context()); id != "" {
+			attrs = append(attrs, "request_id", id)
 		}
 		// "ip=1.2.3.4 peer=172.18.0.1" is how a reverse proxy that does not
 		// forward the client address is recognised.

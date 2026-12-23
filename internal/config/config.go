@@ -95,8 +95,25 @@ type Config struct {
 	// cleanup run. Zero disables automatic VACUUM.
 	RetentionVacuumThreshold int
 
+	// LogFormat is "text" (key=value, default) or "json".
+	LogFormat string
+	// LogLevel is the minimum level slog emits.
 	LogLevel slog.Level
+	// MetricsToken protects /metrics with `Authorization: Bearer <token>`. When
+	// empty, /metrics is only available to authenticated administrators.
+	MetricsToken string
 }
+
+// Log formats accepted by TRICKLE_LOG_FORMAT.
+const (
+	LogFormatText = "text"
+	LogFormatJSON = "json"
+)
+
+// MinSecretBytes is the shortest accepted TRICKLE_SECRET. The secret is the
+// only thing standing between an attacker and a forged administrator session,
+// so a short value must fail loudly instead of silently weakening every token.
+const MinSecretBytes = 32
 
 // Load reads the environment and validates it.
 func Load() (Config, error) {
@@ -121,12 +138,19 @@ func Load() (Config, error) {
 		RetentionDays:            0,
 		RetentionInterval:        time.Hour,
 		RetentionVacuumThreshold: 50_000,
+		LogFormat:                strings.ToLower(env("TRICKLE_LOG_FORMAT", LogFormatText)),
+		MetricsToken:             strings.TrimSpace(env("TRICKLE_METRICS_TOKEN", "")),
 	}
 
 	switch c.SaltRotation {
 	case "month", "day", "none":
 	default:
 		return Config{}, fmt.Errorf("config: TRICKLE_SALT_ROTATION must be month, day or none, got %q", c.SaltRotation)
+	}
+	switch c.LogFormat {
+	case LogFormatText, LogFormatJSON:
+	default:
+		return Config{}, fmt.Errorf("config: TRICKLE_LOG_FORMAT must be text or json, got %q", c.LogFormat)
 	}
 
 	c.QueryParams = strings.ToLower(strings.TrimSpace(env("TRICKLE_QUERY_PARAMS", "all")))

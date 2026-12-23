@@ -37,6 +37,8 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_RETENTION_INTERVAL` | `1h` | 清理任务的运行间隔，也是启动后首次运行前的等待时间。 |
 | `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | 自启动或上次 `VACUUM` 以来累计删除多少行后执行一次回收空间的 `VACUUM`；`0` 关闭自动 `VACUUM`。 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`、`info`、`warn` 或 `error`。 |
+| `TRICKLE_LOG_FORMAT` | `text` | 日志格式：`text`（`key=value`）或 `json`（每行一个 JSON 对象）。 |
+| `TRICKLE_METRICS_TOKEN` | 空 | `/metrics` 的 Bearer token；为空时 `/metrics` 仅允许已登录的管理员会话访问。 |
 
 布尔值接受 Go `strconv` 的常见形式：`true`、`false`、`1`、`0`、`t`、`f`。
 空值视为未设置，所以 Compose 中留空会使用默认值。
@@ -87,6 +89,20 @@ docker compose exec trickle trickle -db /data/data.db -create-user admin2
 ```
 
 省略 `-user-password` 时，命令会打印生成的随机密码。
+
+### `TRICKLE_METRICS_TOKEN`
+
+`GET /metrics` 以 Prometheus 文本格式暴露指标。把该变量设为一个足够长的随机值，
+抓取时带上 `Authorization: Bearer <token>`：
+
+```bash
+curl -fsS -H "Authorization: Bearer $TRICKLE_METRICS_TOKEN" http://127.0.0.1:3000/metrics
+```
+
+变量为空（默认）时 `/metrics` 仍然受保护：只接受已登录管理员会话（仪表盘
+Cookie），否则返回 `401`。不存在“本机免鉴权”的例外，因为经过反向代理后所有请求
+看起来都来自本机。token 使用常量时间比较，且不会写入日志。即使配置了 token，管理员
+会话仍然可以访问。抓取配置和告警示例见[部署文档](deployment.md#prometheus-指标)。
 
 ### `TRICKLE_SALT_ROTATION`
 
@@ -274,6 +290,7 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 | `-db <path>` | 覆盖 `TRICKLE_DB`。 |
 | `-addr <addr>` | 覆盖 `TRICKLE_ADDR`。 |
 | `-version` | 打印构建版本并退出。 |
+| `-check` | 只读自检配置、数据库、数据库结构、内嵌仪表盘和 GeoIP 后退出。 |
 | `-create-website <name>` | 创建站点，打印 `website_id=<uuid>` 后退出。 |
 | `-create-user <name>` | 创建管理员用户后退出。 |
 | `-user-password <password>` | `-create-user` 的密码；省略时随机生成。 |
@@ -294,6 +311,9 @@ docker compose exec trickle trickle -version
 
 # 服务运行中在线备份（也可用于升级前）
 docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%S).db"
+
+# 启动前或恢复后做只读自检
+./bin/trickle -db /var/lib/trickle/data.db -check
 ```
 
 动作参数 `-backup`、`-create-website`、`-create-user`、`-migrate-down` 互斥：每个
@@ -302,6 +322,12 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 以非零状态退出，不会覆盖。成功时打印 `backup written: <path> (<bytes>)`。
 
 `-migrate-down` 会删除表结构。执行前务必先备份，且没有自动回滚。
+
+`-check` 每项检查输出一行，以 `OK`、`WARN`、`FAIL`、`SKIP` 或 `INFO` 开头；
+存在关键失败时以非零状态退出。数据库以只读方式打开，不会创建、迁移或修改数据库。
+数据库文件不存在只记为警告（首次启动会创建并迁移）；未内嵌仪表盘和可选的 GeoIP
+数据库不可用也是警告。配置非法、`TRICKLE_SECRET` 过短、数据库不可读或损坏、以及
+数据库 schema 比当前二进制更新属于失败。
 
 ## HTTP 行为
 
@@ -312,8 +338,14 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
   的写预算为 30 分钟，避免长下载被截断。
 - 收到 `SIGINT`/`SIGTERM` 后停止接收请求、排空写入队列、checkpoint WAL 后退出。
   HTTP 停机单独使用 10 秒预算，写入队列排空另有 30 秒预算。Compose 预留了 30 秒。
-- SQLite 正常时，`/healthz` 返回 `200`，包含版本、运行时长、数据库文件名和队列
-  统计；数据库 ping 失败时返回 `503`。
+- `/healthz` 是最小存活（liveness）端点：只要进程还能响应 HTTP 就返回
+  `200 {"ok":true}`，不做依赖检查，因此数据库短暂故障不会触发重启循环。
+  `/readyz` 是就绪（readiness）端点：检查 SQLite ping、schema/迁移版本、写入队列
+  深度和最近写入失败；任一失败返回 `503`，响应中不会包含文件路径、配置值或原始
+  错误。容器健康检查使用 `/readyz`，存活探针应使用 `/healthz`。
+- `GET /metrics` 提供 Prometheus 文本格式指标（见 [API](api.md#45-metrics) 与
+  [部署文档](deployment.md#prometheus-指标)），由 `TRICKLE_METRICS_TOKEN` 或管理员
+  会话保护。
 
 ## 数据生命周期
 
@@ -357,16 +389,30 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 
 ## 日志
 
-日志以结构化 `key=value` 文本输出到 stderr，默认级别 `info`，刻意保持安静，只输出
-需要关注的内容：
+日志输出到 stderr。`TRICKLE_LOG_LEVEL` 默认 `info`，刻意保持安静，只输出需要关注
+的内容。`TRICKLE_LOG_FORMAT` 选择输出格式：`text`（默认，结构化 `key=value`）
+或 `json`（每行一个 JSON 对象，便于 Loki、Fluent Bit 或 Docker json-file 驱动
+采集）：
 
 - 启动与关闭、首次启动生成的密码，以及所有 warning / error；
-- 失败的请求（`4xx`/`5xx`）或耗时超过 1 秒的请求，包含方法、路径、状态码、耗时和
-  解析后的客户端 IP；
+- 失败的请求（`4xx`/`5xx`）或耗时超过 1 秒的请求，包含方法、路径、状态码、耗时、
+  解析后的客户端 IP 和 `request_id`；
 - 采集请求的 hostname 没有匹配任何站点域名时，输出一次
   `unconfigured website domain` warning，包含 host、页面路径（不含查询参数）和客户端
   IP；同一 host 30 秒内只记录一次；
 - 成功请求只在 `debug` 级别输出。
+
+每个响应都会带 `X-Request-ID`。格式合法的入站值（`A-Z`、`a-z`、`0-9`、
+`-`、`_`、`.`、`:`，最多 128 个字符）会被复用，让同一个 ID 贯穿反向代理与
+Trickle；否则生成随机的 128 位十六进制 ID。日志行使用同值字段 `request_id`，
+JSON 错误响应在原有 `error.code` / `error.message` 结构之外增加顶层
+`requestId` 字段。
+
+设置 `TRICKLE_LOG_FORMAT=json` 后，同类记录每行是一个 JSON 对象：
+
+```json
+{"time":"2026-12-23T12:00:00Z","level":"WARN","msg":"http","method":"GET","path":"/api/websites","status":401,"duration_ms":1,"ip":"203.0.113.9","request_id":"4f9c2a7b0d1e4f6a8b3c5d7e9f0a1b2c","peer":"172.18.0.1"}
+```
 
 ```bash
 docker compose logs -f trickle

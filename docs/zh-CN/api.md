@@ -10,7 +10,10 @@ Umami 兼容采集 API 的公开契约。
 - 请求参数 `startAt` / `endAt` 是 Unix **毫秒**；响应中的范围和时间桶也是毫秒，
   但事件的 `createdAt` 与 tracker/数据库一致，是 Unix **秒**。
 - 时间范围语义是 `[startAt, endAt)`。
-- 错误格式：`{"error":{"code":"400","message":"..."}}`，HTTP 状态码同时表达类别。
+- 错误格式：`{"error":{"code":"400","message":"..."},"requestId":"..."}`，HTTP
+  状态码同时表达类别。`requestId` 是新增字段，与响应头 `X-Request-ID` 一致。
+- 每个响应都带 `X-Request-ID`。格式合法的入站值会被复用，让关联 ID 能跨反向代理
+  传递；否则生成随机的 128 位十六进制 ID。
 - 所有 `/api` 下的写请求（包括登录和登出）都必须带
   `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。
   只有 `/api/send` 和 `/api/batch` 例外。
@@ -684,7 +687,9 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 | POST | `/api/send` | tracker 采集，CORS，无需登录；`website` 可省略 |
 | POST | `/api/batch` | 离线补发，最多 500 条 |
 | GET | `/script.js` | 内嵌 tracker 脚本（ETag） |
-| GET | `/healthz` | 健康检查与写入队列统计 |
+| GET | `/healthz` | 最小存活探针 |
+| GET | `/readyz` | 就绪探针（数据库、schema、写入队列） |
+| GET | `/metrics` | Prometheus 指标（Bearer token 或管理员会话） |
 
 ### 4.1 `/api/send`
 
@@ -716,7 +721,7 @@ x-umami-cache: <opaque>        # 首次请求没有
 - 多个站点匹配同一 hostname 时，创建时间最早的优先。
 - 域名索引缓存 60 秒；站点变更后主动失效。
 - 没有匹配时返回
-  `400 {"error":{"code":"400","message":"website not found"}}`。
+  `400 {"error":{"code":"400","message":"website not found"},"requestId":"..."}`。
 
 `x-umami-website-id` / `x-umami-hostname` 请求头仍然兼容，但服务端以 payload
 为准。
@@ -737,23 +742,87 @@ Content-Type: application/json
 ### 4.3 `/healthz`
 
 ```json
+{"ok": true}
+```
+
+存活端点只表示进程仍能响应 HTTP，不检查数据库或队列；服务器运行期间始终返回
+`200`，避免依赖短暂故障触发重启循环。端点无需认证，响应刻意保持最小；依赖状态请
+看 `/readyz`，写入计数器请看 `/metrics`。
+
+### 4.4 `/readyz`
+
+```json
 {
   "ok": true,
   "version": "v0.1.0",
   "uptimeSeconds": 42,
-  "database": "data.db",
-  "ingest": {
-    "queueDepth": 0,
-    "enqueued": 120,
-    "written": 120,
-    "batches": 2,
-    "failed": 0
+  "checks": {
+    "database": {"ok": true},
+    "schema": {"ok": true, "version": 2, "expectedVersion": 2},
+    "ingest": {
+      "ok": true,
+      "queueDepth": 0,
+      "queueSize": 8192,
+      "failed": 0,
+      "recentFailures": 0,
+      "recentFailureWindowSeconds": 60
+    }
   }
 }
 ```
 
-SQLite 正常时返回 `200`，否则返回 `503`。该端点无需认证，因此 `database` 只包含
-文件名，不包含完整路径。
+所有检查通过返回 `200`，任一失败返回 `503`。该端点供编排器使用，无需认证，但响应
+绝不会包含文件路径、配置值或原始错误字符串；详细信息只写入服务端日志。
+
+- `database`：SQLite ping；失败时为
+  `{"ok":false,"status":"database unavailable"}`。
+- `schema`：把已应用的 goose schema 版本与二进制内嵌的最新迁移比较；状态可能是
+  `migrations pending`、`database schema is newer than this binary` 或
+  `database unavailable`。
+- `ingest`：报告 `queueDepth` 与 `queueSize`、累计 `failed` 以及最近 60 秒内
+  观察到的 `recentFailures`。窗口内出现过写入失败时 `status` 为
+  `recent write failures`，队列达到上限时 `status` 为 `queue full`。即使之后
+  写入成功，窗口未结束前就绪状态仍为失败。
+
+存活探针使用 `/healthz`，就绪探针和容器健康检查使用 `/readyz`。
+
+### 4.5 `/metrics`
+
+Prometheus 文本输出格式（`text/plain; version=0.0.4`）。访问受保护：
+
+- 设置 `TRICKLE_METRICS_TOKEN` 后，发送 `Authorization: Bearer <token>`
+  （常量时间比较）。
+- 也接受已登录管理员会话 Cookie。
+- token 未设置时只接受管理员会话，不存在未认证的本机例外。
+- 未授权返回 `401` 与常规 JSON 错误结构（包含 `requestId`）；配置了 token 时
+  响应还带 `WWW-Authenticate: Bearer`。
+
+指标族：
+
+| 指标 | 类型 | 标签 | 含义 |
+|---|---|---|---|
+| `trickle_build_info` | gauge | `version` | 恒为 `1`，版本在标签中。 |
+| `trickle_uptime_seconds` | gauge | | 服务启动以来的秒数。 |
+| `trickle_ingest_queue_depth` | gauge | | 写入队列中等待的事件数。 |
+| `trickle_ingest_queue_capacity` | gauge | | 配置的队列容量。 |
+| `trickle_ingest_enqueued_total` | counter | | 进入写入队列的事件总数。 |
+| `trickle_ingest_written_total` | counter | | 已写入 SQLite 的事件总数。 |
+| `trickle_ingest_batches_total` | counter | | 成功的写入批次数。 |
+| `trickle_ingest_failed_total` | counter | | 失败的写入批次和 identify 更新次数。 |
+| `trickle_ingest_dropped_total` | counter | | 重试耗尽后被永久丢弃的事件数。 |
+| `trickle_ingest_retried_total` | counter | | 因瞬时存储错误重试的写入次数。 |
+| `trickle_ingest_recent_failures` | gauge | | 就绪窗口内观察到的写入失败次数。 |
+| `trickle_http_requests_total` | counter | `method`、`route`、`status` | HTTP 请求计数。 |
+| `trickle_http_request_duration_seconds` | histogram | `method`、`route` | HTTP 请求耗时。 |
+| `trickle_query_duration_seconds` | histogram | `query` | 分析查询端点耗时。 |
+| `trickle_geoip_upstream_requests_total` | counter | `provider` | 在线 GeoIP 查询尝试次数。 |
+| `trickle_geoip_upstream_errors_total` | counter | `provider` | 在线 GeoIP 查询失败次数。 |
+
+`route` 是 chi 路由模板（例如 `/api/websites/{websiteID}/stats`），始终不是原始
+路径，因此站点 ID 和资源文件名不会成为标签值。`query` 取值为 `stats`、
+`pageviews`、`metrics`、`events`、`sessions`、`session`、`realtime` 或
+`export`，耗时包含缓存查找与响应渲染。`provider` 取值为 `ipinfo` 或 `ipapi`；
+本地查询不计数。直方图桶范围 5 ms 到 10 s，另含 `+Inf`。
 
 ## 5. 缓存与性能
 
