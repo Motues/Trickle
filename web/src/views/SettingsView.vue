@@ -6,6 +6,7 @@ import ErrorState from '../components/ErrorState.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import ShareLinksSection from '../components/ShareLinksSection.vue'
+import FilterRulesSection from '../components/FilterRulesSection.vue'
 import { t } from '../i18n'
 import { copyText } from '../lib/clipboard'
 import { errorMessage } from '../lib/errors'
@@ -343,6 +344,8 @@ async function runDanger(): Promise<void> {
       </section>
 
       <ShareLinksSection :website-id="website.id" :timezone="timezone" />
+
+      <FilterRulesSection :website-id="website.id" />
 
       <section class="settings-section danger-zone">
         <header class="settings-head">

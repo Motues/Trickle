@@ -13,6 +13,7 @@ export const SITE_NAV: readonly SiteNavItem[] = [
   { name: 'overview', labelKey: 'nav.overview', path: '' },
   { name: 'realtime', labelKey: 'nav.realtime', path: '/realtime' },
   { name: 'vitals', labelKey: 'nav.vitals', path: '/vitals' },
+  { name: 'errors', labelKey: 'nav.errors', path: '/errors' },
   { name: 'events', labelKey: 'nav.events', path: '/events' },
   { name: 'sessions', labelKey: 'nav.sessions', path: '/sessions' },
   { name: 'settings', labelKey: 'nav.settings', path: '/settings' },
@@ -23,6 +24,7 @@ export function usesDateRange(name: RouteName): boolean {
   return (
     name === 'overview' ||
     name === 'vitals' ||
+    name === 'errors' ||
     name === 'events' ||
     name === 'sessions' ||
     name === 'settings'

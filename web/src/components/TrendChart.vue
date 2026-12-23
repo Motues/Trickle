@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { SeriesPoint } from '../api/types'
+import type { Annotation, SeriesPoint } from '../api/types'
 import { t } from '../i18n'
 import { formatBucketLabel, formatCompact, formatNumber } from '../lib/format'
 import type { Granularity } from '../lib/format'
@@ -11,8 +11,12 @@ const props = withDefaults(
     granularity: Granularity
     timezone: string
     height?: number
+    /** Previous equal-length period, aligned bucket by bucket with points. */
+    comparison?: SeriesPoint[]
+    /** Timeline annotations to mark on the chart. */
+    annotations?: Annotation[]
   }>(),
-  { height: 300 },
+  { height: 300, comparison: () => [], annotations: () => [] },
 )
 
 /** SVG padding: room for the y axis labels and the x axis labels. */
@@ -57,14 +61,17 @@ onBeforeUnmount(() => {
 const count = computed(() => props.points.length)
 
 /** A bucket series of only zeros is treated as "no data" rather than plotted. */
-const hasData = computed(() =>
-  props.points.some((point) => point.pageviews > 0 || point.sessions > 0),
+const hasData = computed(
+  () =>
+    props.points.some((point) => point.pageviews > 0 || point.sessions > 0) ||
+    props.comparison.some((point) => point.pageviews > 0 || point.sessions > 0),
 )
 
 /** Rounds the y axis up to a "nice" step so grid labels stay readable. */
 const scale = computed(() => {
   let rawMax = 0
   for (const point of props.points) rawMax = Math.max(rawMax, point.pageviews, point.sessions)
+  for (const point of props.comparison) rawMax = Math.max(rawMax, point.pageviews, point.sessions)
   const safeMax = Math.max(rawMax, 1)
   const rough = safeMax / 4
   const magnitude = Math.pow(10, Math.floor(Math.log10(rough)))
@@ -119,6 +126,61 @@ const plot = computed(() => {
   }
 })
 
+/** Bucket-center x for index in the current series. */
+function centerX(index: number): number {
+  return plot.value.x(index) + plot.value.barWidth / 2
+}
+
+const hasComparison = computed(() =>
+  props.comparison.some((point) => point.pageviews > 0 || point.sessions > 0),
+)
+
+/** Polyline paths for the previous period, aligned by bucket index. */
+const compareGeometry = computed(() => {
+  if (!hasComparison.value || props.points.length === 0) return null
+  const total = Math.min(props.points.length, props.comparison.length)
+  if (total === 0) return null
+  const views: string[] = []
+  const sessions: string[] = []
+  for (let index = 0; index < total; index++) {
+    const point = props.comparison[index]
+    const x = centerX(index)
+    views.push(
+      `${index === 0 ? 'M' : 'L'}${x.toFixed(1)} ${plot.value.y(point.pageviews).toFixed(1)}`,
+    )
+    sessions.push(
+      `${index === 0 ? 'M' : 'L'}${x.toFixed(1)} ${plot.value.y(Math.min(point.sessions, point.pageviews)).toFixed(1)}`,
+    )
+  }
+  return { views: views.join(' '), sessions: sessions.join(' ') }
+})
+
+/** Resolves each annotation to the bucket that contains its timestamp. */
+const annotationMarkers = computed(() => {
+  const points = props.points
+  const annotations = props.annotations ?? []
+  if (points.length === 0 || annotations.length === 0) return []
+  const markers: { id: string; x: number; category: string; title: string; label: string }[] = []
+  for (const annotation of annotations) {
+    if (annotation.at < points[0].t) continue
+    let low = 0
+    let high = points.length - 1
+    while (low < high) {
+      const mid = Math.floor((low + high + 1) / 2)
+      if (points[mid].t <= annotation.at) low = mid
+      else high = mid - 1
+    }
+    markers.push({
+      id: annotation.id,
+      x: centerX(low),
+      category: annotation.category,
+      title: annotation.title,
+      label: annotation.title,
+    })
+  }
+  return markers
+})
+
 const labels = computed(() => {
   const total = count.value
   if (total === 0) return []
@@ -144,6 +206,11 @@ const labels = computed(() => {
 const hoverPoint = computed<SeriesPoint | null>(() => {
   if (hoverIndex.value === null) return null
   return props.points[hoverIndex.value] ?? null
+})
+
+const hoverComparison = computed<SeriesPoint | null>(() => {
+  if (hoverIndex.value === null || !hasComparison.value) return null
+  return props.comparison[hoverIndex.value] ?? null
 })
 
 const hoverX = computed(() =>
@@ -266,6 +333,30 @@ function clearHover(): void {
         </template>
       </g>
 
+      <g v-if="compareGeometry" class="chart-compare" aria-hidden="true">
+        <path class="chart-compare-line chart-compare-views" :d="compareGeometry.views" />
+        <path class="chart-compare-line chart-compare-sessions" :d="compareGeometry.sessions" />
+      </g>
+
+      <g v-if="annotationMarkers.length" class="chart-annotations">
+        <g
+          v-for="marker in annotationMarkers"
+          :key="marker.id"
+          class="chart-annotation"
+          :data-category="marker.category"
+        >
+          <title>{{ t('annotations.chartLabel', { title: marker.title }) }}</title>
+          <line
+            class="chart-annotation-line"
+            :x1="marker.x"
+            :x2="marker.x"
+            :y1="PAD.top"
+            :y2="plot.baseY"
+          />
+          <circle class="chart-annotation-dot" :cx="marker.x" :cy="PAD.top" r="3.5" />
+        </g>
+      </g>
+
       <g class="chart-axis">
         <text
           v-for="label in labels"
@@ -297,6 +388,18 @@ function clearHover(): void {
         <span>{{ t('components.metric.pageviews') }}</span>
         <strong class="num">{{ formatNumber(hoverPoint.pageviews) }}</strong>
       </p>
+      <template v-if="hoverComparison">
+        <p class="chart-tooltip-row">
+          <span class="chart-swatch chart-swatch-compare-session" aria-hidden="true" />
+          <span>{{ t('components.chart.previousVisitors') }}</span>
+          <strong class="num">{{ formatNumber(hoverComparison.sessions) }}</strong>
+        </p>
+        <p class="chart-tooltip-row">
+          <span class="chart-swatch chart-swatch-compare-pv" aria-hidden="true" />
+          <span>{{ t('components.chart.previousPageviews') }}</span>
+          <strong class="num">{{ formatNumber(hoverComparison.pageviews) }}</strong>
+        </p>
+      </template>
     </div>
 
     <div v-if="hasData" class="chart-legend" aria-hidden="true">
@@ -308,6 +411,16 @@ function clearHover(): void {
         <span class="legend-swatch legend-pv" />
         {{ t('components.metric.pageviews') }}
       </span>
+      <template v-if="hasComparison">
+        <span class="legend-item">
+          <span class="legend-swatch legend-compare-session" />
+          {{ t('components.chart.previousVisitors') }}
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch legend-compare-pv" />
+          {{ t('components.chart.previousPageviews') }}
+        </span>
+      </template>
     </div>
   </div>
 </template>

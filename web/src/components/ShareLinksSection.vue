@@ -31,7 +31,7 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 let loadSeq = 0
 
-const form = reactive({ name: '', expiresAt: '', password: '' })
+const form = reactive({ name: '', expiresAt: '', password: '', includeAnnotations: false })
 const filterDraft = reactive<{ field: FilterField; op: FilterOp; value: string }>({
   field: 'path',
   op: 'eq',
@@ -136,6 +136,7 @@ function resetCreateForm(): void {
   form.name = ''
   form.expiresAt = ''
   form.password = ''
+  form.includeAnnotations = false
   filterDraft.field = 'path'
   filterDraft.op = 'eq'
   filterDraft.value = ''
@@ -173,6 +174,7 @@ async function create(): Promise<void> {
     const created = await api.createShare(props.websiteId, {
       name,
       filters: draftFilters.value.map(shareFilterParam),
+      includeAnnotations: form.includeAnnotations,
       ...(expiresAt !== null ? { expiresAt } : {}),
       ...(form.password ? { password: form.password } : {}),
     })
@@ -250,6 +252,24 @@ async function confirmAction(): Promise<void> {
     toast.error(
       errorMessage(error, action.kind === 'rotate' ? 'share.rotateFailed' : 'share.revokeFailed'),
     )
+  } finally {
+    actionBusy.value = false
+    actionBusyId = null
+  }
+}
+
+async function toggleAnnotations(link: ShareLink): Promise<void> {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  actionBusyId = link.id
+  try {
+    const updated = await api.updateShare(props.websiteId, link.id, {
+      includeAnnotations: !link.includeAnnotations,
+    })
+    links.value = links.value.map((item) => (item.id === updated.id ? updated : item))
+    toast.success(t('share.annotationsUpdated'))
+  } catch (error) {
+    toast.error(errorMessage(error, 'share.list.annotationsToggleFailed'))
   } finally {
     actionBusy.value = false
     actionBusyId = null
@@ -373,6 +393,14 @@ onMounted(() => {
             :disabled="creating"
           />
           <span class="field-hint">{{ t('share.form.passwordHint') }}</span>
+        </label>
+
+        <label class="field share-field-wide checkbox-field">
+          <input v-model="form.includeAnnotations" type="checkbox" :disabled="creating" />
+          <span>
+            <span class="field-label">{{ t('share.form.includeAnnotations') }}</span>
+            <span class="field-hint">{{ t('share.form.includeAnnotationsHint') }}</span>
+          </span>
         </label>
 
         <div class="field share-field-wide">
@@ -519,6 +547,29 @@ onMounted(() => {
                   </li>
                 </ul>
                 <span v-else class="muted small">{{ t('share.list.allTraffic') }}</span>
+              </div>
+
+              <div class="share-item-row">
+                <span class="field-label">{{ t('share.list.annotations') }}</span>
+                <span class="badge" :class="{ 'badge-muted': !link.includeAnnotations }">
+                  {{
+                    link.includeAnnotations
+                      ? t('share.list.annotationsOn')
+                      : t('share.list.annotationsOff')
+                  }}
+                </span>
+                <button
+                  class="btn btn-sm btn-ghost"
+                  type="button"
+                  :disabled="statusOf(link) === 'revoked' || actionBusy"
+                  @click="toggleAnnotations(link)"
+                >
+                  {{
+                    link.includeAnnotations
+                      ? t('share.list.hideAnnotations')
+                      : t('share.list.showAnnotations')
+                  }}
+                </button>
               </div>
 
               <div class="share-item-meta">

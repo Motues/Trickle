@@ -54,13 +54,15 @@ export const siteSettingsZh = {
   'siteSettings.danger.reset.suffix': '」的全部事件与会话数据。',
   'siteSettings.danger.reset.note': '站点配置和跟踪代码保持有效，但历史统计无法恢复。',
   'siteSettings.danger.delete.title': '删除站点',
-  'siteSettings.danger.delete.hint': '站点将被软删除，数据保留 30 天后物理清除。',
+  'siteSettings.danger.delete.hint':
+    '站点会移入回收站，事件和会话会保留，可在回收站恢复或彻底删除。',
   'siteSettings.danger.delete.action': '删除站点',
   'siteSettings.danger.delete.confirm': '确认删除',
   'siteSettings.danger.delete.success': '站点已删除',
   'siteSettings.danger.delete.failed': '删除失败',
   'siteSettings.danger.delete.prefix': '确定要删除站点「',
   'siteSettings.danger.delete.suffix': '」吗？',
-  'siteSettings.danger.delete.note': '删除后该站点会从列表中移除，数据保留 30 天后物理清除。',
+  'siteSettings.danger.delete.note':
+    '删除后该站点会离开列表并进入回收站，改变主意时可在回收站恢复。',
   'siteSettings.working': '处理中…',
 }

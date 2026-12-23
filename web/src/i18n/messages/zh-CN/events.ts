@@ -46,4 +46,10 @@ export const eventsZh = {
   'events.typeOther': '类型 {type}',
   'events.drawerFootnote': '事件 #{id} · 站点 {site} · 采集时间 {time}',
   'events.loadFailed': '事件加载失败',
+  'events.properties.title': '「{event}」的属性分布',
+  'events.properties.usage': '{count} 次 · {visitors} 位访客',
+  'events.properties.filterAria': '按 {key} = {value} 筛选',
+  'events.properties.emptyTitle': '没有自定义属性',
+  'events.properties.emptyDescription': '当前时间范围内，该事件名没有属性值。',
+  'events.properties.loadFailed': '事件属性加载失败',
 }

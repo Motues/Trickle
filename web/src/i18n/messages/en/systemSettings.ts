@@ -35,6 +35,11 @@ export const systemSettingsEn = {
     'Calls IPinfo over HTTPS. The free Lite plan returns countries only; regions and cities need a token with geolocation access.',
   'systemSettings.provider.ipapiHint':
     'Calls ip-api.com over HTTP and returns Chinese region and city names. The free tier allows about 45 requests/minute; requests beyond that fall back to the local database.',
+  'systemSettings.provider.insecureTitle': 'Plaintext HTTP warning',
+  'systemSettings.provider.insecureText':
+    'ip-api.com is called over unencrypted HTTP. Your outbound network and any intermediary can observe visitor IPs and lookup results. Confirm below to enable it, or choose IPinfo (HTTPS) instead.',
+  'systemSettings.provider.allowInsecureLabel':
+    'I understand this privacy risk and want to enable ip-api.com over plaintext HTTP',
   'systemSettings.provider.localHint':
     'Prefers the local database. Download or upload a city database under "Local city database" to get regions and cities, or mount one with TRICKLE_GEOIP_DB.',
   'systemSettings.provider.tokenMissing': 'Not configured',
@@ -42,7 +47,7 @@ export const systemSettingsEn = {
   'systemSettings.provider.tokenPlaceholder': 'Paste a token; leave empty to keep the current one',
   'systemSettings.provider.tokenCurrentPrefix': 'Current: ',
   'systemSettings.provider.tokenCurrentSuffix':
-    '. The token is stored only in the server database and is never echoed back by the API.',
+    '. The token is stored unencrypted in the server SQLite database (app_setting) and is never echoed back by the API; backups include it, so protect the database and backups.',
   'systemSettings.provider.saving': 'Saving…',
   'systemSettings.provider.save': 'Save settings',
   'systemSettings.provider.clearingToken': 'Clearing…',
@@ -51,7 +56,7 @@ export const systemSettingsEn = {
   'systemSettings.provider.clearTokenFailed': 'Could not clear the token',
   'systemSettings.provider.privacyTitle': 'Privacy notice',
   'systemSettings.provider.privacyText':
-    'With IPinfo or ip-api enabled, visitor IPs are sent to that third party with each lookup. Results are cached in memory by IP and the raw IP is never written to the database. Keep "Local database" for privacy-sensitive or intranet deployments.',
+    'With IPinfo or ip-api enabled, visitor IPs are sent to that third party with each lookup. Results are cached in memory by IP and the raw IP is never written to the database. Provider tokens are persisted in the SQLite database, so anyone with access to data.db or its backups can read them. Keep "Local database" for privacy-sensitive or intranet deployments.',
 
   'systemSettings.localSource.managed': 'Managed city database',
   'systemSettings.localSource.embedded': 'Built-in DB-IP country database',

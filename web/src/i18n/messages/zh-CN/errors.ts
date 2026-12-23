@@ -2,6 +2,7 @@ export const errorsZh = {
   'errors.network': '无法连接服务器，请确认 Trickle 服务正在运行。',
   'errors.invalidResponse': '服务器返回了无法解析的响应。',
   'errors.uploadCanceled': '上传已取消',
+  'errors.timeout': '请求超时，请稍后重试',
   'errors.httpStatus': '请求失败（HTTP {status}）',
   'errors.fallback': '操作失败，请稍后重试',
   'errors.unauthorized': '登录状态已失效，请重新登录',

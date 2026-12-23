@@ -16,6 +16,11 @@ import { dateRangeZh } from './zh-CN/dateRange'
 import { errorsZh } from './zh-CN/errors'
 import { formatZh } from './zh-CN/format'
 import { shareZh } from './zh-CN/share'
+import { segmentsZh } from './zh-CN/segments'
+import { annotationsZh } from './zh-CN/annotations'
+import { webhooksZh } from './zh-CN/webhooks'
+import { errorsViewZh } from './zh-CN/errorsView'
+import { filterRulesZh } from './zh-CN/filterRules'
 
 import { commonEn } from './en/common'
 import { authEn } from './en/auth'
@@ -35,6 +40,11 @@ import { dateRangeEn } from './en/dateRange'
 import { errorsEn } from './en/errors'
 import { formatEn } from './en/format'
 import { shareEn } from './en/share'
+import { segmentsEn } from './en/segments'
+import { annotationsEn } from './en/annotations'
+import { webhooksEn } from './en/webhooks'
+import { errorsViewEn } from './en/errorsView'
+import { filterRulesEn } from './en/filterRules'
 
 /**
  * The Simplified Chinese catalog is the source of truth: every other locale is
@@ -60,6 +70,11 @@ export const zhCN = {
   ...errorsZh,
   ...formatZh,
   ...shareZh,
+  ...segmentsZh,
+  ...annotationsZh,
+  ...webhooksZh,
+  ...errorsViewZh,
+  ...filterRulesZh,
 }
 
 export type MessageKey = keyof typeof zhCN
@@ -83,4 +98,9 @@ export const en: Record<MessageKey, string> = {
   ...errorsEn,
   ...formatEn,
   ...shareEn,
+  ...segmentsEn,
+  ...annotationsEn,
+  ...webhooksEn,
+  ...errorsViewEn,
+  ...filterRulesEn,
 }

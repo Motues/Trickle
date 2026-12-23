@@ -8,6 +8,7 @@ export const formatEn = {
   'format.regionHK': 'Hong Kong, China',
   'format.regionMO': 'Macao, China',
   'metrics.path': 'Pages',
+  'metrics.customProperty': 'Property',
   'metrics.referrer': 'Referrers',
   'metrics.browser': 'Browsers',
   'metrics.os': 'Operating systems',

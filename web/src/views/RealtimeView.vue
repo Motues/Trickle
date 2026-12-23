@@ -9,9 +9,12 @@ import { t } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import { formatNumber, formatTime } from '../lib/format'
+import { createPoller } from '../lib/polling'
+import { openRealtimeStream } from '../lib/realtime-stream'
 import { useSite } from '../lib/useSite'
 
 const POLL_INTERVAL = 5000
+const MAX_BACKOFF = 30_000
 
 const { id, timezone, detailError } = useSite()
 
@@ -22,50 +25,110 @@ const updatedAt = ref(0)
 const paused = ref(false)
 const nowTick = ref(Date.now())
 
-let pollTimer: number | null = null
 let clockTimer: number | null = null
+let started = false
+let streamActive = false
+let stopStream: (() => void) | null = null
+let pollingActive = false
 
-async function load(silent = false): Promise<void> {
+function applyRealtime(result: RealtimeResponse): void {
+  data.value = result
+  updatedAt.value = Date.now()
+  error.value = null
+  loading.value = false
+  nowTick.value = Date.now()
+}
+
+async function load(signal: AbortSignal): Promise<void> {
   const siteId = id.value
   if (!siteId) return
-  if (!silent) loading.value = true
   try {
-    data.value = await api.realtime(siteId, 5)
+    const result = await api.realtime(siteId, 5, signal)
+    if (signal.aborted) return
+    data.value = result
     updatedAt.value = Date.now()
     error.value = null
-  } catch (err) {
-    error.value = errorMessage(err, 'realtime.loadFailed')
   } finally {
     loading.value = false
     nowTick.value = Date.now()
   }
 }
 
-function stopPolling(): void {
-  if (pollTimer !== null) {
-    window.clearInterval(pollTimer)
-    pollTimer = null
+const poller = createPoller({
+  intervalMs: POLL_INTERVAL,
+  maxBackoffMs: MAX_BACKOFF,
+  run: load,
+  onError: (err) => {
+    error.value = errorMessage(err, 'realtime.loadFailed')
+    nowTick.value = Date.now()
+  },
+})
+
+function startPolling(): void {
+  if (pollingActive) return
+  pollingActive = true
+  poller.start()
+  if (document.visibilityState !== 'visible') {
+    paused.value = true
+    poller.pause()
   }
 }
 
-function startPolling(): void {
-  stopPolling()
-  paused.value = document.visibilityState !== 'visible'
-  if (paused.value) return
-  pollTimer = window.setInterval(() => {
-    void load(true)
-  }, POLL_INTERVAL)
+function closeStream(): void {
+  stopStream?.()
+  stopStream = null
+  streamActive = false
+}
+
+function openStream(): void {
+  const siteId = id.value
+  if (!siteId || streamActive) return
+  streamActive = true
+  paused.value = false
+  stopStream = openRealtimeStream(
+    `/api/websites/${encodeURIComponent(siteId)}/realtime/stream?minutes=5`,
+    {
+      onData: (payload) => applyRealtime(payload as RealtimeResponse),
+      onFallback: () => {
+        stopStream = null
+        streamActive = false
+        startPolling()
+      },
+    },
+  )
+}
+
+function retryNow(): void {
+  if (!data.value) loading.value = true
+  if (pollingActive) {
+    void poller.refresh()
+    return
+  }
+  closeStream()
+  if (document.visibilityState === 'visible') openStream()
 }
 
 function onVisibilityChange(): void {
   if (document.visibilityState === 'visible') {
     paused.value = false
-    void load(true)
-    startPolling()
+    if (pollingActive) {
+      poller.resume()
+      return
+    }
+    if (!started) {
+      started = true
+      openStream()
+      return
+    }
+    if (!streamActive) openStream()
     return
   }
-  stopPolling()
   paused.value = true
+  if (pollingActive) {
+    poller.pause()
+    return
+  }
+  closeStream()
 }
 
 const updatedRelative = computed(() => {
@@ -81,8 +144,9 @@ const updatedClock = computed(() =>
 )
 
 onMounted(() => {
-  void load()
-  startPolling()
+  started = true
+  if (document.visibilityState === 'visible') openStream()
+  else paused.value = true
   clockTimer = window.setInterval(() => {
     nowTick.value = Date.now()
   }, 1000)
@@ -90,7 +154,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  stopPolling()
+  closeStream()
+  poller.stop()
   if (clockTimer !== null) {
     window.clearInterval(clockTimer)
     clockTimer = null
@@ -105,7 +170,7 @@ onBeforeUnmount(() => {
       v-if="detailError && !data && error"
       :title="t('sites.loadTitle')"
       :message="detailError"
-      @retry="load()"
+      @retry="retryNow"
     />
 
     <template v-else>
@@ -125,10 +190,10 @@ onBeforeUnmount(() => {
         <div>
           <p class="notice-title">{{ t('realtime.refreshFailed') }}</p>
           <p class="notice-text">
-            {{ error }}{{ paused ? t('realtime.retryWhenVisible') : t('realtime.retryEvery5s') }}
+            {{ error }}{{ paused ? t('realtime.retryWhenVisible') : t('realtime.retryAutomatic') }}
           </p>
         </div>
-        <button class="btn btn-sm" type="button" @click="load()">
+        <button class="btn btn-sm" type="button" @click="retryNow">
           {{ t('realtime.retryNow') }}
         </button>
       </div>

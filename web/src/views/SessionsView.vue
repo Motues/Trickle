@@ -26,6 +26,7 @@ const searchInput = ref('')
 const appliedSearch = ref('')
 const page = ref(1)
 const pageSize = ref(20)
+const cursors = ref<string[]>([])
 const rows = ref<SessionRow[]>([])
 const total = ref(0)
 const loading = ref(true)
@@ -48,6 +49,7 @@ function applySearch(): void {
   }
   appliedSearch.value = searchInput.value.trim()
   page.value = 1
+  cursors.value = []
   void load()
 }
 
@@ -68,17 +70,20 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   const range = currentRange.value
+  const cursor = page.value > 1 ? cursors.value[page.value - 1] || undefined : undefined
   try {
     const response = await api.sessions(siteId, {
       startAt: range.startAt,
       endAt: range.endAt,
       page: page.value,
       pageSize: pageSize.value,
+      cursor,
       search: appliedSearch.value || undefined,
     })
     if (current !== requestId) return
     rows.value = response.data
     total.value = response.total
+    cursors.value[page.value] = response.nextCursor ?? ''
     const lastPage = Math.max(1, Math.ceil(response.total / pageSize.value))
     if (page.value > lastPage) {
       page.value = lastPage
@@ -99,6 +104,7 @@ function gotoPage(value: number): void {
 function changePageSize(value: number): void {
   pageSize.value = value
   page.value = 1
+  cursors.value = []
   void load()
 }
 
@@ -206,11 +212,13 @@ const sessionMeta = computed(() => {
 watch(searchInput, scheduleSearch)
 watch(currentRange, () => {
   page.value = 1
+  cursors.value = []
   void load()
 })
 watch(id, (value) => {
   if (value) {
     page.value = 1
+    cursors.value = []
     void load()
   }
 })

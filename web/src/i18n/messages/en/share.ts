@@ -12,6 +12,9 @@ export const shareEn = {
   'share.form.passwordPlaceholder': 'At least 8 characters',
   'share.form.passwordHint':
     'Visitors unlock with this password for one hour. Leave empty for a public link.',
+  'share.form.includeAnnotations': 'Show event annotations',
+  'share.form.includeAnnotationsHint':
+    'Public shares hide annotations by default; when enabled, only annotations in the selected range are shown.',
   'share.form.filters': 'Fixed filters (optional)',
   'share.form.filtersHint':
     'Up to 10 conditions, applied to every public query. Visitors cannot remove or widen them.',
@@ -44,6 +47,7 @@ export const shareEn = {
   'share.revoked': 'Share link revoked',
   'share.rotateFailed': 'Failed to rotate share link',
   'share.revokeFailed': 'Failed to revoke share link',
+  'share.annotationsUpdated': 'Annotation visibility updated',
   'share.oneTime.title': 'Copy this link now',
   'share.oneTime.hint':
     'For security the full URL is shown only once. If you lose it, rotate the link to get a new URL; the old URL stops working immediately.',
@@ -60,6 +64,12 @@ export const shareEn = {
   'share.list.neverUsed': 'Never used',
   'share.list.password': 'Password',
   'share.list.allTraffic': 'All traffic',
+  'share.list.annotations': 'Annotations',
+  'share.list.annotationsOn': 'Shown',
+  'share.list.annotationsOff': 'Hidden',
+  'share.list.showAnnotations': 'Show annotations',
+  'share.list.hideAnnotations': 'Hide annotations',
+  'share.list.annotationsToggleFailed': 'Failed to update annotation visibility',
   'share.list.rotate': 'Rotate',
   'share.list.revoke': 'Revoke',
   'share.status.active': 'Active',
@@ -99,4 +109,5 @@ export const shareEn = {
   'share.public.emptyDescription':
     'The website has no pageviews in the selected time range or fixed filters.',
   'share.public.filtersLabel': 'Fixed filters',
+  'share.public.annotationsLabel': 'Event annotations',
 }

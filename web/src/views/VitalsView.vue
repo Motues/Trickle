@@ -13,6 +13,7 @@ import type {
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import FilterChips from '../components/FilterChips.vue'
+import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { formatNumber } from '../lib/format'
@@ -180,6 +181,11 @@ function clearFilters(): void {
   void load()
 }
 
+function applySegment(next: Filter[]): void {
+  filters.value = [...next]
+  void load()
+}
+
 function sampleTitle(samples: number): string | undefined {
   return isSmallSample(samples)
     ? t('vitals.smallSampleHint', { min: SMALL_SAMPLE_THRESHOLD })
@@ -221,6 +227,7 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
+      <SegmentBar :website-id="id" :filters="filters" @apply="applySegment" />
       <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
 
       <div v-if="state.error && state.data" class="notice notice-warn" role="alert">

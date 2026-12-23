@@ -16,6 +16,7 @@ import ErrorState from '../components/ErrorState.vue'
 import FileDrop from '../components/FileDrop.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import SelectMenu from '../components/SelectMenu.vue'
+import WebhooksSection from '../components/WebhooksSection.vue'
 import { localeTag, t } from '../i18n'
 import type { MessageKey } from '../i18n'
 import { copyText } from '../lib/clipboard'
@@ -88,6 +89,11 @@ const SECTIONS: readonly { id: SettingsSection; labelKey: MessageKey; hintKey: M
     labelKey: 'apiTokens.title',
     hintKey: 'apiTokens.sections.hint',
   },
+  {
+    id: 'webhooks',
+    labelKey: 'webhooks.title',
+    hintKey: 'webhooks.sectionHint',
+  },
 ]
 
 const section = computed<SettingsSection>(
@@ -98,9 +104,10 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const settings = ref<GeoIPSettings | null>(null)
 
-const form = reactive<{ provider: GeoIPProvider; token: string }>({
+const form = reactive<{ provider: GeoIPProvider; token: string; allowInsecure: boolean }>({
   provider: 'local',
   token: '',
+  allowInsecure: false,
 })
 const saving = ref(false)
 const saveError = ref<string | null>(null)
@@ -146,7 +153,11 @@ const storageBusy = ref(false)
 const dirty = computed(() => {
   const current = settings.value
   if (!current) return false
-  return form.provider !== current.provider || form.token.trim() !== ''
+  return (
+    form.provider !== current.provider ||
+    form.token.trim() !== '' ||
+    form.allowInsecure !== current.allowInsecure
+  )
 })
 
 const providerLabel = computed(() => {
@@ -444,6 +455,7 @@ function applySettings(loaded: GeoIPSettings): void {
   settings.value = loaded
   form.provider = loaded.provider
   form.token = ''
+  form.allowInsecure = loaded.allowInsecure
   testResult.value = null
 }
 
@@ -455,6 +467,7 @@ async function save(): Promise<void> {
     const updated = await api.updateGeoipSettings({
       provider: form.provider,
       token: form.token.trim() || undefined,
+      allowInsecure: form.allowInsecure,
     })
     applySettings(updated)
     toast.success(t('systemSettings.toast.settingsSaved'))
@@ -1098,8 +1111,27 @@ onBeforeUnmount(() => {
 
               <p v-if="saveError" class="form-error" role="alert">{{ saveError }}</p>
 
+              <template v-if="form.provider === 'ipapi'">
+                <div class="notice notice-warn settings-notice">
+                  <div>
+                    <p class="notice-title">{{ t('systemSettings.provider.insecureTitle') }}</p>
+                    <p class="notice-text">{{ t('systemSettings.provider.insecureText') }}</p>
+                  </div>
+                </div>
+                <label class="field checkbox-field">
+                  <input v-model="form.allowInsecure" type="checkbox" />
+                  <span class="field-hint">{{
+                    t('systemSettings.provider.allowInsecureLabel')
+                  }}</span>
+                </label>
+              </template>
+
               <div class="form-actions">
-                <button class="btn btn-primary" type="submit" :disabled="saving || !dirty">
+                <button
+                  class="btn btn-primary"
+                  type="submit"
+                  :disabled="saving || !dirty || (form.provider === 'ipapi' && !form.allowInsecure)"
+                >
                   {{
                     saving ? t('systemSettings.provider.saving') : t('systemSettings.provider.save')
                   }}
@@ -1777,6 +1809,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </section>
+
+        <WebhooksSection v-show="section === 'webhooks'" />
       </div>
 
       <nav class="settings-toc" :aria-label="t('systemSettings.toc.aria')">

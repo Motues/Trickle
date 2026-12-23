@@ -1,5 +1,6 @@
 export const shellEn = {
   'nav.overview': 'Overview',
+  'nav.errors': 'Errors',
   'nav.realtime': 'Realtime',
   'nav.events': 'Events',
   'nav.sessions': 'Sessions',

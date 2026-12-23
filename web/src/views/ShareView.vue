@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ApiError, api } from '../api/client'
 import type {
+  Annotation,
   FilterOp,
   MetricType,
   MetricValue,
@@ -19,10 +20,17 @@ import MetricList from '../components/MetricList.vue'
 import ThemeToggle from '../components/ThemeToggle.vue'
 import TrendChart from '../components/TrendChart.vue'
 import { t } from '../i18n'
+import { annotationCategoryLabel } from '../lib/annotations'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
 import type { Delta } from '../lib/format'
-import { computeDelta, formatDuration, formatNumber, formatRatio } from '../lib/format'
+import {
+  computeDelta,
+  formatDateTime,
+  formatDuration,
+  formatNumber,
+  formatRatio,
+} from '../lib/format'
 import { filterFieldLabel, overviewMetrics } from '../lib/metrics'
 import { currentRange, setRangeTimezone } from '../lib/range'
 import { parseShareFilters, sharePublicErrorKind } from '../lib/share'
@@ -80,6 +88,8 @@ const seriesState = reactive<Loadable<PageviewsResponse>>({
   data: null,
 })
 const metricStates = reactive<Record<string, MetricState>>({})
+const annotations = ref<Annotation[]>([])
+const annotationsError = ref<string | null>(null)
 
 let metaSeq = 0
 let dataSeq = 0
@@ -120,6 +130,8 @@ function resetData(): void {
   seriesState.error = null
   seriesState.data = null
   for (const key of Object.keys(metricStates)) delete metricStates[key]
+  annotations.value = []
+  annotationsError.value = null
 }
 
 /** Switches to the password/error state for share-level failures. */
@@ -204,9 +216,12 @@ async function loadData(): Promise<void> {
   )
   const seriesPromise = api.sharePageviews(
     props.token,
-    { startAt: range.startAt, endAt: range.endAt },
+    { startAt: range.startAt, endAt: range.endAt, compare: true },
     grantValue,
   )
+  const annotationsPromise = currentMeta.includeAnnotations
+    ? api.shareAnnotations(props.token, { startAt: range.startAt, endAt: range.endAt }, grantValue)
+    : Promise.resolve<Annotation[]>([])
   const metricPromises = metrics.map(async (metric) => {
     const state = metricState(metric.type)
     try {
@@ -245,6 +260,13 @@ async function loadData(): Promise<void> {
   }
 
   await Promise.all(metricPromises)
+
+  try {
+    const result = await annotationsPromise
+    if (seq === dataSeq) annotations.value = result
+  } catch (error) {
+    if (!fail(error)) annotationsError.value = errorMessage(error, 'annotations.loadFailed')
+  }
 }
 
 async function unlock(): Promise<void> {
@@ -492,7 +514,31 @@ onBeforeUnmount(() => {
               :granularity="seriesState.data?.unit ?? 'hour'"
               :timezone="meta.timezone"
               :height="300"
+              :comparison="seriesState.data?.comparison?.series ?? []"
+              :annotations="annotations"
             />
+          </section>
+
+          <section v-if="meta.includeAnnotations && annotations.length" class="share-annotations">
+            <div class="section-head">
+              <h2 class="section-title">{{ t('share.public.annotationsLabel') }}</h2>
+            </div>
+            <ul class="annotation-list">
+              <li v-for="annotation in annotations" :key="annotation.id" class="annotation-item">
+                <div class="annotation-main">
+                  <span class="annotation-category" :data-category="annotation.category">
+                    {{ annotationCategoryLabel(annotation.category) }}
+                  </span>
+                  <strong class="annotation-title">{{ annotation.title }}</strong>
+                  <span class="annotation-time num">
+                    {{ formatDateTime(annotation.at, meta.timezone) }}
+                  </span>
+                </div>
+                <p v-if="annotation.description" class="annotation-desc">
+                  {{ annotation.description }}
+                </p>
+              </li>
+            </ul>
           </section>
 
           <section

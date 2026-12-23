@@ -5,6 +5,7 @@ export const overviewEn = {
   'overview.kpi.bounceRate': 'Bounce rate',
   'overview.kpi.avgDuration': 'Average visit time',
   'overview.kpiAria': 'Key metrics',
+  'overview.trend.title': 'Traffic trend',
   'overview.empty.title': 'No data in the selected time range',
   'overview.empty.description':
     'Make sure the tracking code is installed on your website, or switch to another time range.',

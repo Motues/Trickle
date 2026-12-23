@@ -1,5 +1,6 @@
 export const shellZh = {
   'nav.overview': '概览',
+  'nav.errors': '错误',
   'nav.realtime': '实时',
   'nav.events': '事件',
   'nav.sessions': '会话',

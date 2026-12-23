@@ -5,6 +5,7 @@ export const overviewZh = {
   'overview.kpi.bounceRate': '跳出率',
   'overview.kpi.avgDuration': '平均停留时长',
   'overview.kpiAria': '关键指标',
+  'overview.trend.title': '访问趋势',
   'overview.empty.title': '所选时间范围内还没有数据',
   'overview.empty.description': '请确认跟踪代码已安装到站点页面，或切换到其他时间范围。',
   'overview.empty.viewSnippet': '查看跟踪代码',

@@ -7,6 +7,7 @@ export type RouteName =
   | 'overview'
   | 'realtime'
   | 'vitals'
+  | 'errors'
   | 'events'
   | 'sessions'
   | 'settings'
@@ -22,10 +23,24 @@ export interface RouteLocation {
   params: Readonly<Record<string, string>>
 }
 
-const SITE_SECTIONS: readonly RouteName[] = ['realtime', 'vitals', 'events', 'sessions', 'settings']
+const SITE_SECTIONS: readonly RouteName[] = [
+  'realtime',
+  'vitals',
+  'errors',
+  'events',
+  'sessions',
+  'settings',
+]
 
 /** The instance settings page is split into one address per section. */
-export const SETTINGS_SECTIONS = ['provider', 'local', 'test', 'storage', 'tokens'] as const
+export const SETTINGS_SECTIONS = [
+  'provider',
+  'local',
+  'test',
+  'storage',
+  'tokens',
+  'webhooks',
+] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
 function readPath(): string {

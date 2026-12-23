@@ -130,5 +130,68 @@ export function setCustomRange(startAt: number, endAt: number): CustomRangeError
 
 /** Re-anchors relative presets ("最近 24 小时" etc.) on the current time. */
 export function refreshRange(): void {
+  // A custom range is a pair of absolute instants; refreshing it would only
+  // trigger a redundant refetch of the same query.
+  if (state.preset === 'custom') return
   nowTick.value = Date.now()
+}
+
+/** How often visible pages re-anchor relative presets. */
+export const RANGE_REFRESH_INTERVAL = 60_000
+
+let stopAutoRefresh: (() => void) | null = null
+
+/**
+ * Keeps relative presets (24h/7d/30d/today/month) moving with the clock while
+ * the page is visible. Hidden tabs stop the timer so they do not issue
+ * background queries; becoming visible or focused re-anchors immediately.
+ * Custom ranges are never touched. Returns an idempotent stop function.
+ */
+export function startRangeAutoRefresh(): () => void {
+  if (stopAutoRefresh) return stopAutoRefresh
+
+  let timer: ReturnType<typeof setInterval> | null = null
+  const hasDOM = typeof document !== 'undefined'
+  const isHidden = (): boolean => hasDOM && document.visibilityState === 'hidden'
+
+  const clear = (): void => {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+  const arm = (): void => {
+    clear()
+    if (isHidden()) return
+    timer = setInterval(() => {
+      if (!isHidden()) refreshRange()
+    }, RANGE_REFRESH_INTERVAL)
+  }
+  const onVisibilityChange = (): void => {
+    if (isHidden()) {
+      clear()
+      return
+    }
+    refreshRange()
+    arm()
+  }
+  const onFocus = (): void => {
+    if (isHidden()) return
+    refreshRange()
+    arm()
+  }
+
+  if (hasDOM) document.addEventListener('visibilitychange', onVisibilityChange)
+  if (typeof window !== 'undefined') window.addEventListener('focus', onFocus)
+  refreshRange()
+  arm()
+
+  const stop = (): void => {
+    clear()
+    if (hasDOM) document.removeEventListener('visibilitychange', onVisibilityChange)
+    if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
+    if (stopAutoRefresh === stop) stopAutoRefresh = null
+  }
+  stopAutoRefresh = stop
+  return stop
 }

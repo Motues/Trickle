@@ -1,14 +1,15 @@
 export const realtimeEn = {
   'realtime.loadFailed': 'Failed to load realtime data',
   'realtime.paused': 'Page hidden, auto-refresh paused',
-  'realtime.window': 'Window: last 5 minutes · auto-refresh every 5 seconds',
+  'realtime.window':
+    'Window: last 5 minutes · live updates every 5 seconds (SSE, polling fallback)',
   'realtime.waitingFirst': 'Waiting for the first data',
   'realtime.updatedJustNow': 'Updated just now',
   'realtime.updatedSeconds': 'Updated {seconds}s ago',
   'realtime.updatedMinutes': 'Updated {minutes}m ago',
   'realtime.refreshFailed': 'Refresh failed',
   'realtime.retryWhenVisible': ' (it retries automatically once the page is visible again)',
-  'realtime.retryEvery5s': ' (will retry every 5 seconds)',
+  'realtime.retryAutomatic': ' (will retry automatically with backoff)',
   'realtime.retryNow': 'Retry now',
   'realtime.visitorsNow': 'Current visitors',
   'realtime.pageviews5m': 'Pageviews in the last 5 minutes',

@@ -46,4 +46,11 @@ export const eventsEn = {
   'events.typeOther': 'Type {type}',
   'events.drawerFootnote': 'Event #{id} · Site {site} · Collected {time}',
   'events.loadFailed': 'Failed to load events',
+  'events.properties.title': 'Properties for {event}',
+  'events.properties.usage': '{count} occurrences · {visitors} visitors',
+  'events.properties.filterAria': 'Filter by {key} = {value}',
+  'events.properties.emptyTitle': 'No custom properties',
+  'events.properties.emptyDescription':
+    'Events with this name have no property values in the selected range.',
+  'events.properties.loadFailed': 'Failed to load event properties',
 }

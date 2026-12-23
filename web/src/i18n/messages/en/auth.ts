@@ -6,7 +6,7 @@ export const authEn = {
   'auth.submit': 'Sign in',
   'auth.loading': 'Signing in…',
   'auth.hint.initial':
-    'On first start the administrator password is printed in the server log. If you changed it, sign in with the new password.',
+    'On first start a generated administrator password is printed in the server log and must be changed on first sign-in.',
   'auth.hint.missing': 'No administrator account detected. Check the server startup log.',
   'auth.error.required': 'Enter your username and password',
   'auth.error.rateLimitRetry': 'Too many failed sign-in attempts. Try again in {seconds}s.',
@@ -14,4 +14,18 @@ export const authEn = {
   'auth.error.invalid': 'Incorrect username or password',
   'auth.error.network': 'Cannot reach the server. Make sure the Trickle service is running.',
   'auth.error.generic': 'Sign-in failed. Please try again.',
+  'auth.forcePassword.title': 'Change your password',
+  'auth.forcePassword.sub':
+    'This account is still using the generated first-run password from the server log. Choose a new password before opening the dashboard.',
+  'auth.forcePassword.notice':
+    'Administrative API requests are blocked until the password is changed. The new password must be at least 8 characters.',
+  'auth.forcePassword.current': 'Current password',
+  'auth.forcePassword.next': 'New password',
+  'auth.forcePassword.confirm': 'Confirm new password',
+  'auth.forcePassword.save': 'Save new password',
+  'auth.forcePassword.saving': 'Saving…',
+  'auth.forcePassword.logout': 'Sign out',
+  'auth.forcePassword.required': 'Enter your current and new password',
+  'auth.forcePassword.tooShort': 'The new password must be at least 8 characters',
+  'auth.forcePassword.mismatch': 'The new passwords do not match',
 }

@@ -14,6 +14,8 @@ export interface User {
   id: string
   username: string
   role: string
+  /** True until a generated first-run password has been replaced. */
+  mustChangePassword: boolean
   createdAt: number
   updatedAt: number
 }
@@ -31,6 +33,14 @@ export interface Website {
   timezone: string
   createdAt: number
   updatedAt: number
+  /** Unix seconds when the website was soft-deleted; absent while live. */
+  deletedAt?: number | null
+}
+
+export interface PurgeResult {
+  eventsDeleted: number
+  sessionsDeleted: number
+  tokensDeleted: number
 }
 
 export interface WebsiteWithStats extends Website {
@@ -51,6 +61,8 @@ export interface GeoIPSettings {
   provider: GeoIPProvider
   tokenConfigured: boolean
   tokenHint: string
+  /** True when the operator confirmed plaintext HTTP lookups (ip-api.com). */
+  allowInsecure: boolean
   /** "embedded" (country only), "file" (MaxMind file mounted by env), "managed" (downloaded here) or "none". */
   localSource: string
   localCityAvailable: boolean
@@ -62,6 +74,8 @@ export interface GeoIPSettingsInput {
   /** Empty or omitted keeps the stored token. */
   token?: string
   clearToken?: boolean
+  /** Required for providers whose endpoint is plaintext HTTP (ip-api.com). */
+  allowInsecure?: boolean
 }
 
 export interface GeoIPTestResult {
@@ -191,6 +205,8 @@ export interface SeriesPoint {
 export interface PageviewsResponse {
   unit: Unit
   series: SeriesPoint[]
+  /** Previous equal-length period when compare=prev was requested. */
+  comparison?: PageviewsResponse | null
   range: RangeInfo
 }
 
@@ -275,6 +291,8 @@ export interface EventsResponse {
   page: number
   pageSize: number
   total: number
+  /** Opaque keyset cursor for the next page, absent on the last page. */
+  nextCursor?: string
   range: RangeInfo
 }
 
@@ -305,6 +323,8 @@ export interface SessionsResponse {
   page: number
   pageSize: number
   total: number
+  /** Opaque keyset cursor for the next page, absent on the last page. */
+  nextCursor?: string
   range: RangeInfo
 }
 
@@ -415,6 +435,7 @@ export type FilterField =
   | 'utm_campaign'
   | 'utm_content'
   | 'utm_term'
+  | `prop.${string}`
 
 export type FilterOp = 'eq' | 'neq' | 'contains' | 'in'
 
@@ -449,13 +470,33 @@ export interface OverviewQuery extends AnalyticsQuery {
 export interface EventsQuery extends AnalyticsQuery {
   page?: number
   pageSize?: number
+  cursor?: string
   search?: string
   event?: string
+}
+
+export interface PropertyValue {
+  value: string
+  count: number
+  visitors: number
+}
+
+export interface PropertyKey {
+  key: string
+  count: number
+  visitors: number
+  values: PropertyValue[]
+}
+
+export interface EventPropertiesResponse {
+  event: string
+  keys: PropertyKey[]
 }
 
 export interface SessionsQuery extends AnalyticsQuery {
   page?: number
   pageSize?: number
+  cursor?: string
   search?: string
 }
 
@@ -513,6 +554,8 @@ export interface ShareLink {
   prefix: string
   /** Canonical field:op:value filters enforced on every public query. */
   filters: string[]
+  /** Whether website annotations are shown on the public share. */
+  includeAnnotations: boolean
   /** Unix milliseconds; null means never expires. */
   expiresAt: number | null
   hasPassword: boolean
@@ -527,6 +570,7 @@ export interface ShareLink {
 export interface ShareCreateInput {
   name: string
   filters?: string[]
+  includeAnnotations?: boolean
   /** Unix milliseconds in the future. */
   expiresAt?: number
   /** Optional password (at least 8 bytes). */
@@ -544,6 +588,7 @@ export interface PublicShareMeta {
   websiteName: string
   timezone: string
   filters: string[]
+  includeAnnotations: boolean
   hasPassword: boolean
   /** Unix milliseconds; null means never expires. */
   expiresAt: number | null
@@ -568,4 +613,258 @@ export interface ShareMetricsQuery extends ShareAnalyticsQuery {
   limit?: number
   offset?: number
   search?: string
+}
+
+// -- saved segments ----------------------------------------------------------
+
+/** A named filter set, either site-scoped (websiteId) or global (null). */
+export interface SavedSegment {
+  id: string
+  /** null for a global segment. */
+  websiteId: string | null
+  name: string
+  /** Canonical field:op:value conditions. */
+  filters: string[]
+  /** Unix milliseconds. */
+  createdAt: number
+  /** Unix milliseconds. */
+  updatedAt: number
+}
+
+export interface SegmentCreateInput {
+  name: string
+  websiteId?: string
+  filters: string[]
+}
+
+export interface SegmentUpdateInput {
+  name?: string
+  filters?: string[]
+}
+
+// -- timeline annotations ----------------------------------------------------
+
+export type AnnotationCategory = 'deployment' | 'release' | 'marketing' | 'other'
+
+export interface Annotation {
+  id: string
+  websiteId: string
+  title: string
+  description: string
+  category: AnnotationCategory
+  /** Unix milliseconds. */
+  at: number
+  /** Unix milliseconds. */
+  createdAt: number
+  /** Unix milliseconds. */
+  updatedAt: number
+}
+
+export interface AnnotationInput {
+  title: string
+  description?: string
+  category?: AnnotationCategory
+  /** Unix milliseconds. */
+  at: number
+}
+
+export interface AnnotationUpdateInput {
+  title?: string
+  description?: string
+  category?: AnnotationCategory
+  /** Unix milliseconds. */
+  at?: number
+}
+
+// -- outbound webhooks -------------------------------------------------------
+
+export type WebhookEvent =
+  | 'summary.daily'
+  | 'summary.weekly'
+  | 'alert.write_failure'
+  | 'alert.geoip_failure'
+  | 'alert.disk'
+  | 'alert.database'
+  | 'traffic.spike'
+
+export interface Webhook {
+  id: string
+  name: string
+  url: string
+  events: WebhookEvent[]
+  enabled: boolean
+  maxRetries: number
+  timeoutSeconds: number
+  hasSecret: boolean
+  /** Unix milliseconds; null when never delivered. */
+  lastDeliveryAt: number | null
+  lastDeliveryStatus: number | null
+  lastDeliveryError: string
+  /** Unix milliseconds. */
+  createdAt: number
+  /** Unix milliseconds. */
+  updatedAt: number
+}
+
+/** Creation/rotation response: the plaintext signing secret is shown once. */
+export interface WebhookSecret extends Webhook {
+  secret: string
+}
+
+export interface WebhookCreateInput {
+  name: string
+  url: string
+  secret?: string
+  events: WebhookEvent[]
+  enabled?: boolean
+  maxRetries?: number
+  timeoutSeconds?: number
+}
+
+export interface WebhookUpdateInput {
+  name?: string
+  url?: string
+  events?: WebhookEvent[]
+  enabled?: boolean
+  maxRetries?: number
+  timeoutSeconds?: number
+}
+
+export interface WebhookTestResult {
+  ok: boolean
+  statusCode: number
+  attempts: number
+  error?: string
+  durationMs: number
+}
+
+// -- browser error monitoring ------------------------------------------------
+
+export interface ErrorTrendPoint {
+  /** Unix milliseconds bucket start. */
+  t: number
+  count: number
+}
+
+export interface ErrorDimension {
+  value: string
+  count: number
+  sessions: number
+}
+
+export interface ErrorGroup {
+  fingerprint: string
+  name: string
+  message: string
+  release: string
+  page: string
+  count: number
+  sessions: number
+  /** Unix milliseconds. */
+  firstSeen: number
+  /** Unix milliseconds. */
+  lastSeen: number
+}
+
+export interface ErrorsResponse {
+  range: RangeInfo
+  total: number
+  sessions: number
+  groups: ErrorGroup[]
+  series: ErrorTrendPoint[]
+  releases: ErrorDimension[]
+  pages: ErrorDimension[]
+  browsers: ErrorDimension[]
+}
+
+export interface ErrorOccurrence {
+  id: number
+  /** Unix milliseconds. */
+  createdAt: number
+  page: string
+  release: string
+  environment: string
+  browser: string
+  os: string
+  device: string
+  country: string
+  message: string
+  stack: string
+  handled: boolean
+  tags: string
+}
+
+export interface ErrorDetailResponse {
+  range: RangeInfo
+  group: ErrorGroup
+  series: ErrorTrendPoint[]
+  occurrences: ErrorOccurrence[]
+}
+
+export interface ErrorsQuery extends AnalyticsQuery {
+  fingerprint?: string
+  release?: string
+  page?: string
+  browser?: string
+  search?: string
+  limit?: number
+  offset?: number
+}
+
+// -- traffic filter rules ----------------------------------------------------
+
+export type FilterRuleType = 'ip' | 'path_prefix' | 'country' | 'user_agent'
+export type FilterRuleAction = 'exclude' | 'include'
+
+export interface FilterRule {
+  id: string
+  /** null marks an explicitly global rule. */
+  websiteId: string | null
+  name: string
+  type: FilterRuleType
+  value: string
+  action: FilterRuleAction
+  priority: number
+  enabled: boolean
+  /** Unix milliseconds. */
+  createdAt: number
+  /** Unix milliseconds. */
+  updatedAt: number
+}
+
+export interface FilterRuleCreateInput {
+  websiteId?: string
+  name: string
+  type: FilterRuleType
+  value: string
+  action?: FilterRuleAction
+  priority?: number
+  enabled?: boolean
+}
+
+export interface FilterRuleUpdateInput {
+  name?: string
+  type?: FilterRuleType
+  value?: string
+  action?: FilterRuleAction
+  priority?: number
+  enabled?: boolean
+}
+
+export interface FilterRulePreviewInput {
+  websiteId: string
+  name?: string
+  type: FilterRuleType
+  value: string
+  action?: FilterRuleAction
+  startAt?: number
+  endAt?: number
+}
+
+export interface FilterRulePreview {
+  supported: boolean
+  matched: number
+  reason?: string
+  startAt: number
+  endAt: number
 }

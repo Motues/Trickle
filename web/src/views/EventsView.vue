@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { EventRecord } from '../api/types'
+import type { EventRecord, Filter, PropertyKey } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
+import FilterChips from '../components/FilterChips.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import { t } from '../i18n'
@@ -20,8 +21,15 @@ const searchInput = ref('')
 const eventInput = ref('')
 const appliedSearch = ref('')
 const appliedEvent = ref('')
+const propFilter = ref<Filter | null>(null)
+const propertyKeys = ref<PropertyKey[]>([])
+const propertyEvent = ref('')
+const propertyLoading = ref(false)
+const propertyError = ref<string | null>(null)
+let propertyRequestId = 0
 const page = ref(1)
 const pageSize = ref(50)
+const cursors = ref<string[]>([])
 const rows = ref<EventRecord[]>([])
 const total = ref(0)
 const loading = ref(true)
@@ -37,8 +45,69 @@ function applySearch(): void {
     debounceTimer = null
   }
   appliedSearch.value = searchInput.value.trim()
+  const eventChanged = appliedEvent.value !== eventInput.value.trim()
   appliedEvent.value = eventInput.value.trim()
+  if (eventChanged) propFilter.value = null
   page.value = 1
+  cursors.value = []
+  void load()
+  syncProperties()
+}
+
+async function loadProperties(eventName: string): Promise<void> {
+  const siteId = id.value
+  if (!siteId || !eventName) {
+    propertyKeys.value = []
+    propertyError.value = null
+    propertyLoading.value = false
+    return
+  }
+  const current = ++propertyRequestId
+  propertyLoading.value = true
+  propertyError.value = null
+  const range = currentRange.value
+  try {
+    const response = await api.eventProperties(siteId, {
+      startAt: range.startAt,
+      endAt: range.endAt,
+      event: eventName,
+      limit: 20,
+    })
+    if (current !== propertyRequestId) return
+    propertyEvent.value = response.event
+    propertyKeys.value = response.keys
+  } catch (err) {
+    if (current === propertyRequestId) {
+      propertyError.value = errorMessage(err, 'events.properties.loadFailed')
+    }
+  } finally {
+    if (current === propertyRequestId) propertyLoading.value = false
+  }
+}
+
+function syncProperties(): void {
+  if (appliedEvent.value) {
+    void loadProperties(appliedEvent.value)
+  } else {
+    propertyRequestId++
+    propertyKeys.value = []
+    propertyEvent.value = ''
+    propertyError.value = null
+    propertyLoading.value = false
+  }
+}
+
+function applyPropValue(key: string, value: string): void {
+  propFilter.value = { field: `prop.${key}`, op: 'eq', value }
+  page.value = 1
+  cursors.value = []
+  void load()
+}
+
+function clearPropFilter(): void {
+  propFilter.value = null
+  page.value = 1
+  cursors.value = []
   void load()
 }
 
@@ -50,6 +119,9 @@ function scheduleSearch(): void {
 function resetAll(): void {
   searchInput.value = ''
   eventInput.value = ''
+  propFilter.value = null
+  propertyKeys.value = []
+  propertyError.value = null
   applySearch()
 }
 
@@ -60,18 +132,22 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   const range = currentRange.value
+  const cursor = page.value > 1 ? cursors.value[page.value - 1] || undefined : undefined
   try {
     const response = await api.events(siteId, {
       startAt: range.startAt,
       endAt: range.endAt,
       page: page.value,
       pageSize: pageSize.value,
+      cursor,
+      filters: propFilter.value ? [propFilter.value] : undefined,
       search: appliedSearch.value || undefined,
       event: appliedEvent.value || undefined,
     })
     if (current !== requestId) return
     rows.value = response.data
     total.value = response.total
+    cursors.value[page.value] = response.nextCursor ?? ''
     const lastPage = Math.max(1, Math.ceil(response.total / pageSize.value))
     if (page.value > lastPage) {
       page.value = lastPage
@@ -92,6 +168,7 @@ function gotoPage(value: number): void {
 function changePageSize(value: number): void {
   pageSize.value = value
   page.value = 1
+  cursors.value = []
   void load()
 }
 
@@ -116,7 +193,9 @@ function prettyProps(raw: string): string {
   }
 }
 
-const hasFilters = computed(() => appliedSearch.value !== '' || appliedEvent.value !== '')
+const hasFilters = computed(
+  () => appliedSearch.value !== '' || appliedEvent.value !== '' || propFilter.value !== null,
+)
 
 const eventUtm = computed(() => {
   const event = selected.value
@@ -146,13 +225,19 @@ watch([searchInput, eventInput], scheduleSearch)
 
 watch(currentRange, () => {
   page.value = 1
+  cursors.value = []
   void load()
+  syncProperties()
 })
 
 watch(id, (value) => {
   if (value) {
     page.value = 1
+    cursors.value = []
+    propFilter.value = null
+    propertyKeys.value = []
     void load()
+    syncProperties()
   }
 })
 
@@ -162,6 +247,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   requestId++
+  propertyRequestId++
   if (debounceTimer !== null) window.clearTimeout(debounceTimer)
 })
 </script>
@@ -221,6 +307,68 @@ onBeforeUnmount(() => {
           {{ t('events.clearFilters') }}
         </button>
       </div>
+
+      <FilterChips
+        v-if="propFilter"
+        :filters="[propFilter]"
+        @remove="clearPropFilter"
+        @clear="clearPropFilter"
+      />
+
+      <section v-if="appliedEvent" class="list-section property-browser">
+        <header class="list-header">
+          <h2 class="section-title">
+            {{ t('events.properties.title', { event: propertyEvent || appliedEvent }) }}
+          </h2>
+        </header>
+        <div v-if="propertyLoading && propertyKeys.length === 0" class="table-skeleton">
+          <div v-for="index in 2" :key="index" class="skeleton skeleton-row" />
+        </div>
+        <ErrorState
+          v-else-if="propertyError"
+          :message="propertyError"
+          @retry="loadProperties(appliedEvent)"
+        />
+        <EmptyState
+          v-else-if="propertyKeys.length === 0"
+          :title="t('events.properties.emptyTitle')"
+          :description="t('events.properties.emptyDescription')"
+        />
+        <div v-else class="property-grid">
+          <article v-for="prop in propertyKeys" :key="prop.key" class="property-card">
+            <header>
+              <strong class="mono">{{ prop.key }}</strong>
+              <span class="field-hint num">
+                {{
+                  t('events.properties.usage', {
+                    count: formatNumber(prop.count),
+                    visitors: formatNumber(prop.visitors),
+                  })
+                }}
+              </span>
+            </header>
+            <ul class="property-values">
+              <li v-for="val in prop.values" :key="val.value">
+                <button
+                  class="property-value"
+                  :class="{
+                    active:
+                      propFilter?.field === `prop.${prop.key}` && propFilter.value === val.value,
+                  }"
+                  type="button"
+                  :aria-label="
+                    t('events.properties.filterAria', { key: prop.key, value: val.value })
+                  "
+                  @click="applyPropValue(prop.key, val.value)"
+                >
+                  <span class="truncate">{{ val.value }}</span>
+                  <span class="num">{{ formatNumber(val.count) }}</span>
+                </button>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </section>
 
       <section class="list-section">
         <header class="list-header">

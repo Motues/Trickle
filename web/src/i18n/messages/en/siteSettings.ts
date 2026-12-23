@@ -62,7 +62,7 @@ export const siteSettingsEn = {
     'The website settings and tracking code keep working, but historical stats cannot be recovered.',
   'siteSettings.danger.delete.title': 'Delete website',
   'siteSettings.danger.delete.hint':
-    'The website is soft-deleted; its data is physically removed after 30 days.',
+    'Moves the website to the recycle bin. Its events and sessions are kept until you restore it or delete it permanently there.',
   'siteSettings.danger.delete.action': 'Delete website',
   'siteSettings.danger.delete.confirm': 'Delete',
   'siteSettings.danger.delete.success': 'Website deleted',
@@ -70,6 +70,6 @@ export const siteSettingsEn = {
   'siteSettings.danger.delete.prefix': 'Delete the website ',
   'siteSettings.danger.delete.suffix': '?',
   'siteSettings.danger.delete.note':
-    'The website is removed from the list; its data is physically deleted after 30 days.',
+    'The website leaves the list and moves to the recycle bin; restore it there if you change your mind.',
   'siteSettings.working': 'Working…',
 }

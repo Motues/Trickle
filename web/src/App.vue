@@ -7,8 +7,11 @@ import { navigate, startRouter, useRoute } from './router'
 import { auth } from './stores/auth'
 import { websites } from './stores/websites'
 import { t } from './i18n'
+import { startRangeAutoRefresh } from './lib/range'
 import AccountView from './views/AccountView.vue'
 import EventsView from './views/EventsView.vue'
+import ErrorsView from './views/ErrorsView.vue'
+import ForcePasswordChangeView from './views/ForcePasswordChangeView.vue'
 import LoginView from './views/LoginView.vue'
 import NotFoundView from './views/NotFoundView.vue'
 import OverviewView from './views/OverviewView.vue'
@@ -21,6 +24,8 @@ import VitalsView from './views/VitalsView.vue'
 import WebsitesView from './views/WebsitesView.vue'
 
 const route = useRoute()
+
+let stopRangeAutoRefresh: (() => void) | null = null
 
 const isLogin = computed(() => route.value.name === 'login')
 /** Public read-only share route: no admin session, shell or redirect. */
@@ -36,6 +41,8 @@ const currentView = computed(() => {
       return RealtimeView
     case 'vitals':
       return VitalsView
+    case 'errors':
+      return ErrorsView
     case 'events':
       return EventsView
     case 'sessions':
@@ -80,19 +87,22 @@ watch(isShare, (share) => {
 })
 
 watch(
-  () => auth.state.authenticated,
-  (authenticated) => {
-    if (authenticated) void websites.load()
+  () => [auth.state.authenticated, auth.state.user?.mustChangePassword] as const,
+  ([authenticated, mustChange]) => {
+    if (authenticated && !mustChange) void websites.load()
   },
 )
 
 onMounted(() => {
   startRouter()
+  stopRangeAutoRefresh = startRangeAutoRefresh()
   window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
   if (!isShare.value) void auth.init()
 })
 
 onBeforeUnmount(() => {
+  stopRangeAutoRefresh?.()
+  stopRangeAutoRefresh = null
   window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
 })
 </script>
@@ -106,7 +116,11 @@ onBeforeUnmount(() => {
       <p>{{ t('app.loading') }}</p>
     </div>
 
-    <LoginView v-else-if="isLogin || !auth.state.authenticated" />
+    <LoginView
+      v-else-if="!auth.state.authenticated || (isLogin && !auth.state.user?.mustChangePassword)"
+    />
+
+    <ForcePasswordChangeView v-else-if="auth.state.user?.mustChangePassword" />
 
     <AppShell v-else>
       <!-- The settings sections share one view: switching them must not reset the

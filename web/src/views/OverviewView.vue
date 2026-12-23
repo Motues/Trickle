@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Filter, OverviewQuery } from '../api/types'
+import type { Annotation, Filter, OverviewQuery } from '../api/types'
 import { t } from '../i18n'
 import { isCountryCode, countryLabel } from '../lib/countries'
 import type { Delta } from '../lib/format'
@@ -22,9 +22,11 @@ import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
 import { websites } from '../stores/websites'
 import ErrorState from '../components/ErrorState.vue'
+import AnnotationsPanel from '../components/AnnotationsPanel.vue'
 import FilterChips from '../components/FilterChips.vue'
 import KpiCard from '../components/KpiCard.vue'
 import MetricList from '../components/MetricList.vue'
+import SegmentBar from '../components/SegmentBar.vue'
 import TrendChart from '../components/TrendChart.vue'
 import WorldMap from '../components/WorldMap.vue'
 
@@ -76,6 +78,9 @@ const metricCards = computed(() =>
 )
 
 const filters = ref<Filter[]>([])
+const annotations = ref<Annotation[]>([])
+const showComparison = ref(true)
+const range = computed(() => currentRange.value)
 
 function fetchOverview(siteId: string, query: OverviewQuery) {
   return api.overview(siteId, query)
@@ -208,6 +213,11 @@ function clearFilters(): void {
   void load()
 }
 
+function applySegment(next: Filter[]): void {
+  filters.value = [...next]
+  void load()
+}
+
 function retryWebsite(): void {
   if (id.value) void websites.ensure(id.value)
 }
@@ -252,6 +262,7 @@ onBeforeUnmount(() => {
         </a>
       </div>
 
+      <SegmentBar :website-id="id" :filters="filters" @apply="applySegment" />
       <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
 
       <ErrorState
@@ -276,6 +287,18 @@ onBeforeUnmount(() => {
       </section>
 
       <section class="chart-section">
+        <div class="section-head">
+          <h2 class="section-title">{{ t('overview.trend.title') }}</h2>
+          <button
+            class="btn btn-sm"
+            :class="{ 'btn-primary': showComparison }"
+            type="button"
+            :aria-pressed="showComparison"
+            @click="showComparison = !showComparison"
+          >
+            {{ t('components.chart.showCompare') }}
+          </button>
+        </div>
         <div v-if="seriesState.loading && !seriesState.data" class="skeleton chart-skeleton" />
         <ErrorState
           v-else-if="seriesState.error && !seriesState.data"
@@ -288,8 +311,18 @@ onBeforeUnmount(() => {
           :granularity="seriesState.data?.unit ?? 'hour'"
           :timezone="timezone"
           :height="300"
+          :comparison="showComparison ? (seriesState.data?.comparison?.series ?? []) : []"
+          :annotations="annotations"
         />
       </section>
+
+      <AnnotationsPanel
+        :website-id="id"
+        :timezone="timezone"
+        :start-at="range.startAt"
+        :end-at="range.endAt"
+        @change="annotations = $event"
+      />
 
       <section class="map-section">
         <div class="section-head">

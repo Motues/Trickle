@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { locale } from '../i18n'
-import { ApiError, UNAUTHORIZED_EVENT, api } from './client'
+import { ApiError, DEFAULT_REQUEST_TIMEOUT, UNAUTHORIZED_EVENT, api } from './client'
 
 let fetchMock: Mock<typeof fetch>
 let dispatchEvent: Mock
@@ -290,6 +290,53 @@ describe('query strings', () => {
     await api.checkGeoipLatest(true)
     expect(fetchCall()[0]).toBe('/api/settings/geoip/local/latest?refresh=1')
   })
+
+  it('passes keyset cursors for events and sessions', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: [] }))
+    await api.events('site', {
+      startAt: 100,
+      endAt: 200,
+      page: 3,
+      pageSize: 50,
+      cursor: 'next-cursor',
+    })
+    let url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/events')
+    expect(url.searchParams.get('page')).toBe('3')
+    expect(url.searchParams.get('cursor')).toBe('next-cursor')
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(jsonResponse({ data: [] }))
+    await api.sessions('site', { startAt: 100, endAt: 200, cursor: 'session-cursor' })
+    url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/sessions')
+    expect(url.searchParams.get('cursor')).toBe('session-cursor')
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(jsonResponse({ data: [] }))
+    await api.events('site', { startAt: 100, endAt: 200, cursor: '' })
+    expect(requestUrl().searchParams.has('cursor')).toBe(false)
+  })
+
+  it('manages deleted websites through the recycle bin endpoints', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: [{ id: 'site-1', deletedAt: 100 }] }))
+    await expect(api.listDeletedWebsites()).resolves.toEqual([{ id: 'site-1', deletedAt: 100 }])
+    expect(fetchCall()[0]).toBe('/api/websites/deleted')
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 'site-1' }))
+    await api.restoreWebsite('site a/b')
+    expect(fetchCall()[0]).toBe('/api/websites/site%20a%2Fb/restore')
+    expect(fetchCall()[1].method).toBe('POST')
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ eventsDeleted: 2, sessionsDeleted: 1, tokensDeleted: 0 }),
+    )
+    await expect(api.purgeWebsite('site-1')).resolves.toMatchObject({ eventsDeleted: 2 })
+    expect(fetchCall()[0]).toBe('/api/websites/site-1/purge')
+    expect(fetchCall()[1].method).toBe('POST')
+  })
 })
 
 describe('error handling', () => {
@@ -432,6 +479,80 @@ describe('error handling', () => {
       status: 503,
       code: '503',
     })
+  })
+})
+
+describe('timeouts and cancellation', () => {
+  function hangingFetch(
+    seen?: (signal: AbortSignal | null | undefined) => void,
+  ): Mock<typeof fetch> {
+    return vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      seen?.(init?.signal)
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(new DOMException('The operation was aborted.', 'AbortError')),
+        )
+      })
+    }) as unknown as Mock<typeof fetch>
+  }
+
+  it('times out a hanging request after the default timeout', async () => {
+    vi.useFakeTimers()
+    let signal: AbortSignal | null | undefined
+    fetchMock = hangingFetch((seen) => {
+      signal = seen
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = api.me().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT - 1)
+    expect(signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+
+    const error = await pending
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({
+      status: 0,
+      code: 'timeout',
+      message: 'The request timed out. Please try again.',
+    })
+  })
+
+  it('aborts when the caller signal fires and does not dispatch unauthorized', async () => {
+    let signal: AbortSignal | null | undefined
+    fetchMock = hangingFetch((seen) => {
+      signal = seen
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const controller = new AbortController()
+
+    const pending = api.realtime('site', 5, controller.signal).catch((error: unknown) => error)
+    expect(signal).toBeInstanceOf(AbortSignal)
+    controller.abort()
+
+    const error = await pending
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({
+      status: 0,
+      code: 'canceled',
+      message: 'The request was canceled',
+    })
+    expect(signal?.aborted).toBe(true)
+    expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
+  it('clears the timeout after a successful response', async () => {
+    vi.useFakeTimers()
+    let signal: AbortSignal | null | undefined
+    fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      signal = init?.signal
+      return Promise.resolve(jsonResponse({ authenticated: true, hasUsers: true }))
+    }) as unknown as Mock<typeof fetch>
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api.authStatus()).resolves.toEqual({ authenticated: true, hasUsers: true })
+    await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT * 2)
+    expect(signal?.aborted).toBe(false)
   })
 })
 

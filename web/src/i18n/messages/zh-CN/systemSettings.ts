@@ -33,13 +33,19 @@ export const systemSettingsZh = {
     '通过 HTTPS 调用 IPinfo。免费 Lite 套餐只返回国家；省市需要支持地理位置的 token。',
   'systemSettings.provider.ipapiHint':
     '通过 HTTP 调用 ip-api.com，返回中文省市；免费额度约 45 次/分钟，超出时自动回退到本地库。',
+  'systemSettings.provider.insecureTitle': '明文 HTTP 警告',
+  'systemSettings.provider.insecureText':
+    'ip-api.com 通过未加密的 HTTP 调用，你的出站网络和任何中间链路都能看到访客 IP 与查询结果。请在下方确认后再启用，或改用 HTTPS 的 IPinfo。',
+  'systemSettings.provider.allowInsecureLabel':
+    '我了解该隐私风险，仍要启用 ip-api.com 的明文 HTTP 查询',
   'systemSettings.provider.localHint':
     '优先使用本地数据库；在「本地城市库」里下载或上传城市库即可获得省市，也可以用 TRICKLE_GEOIP_DB 挂载。',
   'systemSettings.provider.tokenMissing': '未配置',
   'systemSettings.provider.tokenSavedHidden': '已保存（不回显）',
   'systemSettings.provider.tokenPlaceholder': '粘贴 token，留空则保留现有值',
   'systemSettings.provider.tokenCurrentPrefix': '当前：',
-  'systemSettings.provider.tokenCurrentSuffix': '。token 只保存在服务端数据库，接口不会回显。',
+  'systemSettings.provider.tokenCurrentSuffix':
+    '。token 以未加密形式保存在服务端 SQLite 数据库（app_setting）中，接口不会回显；备份会包含该 token，请保护好数据库与备份。',
   'systemSettings.provider.saving': '保存中…',
   'systemSettings.provider.save': '保存设置',
   'systemSettings.provider.clearingToken': '清除中…',
@@ -48,7 +54,7 @@ export const systemSettingsZh = {
   'systemSettings.provider.clearTokenFailed': '清除 token 失败',
   'systemSettings.provider.privacyTitle': '隐私提示',
   'systemSettings.provider.privacyText':
-    '启用 IPinfo 或 ip-api 后，访客 IP 会随查询发送给第三方服务商。查询结果按 IP 缓存在内存中，原始 IP 不会写入数据库。对隐私敏感或面向内网的部署请保持“本地数据库”。',
+    '启用 IPinfo 或 ip-api 后，访客 IP 会随查询发送给第三方服务商。查询结果按 IP 缓存在内存中，原始 IP 不会写入数据库。服务商 token 会保存在 SQLite 数据库中，能访问 data.db 或其备份的人都可以读取。对隐私敏感或面向内网的部署请保持“本地数据库”。',
 
   'systemSettings.localSource.managed': '托管城市库',
   'systemSettings.localSource.embedded': '内置 DB-IP 国家库',

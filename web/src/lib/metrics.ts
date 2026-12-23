@@ -63,7 +63,8 @@ const FILTER_FIELD_KEYS: Record<FilterField, MessageKey> = {
 }
 
 export function filterFieldLabel(field: FilterField): string {
-  return t(FILTER_FIELD_KEYS[field])
+  if (field.startsWith('prop.')) return `${t('metrics.customProperty')}: ${field.slice(5)}`
+  return t(FILTER_FIELD_KEYS[field as Exclude<FilterField, `prop.${string}`>])
 }
 
 /** Placeholder values returned by the API cannot be used as exact filters. */

@@ -1,11 +1,23 @@
 import type {
   AnalyticsQuery,
+  Annotation,
+  AnnotationInput,
+  AnnotationUpdateInput,
   APIToken,
   APITokenInput,
   APITokenSecret,
   AuthStatus,
   EventsQuery,
   EventsResponse,
+  EventPropertiesResponse,
+  FilterRule,
+  FilterRuleCreateInput,
+  FilterRulePreview,
+  FilterRulePreviewInput,
+  FilterRuleUpdateInput,
+  ErrorDetailResponse,
+  ErrorsQuery,
+  ErrorsResponse,
   GeoIPSettings,
   GeoIPSettingsInput,
   GeoIPTestResult,
@@ -17,7 +29,11 @@ import type {
   OverviewResponse,
   PageviewsResponse,
   PublicShareMeta,
+  PurgeResult,
   RealtimeResponse,
+  SavedSegment,
+  SegmentCreateInput,
+  SegmentUpdateInput,
   SessionDetail,
   SessionsQuery,
   SessionsResponse,
@@ -32,6 +48,11 @@ import type {
   User,
   VitalsQuery,
   VitalsResponse,
+  Webhook,
+  WebhookCreateInput,
+  WebhookSecret,
+  WebhookTestResult,
+  WebhookUpdateInput,
   Website,
   WebsiteInput,
   WebsiteWithStats,
@@ -100,7 +121,14 @@ interface RequestOptions {
    * password must not sign an admin out).
    */
   public?: boolean
+  /** Cancels the request, for example when the calling view unmounts. */
+  signal?: AbortSignal
+  /** Per-request timeout in milliseconds; defaults to DEFAULT_REQUEST_TIMEOUT. */
+  timeoutMs?: number
 }
+
+/** Upper bound for one JSON API request, including reading the response body. */
+export const DEFAULT_REQUEST_TIMEOUT = 30_000
 
 interface ParsedError {
   message?: string
@@ -170,23 +198,56 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     init.body = JSON.stringify(options.body)
   }
 
-  let response: Response
+  const controller = new AbortController()
+  let timedOut = false
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+  const abortFromCaller = (): void => controller.abort()
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort()
+    else options.signal.addEventListener('abort', abortFromCaller, { once: true })
+  }
+  init.signal = controller.signal
+
+  const abortedError = (): ApiError => {
+    if (timedOut) return new ApiError(t('errors.timeout'), 0, 'timeout')
+    if (controller.signal.aborted) return new ApiError(t('errors.requestCanceled'), 0, 'canceled')
+    return new ApiError(t('errors.network'), 0, 'network')
+  }
+
   try {
-    response = await fetch(path + buildQuery(options.query ?? {}), init)
-  } catch {
-    throw new ApiError(t('errors.network'), 0, 'network')
-  }
+    let response: Response
+    try {
+      response = await fetch(path + buildQuery(options.query ?? {}), init)
+    } catch {
+      throw abortedError()
+    }
 
-  if (response.status === 401 && !options.public) {
-    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
-  }
-  if (!response.ok) throw await toApiError(response)
-  if (response.status === 204) return undefined as T
+    if (response.status === 401 && !options.public) {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    }
+    if (!response.ok) throw await toApiError(response)
+    if (response.status === 204) return undefined as T
 
-  const text = await response.text()
-  if (!text) return undefined as T
-  // Single trust boundary: docs/api.md is the frozen shape of every 2xx body.
-  return JSON.parse(text) as T
+    let text: string
+    try {
+      text = await response.text()
+    } catch {
+      throw abortedError()
+    }
+    if (!text) return undefined as T
+    // Single trust boundary: docs/api.md is the frozen shape of every 2xx body.
+    return JSON.parse(text) as T
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    options.signal?.removeEventListener('abort', abortFromCaller)
+  }
 }
 
 function sitePath(id: string, suffix = ''): string {
@@ -293,6 +354,38 @@ export const api = {
     return request<StorageStatus>('/api/settings/system/storage/resume', { method: 'POST' })
   },
 
+  // -- outbound webhooks --------------------------------------------------
+  async listWebhooks(): Promise<Webhook[]> {
+    const response = await request<{ data: Webhook[] }>('/api/settings/webhooks')
+    return response.data ?? []
+  },
+  createWebhook(input: WebhookCreateInput): Promise<WebhookSecret> {
+    return request<WebhookSecret>('/api/settings/webhooks', { method: 'POST', body: input })
+  },
+  updateWebhook(id: string, input: WebhookUpdateInput): Promise<Webhook> {
+    return request<Webhook>(`/api/settings/webhooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  deleteWebhook(id: string): Promise<void> {
+    return request<void>(`/api/settings/webhooks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+  rotateWebhookSecret(id: string): Promise<WebhookSecret> {
+    return request<WebhookSecret>(
+      `/api/settings/webhooks/${encodeURIComponent(id)}/rotate-secret`,
+      { method: 'POST' },
+    )
+  },
+  testWebhook(id: string): Promise<WebhookTestResult> {
+    return request<WebhookTestResult>(`/api/settings/webhooks/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      timeoutMs: 20_000,
+    })
+  },
+
   // -- local city database -------------------------------------------------
   geoipLocal(): Promise<GeoIPLocalStatus> {
     return request<GeoIPLocalStatus>('/api/settings/geoip/local')
@@ -381,6 +474,16 @@ export const api = {
   resetWebsite(id: string): Promise<void> {
     return request<void>(sitePath(id, '/reset'), { method: 'POST' })
   },
+  async listDeletedWebsites(): Promise<Website[]> {
+    const response = await request<{ data: Website[] }>('/api/websites/deleted')
+    return response.data ?? []
+  },
+  restoreWebsite(id: string): Promise<Website> {
+    return request<Website>(sitePath(id, '/restore'), { method: 'POST' })
+  },
+  purgeWebsite(id: string): Promise<PurgeResult> {
+    return request<PurgeResult>(sitePath(id, '/purge'), { method: 'POST' })
+  },
 
   // -- read-only share links (management) ---------------------------------
   async listShares(id: string): Promise<ShareLink[]> {
@@ -389,6 +492,16 @@ export const api = {
   },
   createShare(id: string, input: ShareCreateInput): Promise<ShareCreated> {
     return request<ShareCreated>(sitePath(id, '/shares'), { method: 'POST', body: input })
+  },
+  updateShare(
+    id: string,
+    shareId: string,
+    input: { includeAnnotations: boolean },
+  ): Promise<ShareLink> {
+    return request<ShareLink>(sitePath(id, `/shares/${encodeURIComponent(shareId)}`), {
+      method: 'PATCH',
+      body: input,
+    })
   },
   /** Issues a fresh URL; the previous one stops working immediately. */
   rotateShare(id: string, shareId: string): Promise<ShareCreated> {
@@ -452,6 +565,67 @@ export const api = {
       public: true,
     })
   },
+  async shareAnnotations(
+    token: string,
+    query: ShareAnalyticsQuery,
+    grant?: string,
+  ): Promise<Annotation[]> {
+    const response = await request<{ data: Annotation[] }>(sharePath(token, '/annotations'), {
+      query: shareAnalyticsQuery(query),
+      headers: shareGrantHeaders(grant),
+      public: true,
+    })
+    return response.data ?? []
+  },
+
+  // -- saved segments -----------------------------------------------------
+  async listSegments(websiteId: string): Promise<SavedSegment[]> {
+    const response = await request<{ data: SavedSegment[] }>('/api/segments', {
+      query: { websiteId },
+    })
+    return response.data ?? []
+  },
+  createSegment(input: SegmentCreateInput): Promise<SavedSegment> {
+    return request<SavedSegment>('/api/segments', { method: 'POST', body: input })
+  },
+  updateSegment(id: string, input: SegmentUpdateInput): Promise<SavedSegment> {
+    return request<SavedSegment>(`/api/segments/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  deleteSegment(id: string): Promise<void> {
+    return request<void>(`/api/segments/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  // -- timeline annotations ----------------------------------------------
+  async listAnnotations(
+    id: string,
+    range?: { startAt?: number; endAt?: number },
+  ): Promise<Annotation[]> {
+    const response = await request<{ data: Annotation[] }>(sitePath(id, '/annotations'), {
+      query: { startAt: range?.startAt, endAt: range?.endAt },
+    })
+    return response.data ?? []
+  },
+  createAnnotation(id: string, input: AnnotationInput): Promise<Annotation> {
+    return request<Annotation>(sitePath(id, '/annotations'), { method: 'POST', body: input })
+  },
+  updateAnnotation(
+    id: string,
+    annotationId: string,
+    input: AnnotationUpdateInput,
+  ): Promise<Annotation> {
+    return request<Annotation>(sitePath(id, `/annotations/${encodeURIComponent(annotationId)}`), {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  deleteAnnotation(id: string, annotationId: string): Promise<void> {
+    return request<void>(sitePath(id, `/annotations/${encodeURIComponent(annotationId)}`), {
+      method: 'DELETE',
+    })
+  },
 
   // -- analytics ----------------------------------------------------------
   stats(id: string, query: AnalyticsQuery): Promise<StatsResponse> {
@@ -493,8 +667,21 @@ export const api = {
         ...analyticsQuery(query),
         page: query.page,
         pageSize: query.pageSize,
+        cursor: query.cursor || undefined,
         event: query.event || undefined,
         search: query.search || undefined,
+      },
+    })
+  },
+  eventProperties(
+    id: string,
+    query: AnalyticsQuery & { event: string; limit?: number },
+  ): Promise<EventPropertiesResponse> {
+    return request<EventPropertiesResponse>(sitePath(id, '/properties'), {
+      query: {
+        ...analyticsQuery(query),
+        event: query.event,
+        limit: query.limit,
       },
     })
   },
@@ -504,15 +691,64 @@ export const api = {
         ...analyticsQuery(query),
         page: query.page,
         pageSize: query.pageSize,
+        cursor: query.cursor || undefined,
         search: query.search || undefined,
       },
+    })
+  },
+  errors(id: string, query: ErrorsQuery): Promise<ErrorsResponse> {
+    return request<ErrorsResponse>(sitePath(id, '/errors'), {
+      query: {
+        ...analyticsQuery(query),
+        fingerprint: query.fingerprint || undefined,
+        release: query.release || undefined,
+        page: query.page || undefined,
+        browser: query.browser || undefined,
+        search: query.search || undefined,
+        limit: query.limit,
+        offset: query.offset,
+      },
+    })
+  },
+  errorDetail(
+    id: string,
+    fingerprint: string,
+    query: AnalyticsQuery,
+  ): Promise<ErrorDetailResponse> {
+    return request<ErrorDetailResponse>(
+      sitePath(id, `/errors/${encodeURIComponent(fingerprint)}`),
+      { query: analyticsQuery(query) },
+    )
+  },
+  async listFilterRules(websiteId: string): Promise<FilterRule[]> {
+    const response = await request<{ data: FilterRule[] }>('/api/filter-rules', {
+      query: { websiteId },
+    })
+    return response.data ?? []
+  },
+  createFilterRule(input: FilterRuleCreateInput): Promise<FilterRule> {
+    return request<FilterRule>('/api/filter-rules', { method: 'POST', body: input })
+  },
+  updateFilterRule(id: string, input: FilterRuleUpdateInput): Promise<FilterRule> {
+    return request<FilterRule>(`/api/filter-rules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  deleteFilterRule(id: string): Promise<void> {
+    return request<void>(`/api/filter-rules/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+  previewFilterRule(input: FilterRulePreviewInput): Promise<FilterRulePreview> {
+    return request<FilterRulePreview>('/api/filter-rules/preview', {
+      method: 'POST',
+      body: input,
     })
   },
   sessionDetail(id: string, sessionId: string): Promise<SessionDetail> {
     return request<SessionDetail>(sitePath(id, `/sessions/${encodeURIComponent(sessionId)}`))
   },
-  realtime(id: string, minutes = 5): Promise<RealtimeResponse> {
-    return request<RealtimeResponse>(sitePath(id, '/realtime'), { query: { minutes } })
+  realtime(id: string, minutes = 5, signal?: AbortSignal): Promise<RealtimeResponse> {
+    return request<RealtimeResponse>(sitePath(id, '/realtime'), { query: { minutes }, signal })
   },
 
   /** Normal `<a href>` target for the CSV export (not a fetch). */

@@ -6,7 +6,7 @@ export const authZh = {
   'auth.submit': '登录',
   'auth.loading': '登录中…',
   'auth.hint.initial':
-    '首次启动时，管理员初始密码会打印在服务端日志中。若已修改密码，请使用新密码登录。',
+    '首次启动时，自动生成的管理员初始密码会打印在服务端日志中，首次登录后必须修改。',
   'auth.hint.missing': '尚未检测到管理员账号，请查看服务端启动日志。',
   'auth.error.required': '请输入用户名和密码',
   'auth.error.rateLimitRetry': '登录失败次数过多，请在 {seconds} 秒后重试',
@@ -14,4 +14,17 @@ export const authZh = {
   'auth.error.invalid': '用户名或密码错误',
   'auth.error.network': '无法连接服务器，请确认 Trickle 服务正在运行',
   'auth.error.generic': '登录失败，请稍后重试',
+  'auth.forcePassword.title': '修改初始密码',
+  'auth.forcePassword.sub':
+    '当前账号仍在使用日志中生成的首次启动密码，请先设置新密码再进入仪表盘。',
+  'auth.forcePassword.notice': '修改密码前，管理 API 请求会被阻止。新密码至少需要 8 个字符。',
+  'auth.forcePassword.current': '当前密码',
+  'auth.forcePassword.next': '新密码',
+  'auth.forcePassword.confirm': '确认新密码',
+  'auth.forcePassword.save': '保存新密码',
+  'auth.forcePassword.saving': '保存中…',
+  'auth.forcePassword.logout': '退出登录',
+  'auth.forcePassword.required': '请输入当前密码和新密码',
+  'auth.forcePassword.tooShort': '新密码至少需要 8 个字符',
+  'auth.forcePassword.mismatch': '两次输入的新密码不一致',
 }

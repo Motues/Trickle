@@ -8,6 +8,7 @@ export const formatZh = {
   'format.regionHK': '中国香港',
   'format.regionMO': '中国澳门',
   'metrics.path': '页面',
+  'metrics.customProperty': '属性',
   'metrics.referrer': '来源',
   'metrics.browser': '浏览器',
   'metrics.os': '操作系统',

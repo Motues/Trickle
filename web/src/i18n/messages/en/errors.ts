@@ -2,6 +2,7 @@ export const errorsEn = {
   'errors.network': 'Cannot reach the server. Make sure the Trickle service is running.',
   'errors.invalidResponse': 'The server returned a response that could not be parsed.',
   'errors.uploadCanceled': 'Upload canceled',
+  'errors.timeout': 'The request timed out. Please try again.',
   'errors.httpStatus': 'Request failed (HTTP {status})',
   'errors.fallback': 'Something went wrong. Please try again.',
   'errors.unauthorized': 'Your session expired. Please sign in again.',

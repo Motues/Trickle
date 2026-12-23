@@ -33,6 +33,7 @@ const SITE_ROUTES: readonly RouteName[] = [
   'overview',
   'realtime',
   'vitals',
+  'errors',
   'events',
   'sessions',
   'settings',

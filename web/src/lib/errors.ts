@@ -8,6 +8,8 @@ const CODE_KEYS: Readonly<Record<string, MessageKey>> = {
   network: 'errors.network',
   invalid_response: 'errors.invalidResponse',
   aborted: 'errors.uploadCanceled',
+  canceled: 'errors.requestCanceled',
+  timeout: 'errors.timeout',
 }
 
 /**
