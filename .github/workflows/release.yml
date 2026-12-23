@@ -51,6 +51,11 @@ jobs:
           go vet ./...
           go test ./... -race -count=1
 
+      - name: Vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
   # The dashboard is built exactly once. Both the container image and the native
   # archives consume this artifact, so neither of them rebuilds the frontend.
   web:
@@ -76,8 +81,20 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      - name: Check formatting
+        run: pnpm run format:check
+
+      - name: Lint
+        run: pnpm run lint
+
       - name: Typecheck
         run: pnpm run typecheck
+
+      - name: Test
+        run: pnpm run test
+
+      - name: Check i18n catalogs
+        run: pnpm run check:i18n
 
       - name: Build
         run: pnpm run build

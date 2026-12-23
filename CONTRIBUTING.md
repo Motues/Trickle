@@ -34,8 +34,9 @@ go build -trimpath -ldflags "-s -w" -o bin/trickle ./cmd/trickle
 
 ## Before opening a pull request
 
-CI only runs automatically for release tags and manual dispatches, so run the
-same checks locally before opening a pull request:
+CI runs on pull requests and pushes to `main` (documentation-only changes skip
+the heavier jobs), while release tags run the Release workflow. Run the same
+checks locally before opening a pull request:
 
 ```bash
 gofmt -w $(git ls-files '*.go')   # or gofmt -w on the files you changed
@@ -43,9 +44,16 @@ go vet ./...
 go test ./... -race -count=1
 go build ./...
 
+pnpm --dir web run format:check
+pnpm --dir web run lint
 pnpm --dir web run typecheck
+pnpm --dir web run test
+pnpm --dir web run check:i18n
 pnpm --dir web run build
 ```
+
+`pnpm --dir web run format` rewrites files with Prettier, and
+`pnpm --dir web run test:watch` runs Vitest in watch mode.
 
 If your change touches the tracker, rebuild it and commit the generated script:
 

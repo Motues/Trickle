@@ -286,8 +286,9 @@ git push origin v0.1.0
 
 工作流会：
 
-1. 只构建一次前端，并同时提供给容器镜像和原生压缩包；
-2. 运行 `gofmt`、`go vet` 和 Go 测试；
+1. 运行格式检查、lint、类型检查、单元测试和 i18n 校验，并只构建一次前端，
+   同时提供给容器镜像和原生压缩包；
+2. 运行 `gofmt`、`go vet`、Go 测试和 `govulncheck`；
 3. 用 `GITHUB_TOKEN` 登录 GHCR，用两个 secret 登录 Docker Hub；
 4. 在同一个 buildx 任务中构建 `linux/amd64` 和 `linux/arm64`，直接复用前端
    产物，不再在镜像内重新编译；

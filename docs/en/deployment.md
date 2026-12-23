@@ -313,9 +313,10 @@ git push origin v0.1.0
 
 The workflow:
 
-1. builds the dashboard once and shares the result with both the container image
-   and the native archives;
-2. runs `gofmt`, `go vet`, and the Go test suite;
+1. checks formatting, lint, types, unit tests, and i18n catalogs, and builds the
+   dashboard once to share the result with both the container image and the
+   native archives;
+2. runs `gofmt`, `go vet`, the Go test suite, and `govulncheck`;
 3. logs in to GHCR with `GITHUB_TOKEN` and to Docker Hub with the two secrets;
 4. builds `linux/amd64` and `linux/arm64` in one buildx job, reusing the
    dashboard build instead of compiling it again inside the image;
