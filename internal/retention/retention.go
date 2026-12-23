@@ -46,6 +46,12 @@ type Options struct {
 	// RetentionDays deletes events and sessions older than this many days.
 	// Zero disables cleanup. The retention job never runs when zero.
 	RetentionDays int
+	// ErrorsEnabled enables browser-error storage; error retention only runs
+	// when this is true and ErrorRetentionDays is positive.
+	ErrorsEnabled bool
+	// ErrorRetentionDays deletes error events older than this many days,
+	// independently of RetentionDays.
+	ErrorRetentionDays int
 	// Interval is how often the scheduler runs. Zero uses DefaultInterval.
 	Interval time.Duration
 	// BatchSize bounds rows deleted per statement. Zero uses DefaultBatchSize.
@@ -88,6 +94,7 @@ type Result struct {
 	Cutoff          int64
 	EventsDeleted   int64
 	SessionsDeleted int64
+	ErrorsDeleted   int64
 	Batches         int
 	Vacuumed        bool
 	Duration        time.Duration
@@ -97,6 +104,8 @@ type Result struct {
 // It never includes filesystem paths.
 type Status struct {
 	RetentionDays         int    `json:"retentionDays"`
+	ErrorsEnabled         bool   `json:"errorsEnabled"`
+	ErrorRetentionDays    int    `json:"errorRetentionDays"`
 	Enabled               bool   `json:"enabled"`
 	IntervalSeconds       int64  `json:"intervalSeconds"`
 	BatchSize             int    `json:"batchSize"`
@@ -114,9 +123,11 @@ type Status struct {
 	LastCleanupDurationMs int64  `json:"lastCleanupDurationMs"`
 	LastCleanupEvents     int64  `json:"lastCleanupEvents"`
 	LastCleanupSessions   int64  `json:"lastCleanupSessions"`
+	LastCleanupErrors     int64  `json:"lastCleanupErrors"`
 	LastCleanupError      string `json:"lastCleanupError,omitempty"`
 	TotalEventsDeleted    int64  `json:"totalEventsDeleted"`
 	TotalSessionsDeleted  int64  `json:"totalSessionsDeleted"`
+	TotalErrorsDeleted    int64  `json:"totalErrorsDeleted"`
 	LastVacuumAt          int64  `json:"lastVacuumAt"`
 	VacuumCount           int64  `json:"vacuumCount"`
 }
@@ -137,9 +148,11 @@ type Manager struct {
 	lastRunDuration    time.Duration
 	lastEvents         int64
 	lastSessions       int64
+	lastErrors         int64
 	lastError          string
 	totalEvents        int64
 	totalSessions      int64
+	totalErrors        int64
 	lastVacuumAt       time.Time
 	vacuumCount        int64
 	deletedSinceVacuum int64
@@ -171,7 +184,9 @@ func New(st *store.Store, opts Options) *Manager {
 }
 
 // Enabled reports whether a retention window is configured.
-func (m *Manager) Enabled() bool { return m.opts.RetentionDays > 0 }
+func (m *Manager) Enabled() bool {
+	return m.opts.RetentionDays > 0 || (m.opts.ErrorsEnabled && m.opts.ErrorRetentionDays > 0)
+}
 
 // Start loads the persisted pause flag and launches the scheduler. It is safe
 // to call once; an initial cleanup runs immediately unless paused.
@@ -332,9 +347,15 @@ func (m *Manager) execute(ctx context.Context) (Result, error) {
 	wallStart := time.Now()
 	result := Result{Cutoff: start.Unix() - int64(m.opts.RetentionDays)*86400}
 
-	runErr := m.deleteEvents(ctx, &result)
-	if runErr == nil {
-		runErr = m.deleteSessions(ctx, &result)
+	var runErr error
+	if m.opts.RetentionDays > 0 {
+		runErr = m.deleteEvents(ctx, &result)
+		if runErr == nil {
+			runErr = m.deleteSessions(ctx, &result)
+		}
+	}
+	if runErr == nil && m.opts.ErrorsEnabled && m.opts.ErrorRetentionDays > 0 {
+		runErr = m.deleteErrors(ctx, &result)
 	}
 	var vacuumErr string
 
@@ -344,7 +365,7 @@ func (m *Manager) execute(ctx context.Context) (Result, error) {
 	if runErr == nil && ctx.Err() == nil && m.opts.VacuumThreshold > 0 {
 		var doVacuum bool
 		m.mu.Lock()
-		m.deletedSinceVacuum += result.EventsDeleted + result.SessionsDeleted
+		m.deletedSinceVacuum += result.EventsDeleted + result.SessionsDeleted + result.ErrorsDeleted
 		doVacuum = m.deletedSinceVacuum >= int64(m.opts.VacuumThreshold)
 		m.mu.Unlock()
 		if doVacuum {
@@ -372,8 +393,10 @@ func (m *Manager) execute(ctx context.Context) (Result, error) {
 	m.lastRunDuration = result.Duration
 	m.lastEvents = result.EventsDeleted
 	m.lastSessions = result.SessionsDeleted
+	m.lastErrors = result.ErrorsDeleted
 	m.totalEvents += result.EventsDeleted
 	m.totalSessions += result.SessionsDeleted
+	m.totalErrors += result.ErrorsDeleted
 	if runErr == nil {
 		m.lastError = vacuumErr
 	} else if !isCancellation(runErr) {
@@ -383,10 +406,11 @@ func (m *Manager) execute(ctx context.Context) (Result, error) {
 	m.mu.Unlock()
 
 	if runErr == nil {
-		if result.EventsDeleted > 0 || result.SessionsDeleted > 0 || result.Vacuumed {
+		if result.EventsDeleted > 0 || result.SessionsDeleted > 0 || result.ErrorsDeleted > 0 || result.Vacuumed {
 			m.log.Info("retention cleanup finished",
 				"events", result.EventsDeleted,
 				"sessions", result.SessionsDeleted,
+				"errors", result.ErrorsDeleted,
 				"batches", result.Batches,
 				"duration", result.Duration,
 				"vacuumed", result.Vacuumed,
@@ -450,6 +474,32 @@ func (m *Manager) deleteSessions(ctx context.Context, result *Result) error {
 	}
 }
 
+func (m *Manager) deleteErrors(ctx context.Context, result *Result) error {
+	cutoff := m.now().Unix() - int64(m.opts.ErrorRetentionDays)*86400
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := m.st.DeleteErrorsBefore(ctx, cutoff, m.opts.BatchSize)
+		if err != nil {
+			return fmt.Errorf("delete error events: %w", err)
+		}
+		if n > 0 {
+			result.ErrorsDeleted += n
+			result.Batches++
+			if m.afterBatch != nil {
+				m.afterBatch()
+			}
+		}
+		if n < int64(m.opts.BatchSize) {
+			return nil
+		}
+		if err := m.batchPause(ctx); err != nil {
+			return err
+		}
+	}
+}
+
 func (m *Manager) batchPause(ctx context.Context) error {
 	if m.opts.BatchPause <= 0 {
 		return nil
@@ -472,18 +522,20 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	}
 
 	status := Status{
-		RetentionDays:   m.opts.RetentionDays,
-		Enabled:         m.Enabled(),
-		IntervalSeconds: int64((m.opts.Interval + time.Second - 1) / time.Second),
-		BatchSize:       m.opts.BatchSize,
-		VacuumThreshold: m.opts.VacuumThreshold,
-		DatabaseBytes:   stats.DatabaseBytes,
-		WALBytes:        stats.WALBytes,
-		TotalBytes:      stats.DatabaseBytes + stats.WALBytes,
-		Events:          stats.Events,
-		Sessions:        stats.Sessions,
-		OldestEventAt:   stats.OldestEventAt,
-		NewestEventAt:   stats.NewestEventAt,
+		RetentionDays:      m.opts.RetentionDays,
+		ErrorsEnabled:      m.opts.ErrorsEnabled,
+		ErrorRetentionDays: m.opts.ErrorRetentionDays,
+		Enabled:            m.Enabled(),
+		IntervalSeconds:    int64((m.opts.Interval + time.Second - 1) / time.Second),
+		BatchSize:          m.opts.BatchSize,
+		VacuumThreshold:    m.opts.VacuumThreshold,
+		DatabaseBytes:      stats.DatabaseBytes,
+		WALBytes:           stats.WALBytes,
+		TotalBytes:         stats.DatabaseBytes + stats.WALBytes,
+		Events:             stats.Events,
+		Sessions:           stats.Sessions,
+		OldestEventAt:      stats.OldestEventAt,
+		NewestEventAt:      stats.NewestEventAt,
 	}
 
 	m.mu.Lock()
@@ -496,9 +548,11 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	status.LastCleanupDurationMs = m.lastRunDuration.Milliseconds()
 	status.LastCleanupEvents = m.lastEvents
 	status.LastCleanupSessions = m.lastSessions
+	status.LastCleanupErrors = m.lastErrors
 	status.LastCleanupError = m.lastError
 	status.TotalEventsDeleted = m.totalEvents
 	status.TotalSessionsDeleted = m.totalSessions
+	status.TotalErrorsDeleted = m.totalErrors
 	if !m.lastVacuumAt.IsZero() {
 		status.LastVacuumAt = m.lastVacuumAt.Unix()
 	}
