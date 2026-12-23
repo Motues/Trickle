@@ -15,6 +15,7 @@ import OverviewView from './views/OverviewView.vue'
 import RealtimeView from './views/RealtimeView.vue'
 import SessionsView from './views/SessionsView.vue'
 import SettingsView from './views/SettingsView.vue'
+import ShareView from './views/ShareView.vue'
 import SystemSettingsView from './views/SystemSettingsView.vue'
 import VitalsView from './views/VitalsView.vue'
 import WebsitesView from './views/WebsitesView.vue'
@@ -22,6 +23,8 @@ import WebsitesView from './views/WebsitesView.vue'
 const route = useRoute()
 
 const isLogin = computed(() => route.value.name === 'login')
+/** Public read-only share route: no admin session, shell or redirect. */
+const isShare = computed(() => route.value.name === 'share')
 
 const currentView = computed(() => {
   switch (route.value.name) {
@@ -51,10 +54,14 @@ const currentView = computed(() => {
 function onUnauthorized(): void {
   auth.reset()
   websites.clear()
-  if (route.value.name !== 'login') navigate('/login', { replace: true })
+  if (route.value.name !== 'login' && route.value.name !== 'share') {
+    navigate('/login', { replace: true })
+  }
 }
 
 watchEffect(() => {
+  // Public share pages must render without a dashboard login.
+  if (isShare.value) return
   if (!auth.state.ready) return
   const name = route.value.name
   if (!auth.state.authenticated && name !== 'login') {
@@ -64,6 +71,12 @@ watchEffect(() => {
   if (auth.state.authenticated && name === 'login') {
     navigate('/', { replace: true })
   }
+})
+
+// Leaving a public share page for an admin route starts the session check
+// that was skipped while the share page was open.
+watch(isShare, (share) => {
+  if (!share && !auth.state.ready) void auth.init()
 })
 
 watch(
@@ -76,7 +89,7 @@ watch(
 onMounted(() => {
   startRouter()
   window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
-  void auth.init()
+  if (!isShare.value) void auth.init()
 })
 
 onBeforeUnmount(() => {
@@ -85,21 +98,25 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="!auth.state.ready" class="boot-screen">
-    <span class="boot-mark" aria-hidden="true" />
-    <p>{{ t('app.loading') }}</p>
-  </div>
+  <ShareView v-if="isShare" :token="route.params.token ?? ''" />
 
-  <LoginView v-else-if="isLogin || !auth.state.authenticated" />
+  <template v-else>
+    <div v-if="!auth.state.ready" class="boot-screen">
+      <span class="boot-mark" aria-hidden="true" />
+      <p>{{ t('app.loading') }}</p>
+    </div>
 
-  <AppShell v-else>
-    <!-- The settings sections share one view: switching them must not reset the
-         form or restart the status polling. -->
-    <component
-      :is="currentView"
-      :key="route.name === 'system-settings' ? 'system-settings' : route.path"
-    />
-  </AppShell>
+    <LoginView v-else-if="isLogin || !auth.state.authenticated" />
+
+    <AppShell v-else>
+      <!-- The settings sections share one view: switching them must not reset the
+           form or restart the status polling. -->
+      <component
+        :is="currentView"
+        :key="route.name === 'system-settings' ? 'system-settings' : route.path"
+      />
+    </AppShell>
+  </template>
 
   <ToastHost />
 </template>

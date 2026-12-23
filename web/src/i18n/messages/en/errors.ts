@@ -20,4 +20,11 @@ export const errorsEn = {
   'errors.passwordTooShort': 'The new password must be at least 8 characters',
   'errors.invalidCredentials': 'Incorrect username or password',
   'errors.tooManyLogins': 'Too many failed sign-in attempts. Try again later.',
+  'errors.sharePasswordTooShort': 'The share password must be at least 8 characters',
+  'errors.shareFilterFixed': 'Filters are fixed by the share link and cannot be changed',
+  'errors.shareNotFound': 'Share link not found',
+  'errors.shareUnavailable': 'This share link has expired or was revoked',
+  'errors.sharePasswordRequired': 'Enter the share password to continue',
+  'errors.shareInvalidPassword': 'Incorrect share password',
+  'errors.shareTooManyAttempts': 'Too many failed password attempts. Try again later.',
 }

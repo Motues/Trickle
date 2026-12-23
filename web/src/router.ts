@@ -12,6 +12,7 @@ export type RouteName =
   | 'settings'
   | 'system-settings'
   | 'account'
+  | 'share'
   | 'not-found'
 
 export interface RouteLocation {
@@ -69,6 +70,17 @@ function matchPath(path: string): RouteLocation {
   const overviewMatch = /^\/websites\/([^/]+)$/.exec(path)
   if (overviewMatch) {
     return { name: 'overview', path, params: { id: decodeURIComponent(overviewMatch[1]) } }
+  }
+
+  const shareMatch = /^\/share\/([^/]+)$/.exec(path)
+  if (shareMatch) {
+    let token: string
+    try {
+      token = decodeURIComponent(shareMatch[1])
+    } catch {
+      return { name: 'not-found', path, params: {} }
+    }
+    return { name: 'share', path, params: { token } }
   }
 
   return { name: 'not-found', path, params: {} }

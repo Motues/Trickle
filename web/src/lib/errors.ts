@@ -29,6 +29,18 @@ const MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   'expiresat must be in the future': 'apiTokens.form.expiresFuture',
   'token is revoked': 'apiTokens.errors.revoked',
   'token is expired': 'apiTokens.errors.expired',
+  'password must be at least 8 characters': 'errors.sharePasswordTooShort',
+  'invalid password': 'errors.shareInvalidPassword',
+  'password required': 'errors.sharePasswordRequired',
+  'too many failed password attempts': 'errors.shareTooManyAttempts',
+  'share link not found': 'errors.shareNotFound',
+  'share link has been revoked': 'errors.shareUnavailable',
+  'share link has expired': 'errors.shareUnavailable',
+  'share link is revoked': 'errors.shareUnavailable',
+  'share link is expired': 'errors.shareUnavailable',
+  'filter is fixed by the share link': 'errors.shareFilterFixed',
+  'share link name is required': 'share.form.nameRequired',
+  'expiresAt must be in the future': 'share.form.expiryFuture',
 }
 
 /** Coarse fallbacks for status-only failures (proxy pages, empty bodies). */

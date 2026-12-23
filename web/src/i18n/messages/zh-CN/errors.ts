@@ -20,4 +20,11 @@ export const errorsZh = {
   'errors.passwordTooShort': '新密码至少需要 8 个字符',
   'errors.invalidCredentials': '用户名或密码错误',
   'errors.tooManyLogins': '登录失败次数过多，请稍后重试',
+  'errors.sharePasswordTooShort': '分享密码至少需要 8 个字符',
+  'errors.shareFilterFixed': '筛选条件由分享链接固定，无法修改',
+  'errors.shareNotFound': '分享链接不存在',
+  'errors.shareUnavailable': '分享链接已过期或已被撤销',
+  'errors.sharePasswordRequired': '请输入分享密码后继续',
+  'errors.shareInvalidPassword': '分享密码不正确',
+  'errors.shareTooManyAttempts': '密码错误次数过多，请稍后重试',
 }

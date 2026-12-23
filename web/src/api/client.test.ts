@@ -393,6 +393,142 @@ describe('error handling', () => {
   })
 })
 
+describe('share links', () => {
+  it('omits the dashboard client header on public requests and sends the grant header', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        websiteName: 'Test',
+        timezone: 'UTC',
+        filters: ['path:eq:/about'],
+        hasPassword: true,
+        expiresAt: null,
+      }),
+    )
+
+    await api.shareMeta('trickle_sh_a/b', 'grant-1')
+
+    const [url, init] = fetchCall()
+    expect(url).toBe('/api/public/share/trickle_sh_a%2Fb')
+    expect(init.method).toBe('GET')
+    expect(init.headers).toMatchObject({
+      Accept: 'application/json',
+      'X-Trickle-Share-Grant': 'grant-1',
+    })
+    expect(init.headers).not.toHaveProperty('X-Trickle-Client')
+  })
+
+  it('does not dispatch the global unauthorized event for public 401 responses', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: { message: 'password required', code: 'password_required' } }, 401),
+    )
+
+    await expect(api.shareMeta('trickle_sh_token')).rejects.toMatchObject({
+      status: 401,
+      code: 'password_required',
+    })
+    expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
+  it('unlocks with a JSON password body and no client header', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ grant: 'grant-1', expiresAt: 1_800_000_000_000 }))
+
+    const result = await api.unlockShare('trickle_sh_token', 'secret-pass')
+
+    expect(result).toEqual({ grant: 'grant-1', expiresAt: 1_800_000_000_000 })
+    const [url, init] = fetchCall()
+    expect(url).toBe('/api/public/share/trickle_sh_token/unlock')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toMatchObject({ 'Content-Type': 'application/json' })
+    expect(init.headers).not.toHaveProperty('X-Trickle-Client')
+    expect(init.body).toBe(JSON.stringify({ password: 'secret-pass' }))
+  })
+
+  it('queries public analytics with time controls only and the grant header', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ pageviews: 0, range: {} }))
+
+    await api.shareStats(
+      'trickle_sh_token',
+      { startAt: 100, endAt: 200, unit: 'hour', compare: true },
+      'grant-2',
+    )
+    let url = requestUrl()
+    expect(url.pathname).toBe('/api/public/share/trickle_sh_token/stats')
+    expect(url.searchParams.get('startAt')).toBe('100')
+    expect(url.searchParams.get('endAt')).toBe('200')
+    expect(url.searchParams.get('unit')).toBe('hour')
+    expect(url.searchParams.get('compare')).toBe('prev')
+    expect(url.searchParams.has('filter')).toBe(false)
+    expect(fetchCall()[1].headers).toMatchObject({ 'X-Trickle-Share-Grant': 'grant-2' })
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(jsonResponse({ unit: 'hour', series: [], range: {} }))
+    await api.sharePageviews('trickle_sh_token', { startAt: 100, endAt: 200 })
+    url = requestUrl()
+    expect(url.pathname).toBe('/api/public/share/trickle_sh_token/pageviews')
+    expect(url.searchParams.has('compare')).toBe(false)
+    expect(fetchCall()[1].headers).not.toHaveProperty('X-Trickle-Share-Grant')
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(jsonResponse({ type: 'path', values: [] }))
+    await api.shareMetrics(
+      'trickle_sh_token',
+      'path',
+      { startAt: 100, endAt: 200, limit: 10, offset: 0, search: '' },
+      'grant-3',
+    )
+    url = requestUrl()
+    expect(url.pathname).toBe('/api/public/share/trickle_sh_token/metrics')
+    expect(url.searchParams.get('type')).toBe('path')
+    expect(url.searchParams.get('limit')).toBe('10')
+    expect(url.searchParams.get('offset')).toBe('0')
+    expect(url.searchParams.has('search')).toBe(false)
+    expect(url.searchParams.has('filter')).toBe(false)
+    expect(fetchCall()[1].headers).toMatchObject({ 'X-Trickle-Share-Grant': 'grant-3' })
+  })
+
+  it('manages share links with authenticated dashboard requests', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: [{ id: 's1' }] }))
+    await expect(api.listShares('site a/b')).resolves.toEqual([{ id: 's1' }])
+    expect(fetchCall()[0]).toBe('/api/websites/site%20a%2Fb/shares')
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: [] }))
+    await expect(api.listShares('site')).resolves.toEqual([])
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ id: 's1', token: 'trickle_sh_x', link: 'http://x/#/share/trickle_sh_x' }, 201),
+    )
+    await api.createShare('site', {
+      name: 'Report',
+      filters: ['path:eq:/'],
+      password: 'secret-pass',
+    })
+    let [url, init] = fetchCall()
+    expect(url).toBe('/api/websites/site/shares')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toMatchObject({ 'X-Trickle-Client': 'dashboard' })
+    expect(init.body).toBe(
+      JSON.stringify({ name: 'Report', filters: ['path:eq:/'], password: 'secret-pass' }),
+    )
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 's 1', token: 't', link: 'l' }))
+    await api.rotateShare('site', 's 1')
+    ;[url, init] = fetchCall()
+    expect(url).toBe('/api/websites/site/shares/s%201/rotate')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toMatchObject({ 'X-Trickle-Client': 'dashboard' })
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await api.revokeShare('site', 's 1')
+    ;[url, init] = fetchCall()
+    expect(url).toBe('/api/websites/site/shares/s%201')
+    expect(init.method).toBe('DELETE')
+    expect(init.headers).toMatchObject({ 'X-Trickle-Client': 'dashboard' })
+  })
+})
+
 class FakeXHR {
   static instances: FakeXHR[] = []
 

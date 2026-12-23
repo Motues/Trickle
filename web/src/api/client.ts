@@ -14,10 +14,17 @@ import type {
   MetricsQuery,
   MetricsResponse,
   PageviewsResponse,
+  PublicShareMeta,
   RealtimeResponse,
   SessionDetail,
   SessionsQuery,
   SessionsResponse,
+  ShareAnalyticsQuery,
+  ShareCreateInput,
+  ShareCreated,
+  ShareLink,
+  ShareMetricsQuery,
+  ShareUnlockResult,
   StatsResponse,
   StorageStatus,
   User,
@@ -36,6 +43,8 @@ import { t } from '../i18n'
  */
 const CLIENT_HEADER = 'X-Trickle-Client'
 const CLIENT_VALUE = 'dashboard'
+/** Carries the short-lived unlock grant for password-protected share links. */
+const SHARE_GRANT_HEADER = 'X-Trickle-Share-Grant'
 
 /** Dispatched on every 401 so the app can drop its auth state and redirect. */
 export const UNAUTHORIZED_EVENT = 'trickle:unauthorized'
@@ -81,6 +90,14 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   query?: QueryParams
+  /** Extra request headers, e.g. the public share grant. */
+  headers?: Record<string, string>
+  /**
+   * Public endpoints: do not send the dashboard CSRF header and do not dispatch
+   * the global unauthorized event on 401 (a share password challenge or wrong
+   * password must not sign an admin out).
+   */
+  public?: boolean
 }
 
 interface ParsedError {
@@ -138,8 +155,9 @@ function uploadFailure(xhr: XMLHttpRequest): ApiError {
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    [CLIENT_HEADER]: CLIENT_VALUE,
+    ...options.headers,
   }
+  if (!options.public) headers[CLIENT_HEADER] = CLIENT_VALUE
   const init: RequestInit = {
     method: options.method ?? 'GET',
     credentials: 'same-origin',
@@ -157,7 +175,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw new ApiError(t('errors.network'), 0, 'network')
   }
 
-  if (response.status === 401) {
+  if (response.status === 401 && !options.public) {
     window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
   }
   if (!response.ok) throw await toApiError(response)
@@ -171,6 +189,23 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 function sitePath(id: string, suffix = ''): string {
   return `/api/websites/${encodeURIComponent(id)}${suffix}`
+}
+
+function sharePath(token: string, suffix = ''): string {
+  return `/api/public/share/${encodeURIComponent(token)}${suffix}`
+}
+
+function shareGrantHeaders(grant?: string): Record<string, string> | undefined {
+  return grant ? { [SHARE_GRANT_HEADER]: grant } : undefined
+}
+
+function shareAnalyticsQuery(query: ShareAnalyticsQuery): QueryParams {
+  return {
+    startAt: query.startAt,
+    endAt: query.endAt,
+    unit: query.unit,
+    compare: query.compare ? 'prev' : undefined,
+  }
 }
 
 function analyticsQuery(query: AnalyticsQuery): QueryParams {
@@ -343,6 +378,77 @@ export const api = {
   },
   resetWebsite(id: string): Promise<void> {
     return request<void>(sitePath(id, '/reset'), { method: 'POST' })
+  },
+
+  // -- read-only share links (management) ---------------------------------
+  async listShares(id: string): Promise<ShareLink[]> {
+    const response = await request<{ data: ShareLink[] }>(sitePath(id, '/shares'))
+    return response.data ?? []
+  },
+  createShare(id: string, input: ShareCreateInput): Promise<ShareCreated> {
+    return request<ShareCreated>(sitePath(id, '/shares'), { method: 'POST', body: input })
+  },
+  /** Issues a fresh URL; the previous one stops working immediately. */
+  rotateShare(id: string, shareId: string): Promise<ShareCreated> {
+    return request<ShareCreated>(sitePath(id, `/shares/${encodeURIComponent(shareId)}/rotate`), {
+      method: 'POST',
+    })
+  },
+  revokeShare(id: string, shareId: string): Promise<void> {
+    return request<void>(sitePath(id, `/shares/${encodeURIComponent(shareId)}`), {
+      method: 'DELETE',
+    })
+  },
+
+  // -- public share endpoints (no dashboard session) -----------------------
+  shareMeta(token: string, grant?: string): Promise<PublicShareMeta> {
+    return request<PublicShareMeta>(sharePath(token), {
+      public: true,
+      headers: shareGrantHeaders(grant),
+    })
+  },
+  unlockShare(token: string, password: string): Promise<ShareUnlockResult> {
+    return request<ShareUnlockResult>(sharePath(token, '/unlock'), {
+      method: 'POST',
+      body: { password },
+      public: true,
+    })
+  },
+  shareStats(token: string, query: ShareAnalyticsQuery, grant?: string): Promise<StatsResponse> {
+    return request<StatsResponse>(sharePath(token, '/stats'), {
+      query: shareAnalyticsQuery(query),
+      headers: shareGrantHeaders(grant),
+      public: true,
+    })
+  },
+  sharePageviews(
+    token: string,
+    query: ShareAnalyticsQuery,
+    grant?: string,
+  ): Promise<PageviewsResponse> {
+    return request<PageviewsResponse>(sharePath(token, '/pageviews'), {
+      query: shareAnalyticsQuery(query),
+      headers: shareGrantHeaders(grant),
+      public: true,
+    })
+  },
+  shareMetrics(
+    token: string,
+    type: MetricType,
+    query: ShareMetricsQuery,
+    grant?: string,
+  ): Promise<MetricsResponse> {
+    return request<MetricsResponse>(sharePath(token, '/metrics'), {
+      query: {
+        ...shareAnalyticsQuery(query),
+        type,
+        limit: query.limit,
+        offset: query.offset,
+        search: query.search || undefined,
+      },
+      headers: shareGrantHeaders(grant),
+      public: true,
+    })
   },
 
   // -- analytics ----------------------------------------------------------

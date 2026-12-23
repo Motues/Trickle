@@ -15,6 +15,7 @@ import { componentsZh } from './zh-CN/components'
 import { dateRangeZh } from './zh-CN/dateRange'
 import { errorsZh } from './zh-CN/errors'
 import { formatZh } from './zh-CN/format'
+import { shareZh } from './zh-CN/share'
 
 import { commonEn } from './en/common'
 import { authEn } from './en/auth'
@@ -33,6 +34,7 @@ import { componentsEn } from './en/components'
 import { dateRangeEn } from './en/dateRange'
 import { errorsEn } from './en/errors'
 import { formatEn } from './en/format'
+import { shareEn } from './en/share'
 
 /**
  * The Simplified Chinese catalog is the source of truth: every other locale is
@@ -57,6 +59,7 @@ export const zhCN = {
   ...dateRangeZh,
   ...errorsZh,
   ...formatZh,
+  ...shareZh,
 }
 
 export type MessageKey = keyof typeof zhCN
@@ -79,4 +82,5 @@ export const en: Record<MessageKey, string> = {
   ...dateRangeEn,
   ...errorsEn,
   ...formatEn,
+  ...shareEn,
 }

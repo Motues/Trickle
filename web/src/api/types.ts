@@ -485,3 +485,70 @@ export interface VitalsQuery extends AnalyticsQuery {
   minSamples?: number
   search?: string
 }
+
+// -- read-only share links ---------------------------------------------------
+
+/** Management view of a share link. Secrets (token, hashes) are never returned. */
+export interface ShareLink {
+  id: string
+  name: string
+  /** Display-only prefix of the public token. */
+  prefix: string
+  /** Canonical field:op:value filters enforced on every public query. */
+  filters: string[]
+  /** Unix milliseconds; null means never expires. */
+  expiresAt: number | null
+  hasPassword: boolean
+  /** Unix milliseconds. */
+  createdAt: number
+  /** Unix milliseconds; null when never used. */
+  lastUsedAt: number | null
+  /** Unix milliseconds; null while active. */
+  revokedAt: number | null
+}
+
+export interface ShareCreateInput {
+  name: string
+  filters?: string[]
+  /** Unix milliseconds in the future. */
+  expiresAt?: number
+  /** Optional password (at least 8 bytes). */
+  password?: string
+}
+
+/** Create/rotate response: the full URL and token are returned exactly once. */
+export interface ShareCreated extends ShareLink {
+  token: string
+  link: string
+}
+
+/** Minimal metadata exposed by a public share link. */
+export interface PublicShareMeta {
+  websiteName: string
+  timezone: string
+  filters: string[]
+  hasPassword: boolean
+  /** Unix milliseconds; null means never expires. */
+  expiresAt: number | null
+}
+
+export interface ShareUnlockResult {
+  /** Short-lived HMAC grant sent as the grant header on public requests. */
+  grant: string
+  /** Unix milliseconds. */
+  expiresAt: number
+}
+
+/** Public share queries carry time controls only; filters are fixed server-side. */
+export interface ShareAnalyticsQuery {
+  startAt: number
+  endAt: number
+  unit?: Unit
+  compare?: boolean
+}
+
+export interface ShareMetricsQuery extends ShareAnalyticsQuery {
+  limit?: number
+  offset?: number
+  search?: string
+}
