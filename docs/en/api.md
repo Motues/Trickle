@@ -33,6 +33,11 @@ Umami-compatible collection API.
 - Expired `auth_session` rows are pruned on login and logout. Revoked rows are
   kept until their original expiry so the revocation state is still present
   after a restart.
+- Read-only API tokens (`trickle_ro_...`) authenticate the read-only
+  analytics endpoints and the badge endpoint through `Authorization: Bearer`
+  or, for README badges, a `token` query parameter. They are managed with an
+  admin session cookie under `/api/tokens`, store only a SHA-256 hash, and can
+  be scoped to one website, expired or revoked. See §5.
 
 ## 1. Authentication
 
@@ -887,7 +892,194 @@ asset names do not become label values. `query` is one of `stats`,
 `ipinfo` or `ipapi`; local lookups are not counted. Histograms use buckets
 from 5 ms to 10 s plus `+Inf`.
 
-## 5. Caching and performance
+## 5. Read-only API tokens and badges
+
+Read-only API tokens let scripts, dashboards and README badges read analytics
+without an admin session. They can never change data or settings. A token is
+identified by the prefix `trickle_ro_`, and the full plaintext is shown exactly
+once when the token is created or rotated. Only its SHA-256 hex digest is
+stored in the `api_token` table (with a non-reversible display prefix), so a
+copy of the database cannot be used to recover the token.
+
+### 5.1 Managing tokens
+
+Token management requires an admin session cookie. Bearer tokens are rejected
+on these endpoints, and mutations require the `X-Trickle-Client: dashboard`
+header like every other state-changing `/api` request.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/tokens` | List tokens (metadata only) |
+| POST | `/api/tokens` | Create a token; the plaintext is returned once |
+| POST | `/api/tokens/{id}/rotate` | Replace the token hash; the new plaintext is returned once |
+| DELETE | `/api/tokens/{id}` | Revoke a token (`204`) |
+
+`GET /api/tokens` returns `{"data": [...]}`. Each `APIToken` is:
+
+```json
+{
+  "id": "53d1...",
+  "name": "README badge",
+  "prefix": "trickle_ro_AbCdEf",
+  "websiteId": "",
+  "createdAt": 1736500000,
+  "lastUsedAt": null,
+  "expiresAt": 1739092000,
+  "revokedAt": null
+}
+```
+
+- `websiteId` is `""` for every live website, otherwise the only website the
+  token may read.
+- All timestamps are Unix **seconds**. `lastUsedAt`, `expiresAt`, and
+  `revokedAt` are `null` when unset.
+- The plaintext token and its hash are never included in list responses.
+
+Create a token with `POST /api/tokens`:
+
+```http
+POST /api/tokens
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"name":"README badge","websiteId":"<website-id>","expiresAt":1739092000}
+```
+
+- `name` is trimmed and required (1–100 bytes); `websiteId` may be omitted or
+  `""` for all websites, and a non-empty value must name a live website;
+  `expiresAt` is optional and must be a future Unix second. Omit it (or send
+  `null`) for a token that never expires.
+- `201` with the `APIToken` fields plus `"token": "trickle_ro_..."` — this is
+  the only time the plaintext is returned.
+- `400` for an invalid body, blank or too-long name, or non-future `expiresAt`;
+  `404` for an unknown or deleted `websiteId`; `401` without an admin session;
+  `403` without the client header.
+
+```bash
+curl -i -b cookies.txt https://analytics.example.com/api/tokens \
+  -H 'Content-Type: application/json' \
+  -H 'X-Trickle-Client: dashboard' \
+  -d '{"name":"README badge","websiteId":"<website-id>"}'
+```
+
+`POST /api/tokens/{id}/rotate` issues a new plaintext token for the same row:
+the name, scope and expiry stay unchanged, the new hash replaces the old one,
+and the old token starts returning `401` immediately. It returns `200` with
+the `APIToken` fields plus the new `token` (shown once). Rotating an unknown
+token returns `404`; rotating a revoked or expired token returns `409` with
+`"token is revoked"` or `"token is expired"`.
+
+`DELETE /api/tokens/{id}` marks the token revoked (`revokedAt` is set) and
+returns `204`. Revocation is immediate and idempotent: repeating it returns
+`204` and keeps the original `revokedAt`. An unknown ID returns `404`. Later
+requests using the token get `401`.
+
+Successful authentication records `lastUsedAt`. To keep read traffic off the
+single SQLite writer, the timestamp is written at most once per token per
+minute; a quieter token may therefore show a timestamp up to about a minute
+behind. Authentication still checks the database on every request, so
+revocation and expiry are immediate.
+
+Token validation uses a constant-time digest comparison and does not reveal
+whether an unknown, revoked or expired credential failed. Tokens are never
+written to logs; the access log records the path only, never the query string
+or `Authorization` header.
+
+### 5.2 Using a read-only token
+
+Send the token as `Authorization: Bearer <token>`:
+
+```bash
+curl -H 'Authorization: Bearer trickle_ro_...' \
+  'https://analytics.example.com/api/websites/<website-id>/stats?startAt=1736500000000&endAt=1736586400000'
+```
+
+The following endpoints accept either a dashboard session cookie or a
+read-only token, and support both `GET` and `HEAD`:
+
+- `GET /api/websites` — a website-scoped token sees only its own website
+- `GET /api/websites/{id}`
+- `GET /api/websites/{id}/stats`
+- `GET /api/websites/{id}/pageviews`
+- `GET /api/websites/{id}/metrics`
+- `GET /api/websites/{id}/events`
+- `GET /api/websites/{id}/sessions`
+- `GET /api/websites/{id}/sessions/{sessionId}`
+- `GET /api/websites/{id}/realtime`
+- `GET /api/websites/{id}/export`
+
+Response bodies are identical to cookie-authenticated requests. A valid
+session cookie still works everywhere; when a request carries both a valid
+cookie and a token, the cookie identity is used.
+
+Everything else stays behind the admin session: `/api/auth/*` (apart from the
+public status, login and logout calls), `/api/settings/*`, `/api/tokens*` and
+every write method (`POST`, `PATCH`, `PUT`, `DELETE`) reject bearer-only
+requests with `401`. The public collection endpoints `/api/send` and
+`/api/batch` remain public and do not use tokens. A website-scoped token receives
+`404` for any other website ID, the same answer as for a non-existent website,
+so it cannot probe which other websites exist. Missing, malformed, unknown,
+revoked or expired tokens receive
+`401 {"error":{"code":"401","message":"unauthorized"}}`.
+
+### 5.3 Badge endpoint
+
+`GET /badge/{websiteId}.svg` (also `HEAD`) returns an SVG status badge for a
+website. No dashboard session is needed, but it still requires a read-only
+token that allows the website. The token can be passed either as
+`Authorization: Bearer <token>` or, for GitHub READMEs that cannot set
+headers, as the `token` query parameter:
+
+```markdown
+![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
+```
+
+When both are present, the `Authorization` header wins. Query parameters:
+
+| Parameter | Values | Default | Meaning |
+|---|---|---|---|
+| `metric` | `pageviews`, `visitors` | `pageviews` | Metric shown on the badge |
+| `period` | `today`, `24h`, `7d`, `30d` | `today` | Time window |
+| `label` | up to 64 characters | `Pageviews` / `Visitors` | Optional custom label |
+
+- `today` uses the website's local day (midnight to midnight in its timezone,
+  DST-aware) and the same totals as `analytics.Today`, matching the website
+  list and the overview's "today" numbers.
+- `24h`, `7d` and `30d` are rolling windows ending at the server's current
+  time (including the current second) and use the same `Stats` totals as the
+  overview for the equivalent range.
+- The value is rendered as a raw integer (not abbreviated). The SVG is valid
+  XML with `role="img"`, `<title>`, and `aria-label`; the custom `label` is
+  XML-escaped and control characters or invalid UTF-8 are rejected.
+- `200` responses carry `Content-Type: image/svg+xml; charset=utf-8`,
+  `Cache-Control: public, max-age=60`, and `Vary: Authorization`. Because the
+  response may be cached for up to a minute, a badge can trail the dashboard by
+  up to about 60 seconds.
+
+Errors use the normal JSON error format:
+
+| Status | When |
+|---|---|
+| `400` | `metric` or `period` is not one of the values above, or `label` is too long or contains control characters |
+| `401` | Missing, malformed, unknown, revoked or expired token |
+| `403` | Token is scoped to a different website (the response does not reveal whether the requested website exists or its name) |
+| `404` | Allowed token, but the website does not exist |
+| `405` | Method other than `GET` or `HEAD` |
+| `429` | Per-IP badge rate limit exceeded; `Retry-After` holds the wait in seconds |
+
+Badge requests are throttled per client IP with a token bucket of **120
+requests per minute** (burst 120); `X-Forwarded-For` is honored only from
+trusted proxies. The limiter is in memory, so counters reset on restart.
+
+Because a README badge carries the token in the query string, treat the badge
+URL as a secret: it can appear in browser history, reverse-proxy logs, or
+GitHub's rendered page. Trickle's own access log omits query strings and
+`Authorization` headers, but other proxies may not. Prefer `Authorization:
+Bearer` for scripts, serve Trickle over HTTPS, and rotate or revoke the token
+if a badge URL leaks. Each token stores only its hash, so a leaked database
+does not expose usable tokens.
+
+## 6. Caching and performance
 
 - Successful `stats`, `pageviews`, and `metrics` responses are cached in memory
   for **30 seconds**. The key is the full path plus query string. Website

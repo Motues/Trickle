@@ -160,6 +160,28 @@ On Linux, run the binary from a directory writable by its user; `-db` and the
 See [Tracking](docs/en/tracking.md) for SPA behavior, custom events, domain
 rules, CSP, and verification.
 
+### Read-only API tokens and badges
+
+Create a read-only token under **System settings → API tokens**, optionally
+scoped to one website and given an expiry. The plaintext is shown only once at
+creation or rotation; Trickle stores only its SHA-256 hash, and the token can
+only read the analytics endpoints, never settings, auth, token management, or
+writes. Rotating invalidates the old token immediately, and revoking it takes
+effect at once.
+
+Use the token as `Authorization: Bearer trickle_ro_...` for scripts, or embed a
+status badge in a README (the token travels in the query string because GitHub
+cannot send custom headers):
+
+```markdown
+![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
+```
+
+The badge supports `metric=pageviews|visitors`, `period=today|24h|7d|30d`, and
+an optional `label`. See [HTTP API](docs/en/api.md) §5 for the token management
+API, badge parameters, caching, rate limits, and error codes. Treat badge URLs
+as secrets and rotate or revoke a token if one leaks.
+
 ## Configuration
 
 All settings are environment variables; the most important ones are:
@@ -217,6 +239,10 @@ variables; changes and downloads apply immediately.
   a suspected cookie leak, use **Account settings → Sign out of all devices**;
   changing the password or username also invalidates every other session, and
   the revocation survives restarts.
+- Read-only API tokens store only a SHA-256 hash; their plaintext is shown once
+  at creation or rotation. They can be scoped, expired, rotated, or revoked
+  immediately. README badge URLs carry the token in the query string, so keep
+  them private and serve Trickle over HTTPS; rotate or revoke a leaked token.
 
 ## Backup, upgrades, and retention
 

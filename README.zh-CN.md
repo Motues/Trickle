@@ -148,6 +148,23 @@ Expand-Archive .\trickle_0.1.0_windows_amd64.zip -DestinationPath .
 
 SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs/zh-CN/tracking.md)。
 
+### 只读 API 令牌与状态徽章
+
+在 **系统设置 → API 令牌** 中创建只读令牌，可以限定单个站点并设置过期时间。明文只在
+创建或轮换时显示一次，Trickle 只保存其 SHA-256 哈希；令牌只能读取统计端点，无法访问
+设置、鉴权、令牌管理或任何写接口。轮换后旧令牌立即失效，撤销也立即生效。
+
+脚本调用使用 `Authorization: Bearer trickle_ro_...`；也可以在 README 中嵌入统计徽章
+（GitHub 无法发送自定义请求头，因此 token 放在查询参数里）：
+
+```markdown
+![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
+```
+
+徽章支持 `metric=pageviews|visitors`、`period=today|24h|7d|30d` 以及可选的 `label`。
+令牌管理 API、徽章参数、缓存、限流与错误码见 [HTTP API](docs/zh-CN/api.md) 第 5 节。
+请把徽章 URL 当作机密；如果泄露，请立即轮换或撤销对应令牌。
+
 ## 配置
 
 所有配置都通过环境变量完成，最常用的几项：
@@ -198,6 +215,9 @@ IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表�
 - 仪表盘会话保存在服务端 SQLite 中，可以撤销。怀疑登录 Cookie 泄露时，在
   **账户设置 → 退出所有设备** 中让所有会话立即失效；修改密码或用户名同样会使
   其他会话失效，且撤销状态在重启后仍然有效。
+- 只读 API 令牌只保存 SHA-256 哈希，明文只在创建或轮换时显示一次，可限定站点、
+  设置过期时间并立即轮换或撤销。README 徽章 URL 把令牌放在查询参数里，请妥善保管
+  并让 Trickle 运行在 HTTPS 之后；一旦泄露应立即轮换或撤销。
 
 ## 备份、升级与数据保留
 

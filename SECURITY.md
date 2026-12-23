@@ -24,7 +24,9 @@ steps if possible. You should receive an initial response within a few days.
   ranges are loopback and private networks; narrow `TRICKLE_TRUSTED_PROXIES`
   when your topology allows it.
 - Treat `TRICKLE_SECRET`, the database, and backups as sensitive: they contain
-  user password hashes, analytics data, and dashboard session rows.
+  user password hashes, analytics data, dashboard session rows, and read-only
+  API token hashes. Token plaintexts are shown only once at creation or
+  rotation and are never stored.
 - Dashboard sessions are revocable server-side: each cookie names a row in
   `auth_session` in SQLite. Signing out, **Account settings → Sign out of all
   devices** (`POST /api/auth/logout-all`), and changing the password or
@@ -40,3 +42,17 @@ steps if possible. You should receive an initial response within a few days.
 - The public collection endpoints are throttled per address and capped in
   concurrency. Tune `TRICKLE_INGEST_RATE_PER_MIN`, `TRICKLE_INGEST_BURST`, and
   `TRICKLE_MAX_INFLIGHT` if a busy shared egress address is being limited.
+- Read-only API tokens (`System settings → API tokens`) can only read the
+  analytics endpoints and status badges; they cannot call auth, settings,
+  token management, or any write endpoint. A token may be scoped to one
+  website, given an expiry, rotated (the old token stops working immediately)
+  or revoked. Each token response and list entry omits the plaintext and hash;
+  both creation and rotation responses carry the plaintext once, so store it
+  immediately. Only the SHA-256 hash and a short display prefix are persisted.
+- Badge requests put the token in the query string (`?token=...`) because
+  GitHub README images cannot send headers. Treat such badge URLs as secrets:
+  they can leak through browser history, README history, or proxy logs. The
+  badge endpoint is rate-limited per client IP (120 requests/minute, in
+  memory, resets on restart) and Trickle's own access log omits query strings,
+  but other proxies may not. Prefer `Authorization: Bearer` for scripts, keep
+  Trickle behind HTTPS, and rotate or revoke a token whose badge URL leaked.

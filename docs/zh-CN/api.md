@@ -24,6 +24,10 @@ Umami 兼容采集 API 的公开契约。
   SQLite 中，重启后仍然有效。同源浏览器请求会自动携带该 Cookie。
 - 过期的 `auth_session` 行会在登录和退出登录时顺带清理；已撤销的行保留到其原本的
   过期时间，这样重启后仍能看到撤销状态。
+- 只读 API 令牌（`trickle_ro_...`）用于只读统计端点与徽章端点：既可通过
+  `Authorization: Bearer` 传给 API，也可在 README 徽章中放在 `token` 查询参数里。
+  令牌在 `/api/tokens` 下用管理员会话 Cookie 管理，服务端只保存 SHA-256 哈希，
+  可以限定单个站点、设置过期时间或撤销。详见第 5 节。
 
 ## 1. 鉴权
 
@@ -824,7 +828,169 @@ Prometheus 文本输出格式（`text/plain; version=0.0.4`）。访问受保护
 `export`，耗时包含缓存查找与响应渲染。`provider` 取值为 `ipinfo` 或 `ipapi`；
 本地查询不计数。直方图桶范围 5 ms 到 10 s，另含 `+Inf`。
 
-## 5. 缓存与性能
+## 5. 只读 API 令牌与徽章
+
+只读 API 令牌让脚本、看板和 README 徽章在不需要管理员会话的情况下读取统计数据，
+但不能修改数据或设置。令牌前缀为 `trickle_ro_`，完整明文只在创建或轮换时返回一次；
+`api_token` 表只保存 SHA-256 十六进制摘要和不可还原的展示前缀，因此拿到数据库副本
+也无法还原令牌。
+
+### 5.1 管理令牌
+
+令牌管理必须使用管理员会话 Cookie：Bearer 令牌访问这些端点会被拒绝，写操作与其它
+`/api` 写请求一样需要 `X-Trickle-Client: dashboard` 请求头。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/tokens` | 列出令牌（仅元数据） |
+| POST | `/api/tokens` | 创建令牌，明文只返回一次 |
+| POST | `/api/tokens/{id}/rotate` | 替换令牌哈希，新明文只返回一次 |
+| DELETE | `/api/tokens/{id}` | 撤销令牌（`204`） |
+
+`GET /api/tokens` 返回 `{"data": [...]}`，每个 `APIToken` 形如：
+
+```json
+{
+  "id": "53d1...",
+  "name": "README badge",
+  "prefix": "trickle_ro_AbCdEf",
+  "websiteId": "",
+  "createdAt": 1736500000,
+  "lastUsedAt": null,
+  "expiresAt": 1739092000,
+  "revokedAt": null
+}
+```
+
+- `websiteId` 为 `""` 表示可读取全部存活站点，否则只能读取该站点。
+- 所有时间戳均为 Unix **秒**；`lastUsedAt`、`expiresAt`、`revokedAt` 未设置时为
+  `null`。
+- 列表响应绝不包含明文令牌或其哈希。
+
+创建令牌：
+
+```http
+POST /api/tokens
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"name":"README badge","websiteId":"<website-id>","expiresAt":1739092000}
+```
+
+- `name` 会去除首尾空白，必填（1–100 字节）；`websiteId` 可省略或传 `""` 表示
+  全部站点，非空时必须指向一个存活站点；`expiresAt` 可选，必须是未来的 Unix 秒。
+  省略或传 `null` 表示永不过期。
+- `201`，返回 `APIToken` 字段以及 `"token": "trickle_ro_..."`——这是明文唯一一次
+  出现在响应中。
+- 请求体非法、名称为空或过长、`expiresAt` 不在未来返回 `400`；`websiteId` 不存在
+  或已删除返回 `404`；没有管理员会话返回 `401`；缺少客户端请求头返回 `403`。
+
+```bash
+curl -i -b cookies.txt https://analytics.example.com/api/tokens \
+  -H 'Content-Type: application/json' \
+  -H 'X-Trickle-Client: dashboard' \
+  -d '{"name":"README badge","websiteId":"<website-id>"}'
+```
+
+`POST /api/tokens/{id}/rotate` 为同一行生成新的明文令牌：名称、站点范围和过期时间
+保持不变，新哈希替换旧哈希，旧令牌立即开始返回 `401`。成功返回 `200`，响应包含
+`APIToken` 字段和新的 `token`（只显示一次）。轮换不存在的令牌返回 `404`；轮换已撤销
+或已过期的令牌返回 `409`，消息分别为 `"token is revoked"` / `"token is expired"`。
+
+`DELETE /api/tokens/{id}` 将令牌标记为已撤销（写入 `revokedAt`）并返回 `204`。
+撤销立即生效且幂等：重复撤销仍返回 `204` 并保留最初的 `revokedAt`；未知 ID 返回
+`404`。之后使用该令牌的请求均返回 `401`。
+
+鉴权成功会更新 `lastUsedAt`。为了避免读请求把单写 SQLite 拖成写放大，同一令牌最多
+每分钟写入一次时间戳，因此使用较少的令牌显示的时间最多可能滞后约一分钟；但每次请求
+仍会查询数据库，所以撤销与过期立即生效。
+
+校验时对摘要做常量时间比较，不会区分未知、已撤销或已过期的凭证。令牌不会写入日志：
+访问日志只记录路径，不记录查询串或 `Authorization` 请求头。
+
+### 5.2 使用只读令牌
+
+在请求头中携带 `Authorization: Bearer <token>`：
+
+```bash
+curl -H 'Authorization: Bearer trickle_ro_...' \
+  'https://analytics.example.com/api/websites/<website-id>/stats?startAt=1736500000000&endAt=1736586400000'
+```
+
+以下端点同时支持仪表盘会话 Cookie 与只读令牌，且都支持 `GET` 和 `HEAD`：
+
+- `GET /api/websites`——限定站点的令牌只会看到自己的站点
+- `GET /api/websites/{id}`
+- `GET /api/websites/{id}/stats`
+- `GET /api/websites/{id}/pageviews`
+- `GET /api/websites/{id}/metrics`
+- `GET /api/websites/{id}/events`
+- `GET /api/websites/{id}/sessions`
+- `GET /api/websites/{id}/sessions/{sessionId}`
+- `GET /api/websites/{id}/realtime`
+- `GET /api/websites/{id}/export`
+
+响应体与 Cookie 登录时完全一致。有效的会话 Cookie 仍可用于任何端点；请求同时带有有效
+Cookie 和令牌时，使用 Cookie 对应的管理员身份。
+
+其余端点仍然只允许管理员会话：除公开的状态、登录、登出外，`/api/auth/*`、
+`/api/settings/*`、`/api/tokens*` 以及所有写方法（`POST`、`PATCH`、`PUT`、`DELETE`）
+对仅带 Bearer 令牌的请求返回 `401`。公开采集端点 `/api/send` 与 `/api/batch`
+保持公开，不使用令牌。限定站点的令牌访问其他站点 ID 时返回 `404`，与访问不存在的
+站点相同，避免探测其他站点是否存在。缺失、格式错误、未知、已撤销或已过期的令牌统一返回
+`401 {"error":{"code":"401","message":"unauthorized"}}`。
+
+### 5.3 徽章端点
+
+`GET /badge/{websiteId}.svg`（也支持 `HEAD`）返回站点统计徽章 SVG。它不需要管理员
+会话，但仍要求携带对该站点有权限的只读令牌。令牌可以放在
+`Authorization: Bearer <token>` 请求头中，也可以为了 GitHub README 放在 `token`
+查询参数里：
+
+```markdown
+![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
+```
+
+两者同时存在时以 `Authorization` 请求头为准。查询参数：
+
+| 参数 | 取值 | 默认 | 说明 |
+|---|---|---|---|
+| `metric` | `pageviews`、`visitors` | `pageviews` | 徽章显示的指标 |
+| `period` | `today`、`24h`、`7d`、`30d` | `today` | 时间范围 |
+| `label` | 最多 64 个字符 | `Pageviews` / `Visitors` | 可选自定义标签 |
+
+- `today` 按站点时区的本地日（当地零点到次日零点，自动处理夏令时）计算，复用
+  `analytics.Today`，与站点列表和概览的“今日”口径一致。
+- `24h`、`7d`、`30d` 是截止到服务端当前时间（包含当前秒）的滚动窗口，复用概览
+  相同范围的 `Stats` 统计口径。
+- 数值以原始整数展示（不做缩写）。SVG 是合法 XML，带 `role="img"`、`<title>` 和
+  `aria-label`；自定义 `label` 会做 XML 转义，包含控制字符或非法 UTF-8 时返回
+  `400`。
+- `200` 响应带 `Content-Type: image/svg+xml; charset=utf-8`、
+  `Cache-Control: public, max-age=60` 和 `Vary: Authorization`。由于响应最多可能被
+  缓存 60 秒，徽章数字最多可能比仪表盘晚约一分钟。
+
+错误使用统一的 JSON 错误格式：
+
+| 状态码 | 触发条件 |
+|---|---|
+| `400` | `metric` / `period` 不在上述取值内，或 `label` 过长、包含控制字符 |
+| `401` | 令牌缺失、格式错误、未知、已撤销或已过期 |
+| `403` | 令牌限定的是其他站点（响应不会泄露目标站点是否存在或其名称） |
+| `404` | 令牌允许访问但站点不存在 |
+| `405` | 方法不是 `GET` 或 `HEAD` |
+| `429` | 超出按 IP 的徽章限流；`Retry-After` 给出等待秒数 |
+
+徽章请求按客户端 IP 令牌桶限流，默认 **120 次/分钟**（突发 120）；只有来自受信任
+代理的 `X-Forwarded-For` 才会被采信。限流状态保存在内存中，重启后计数清零。
+
+由于 README 徽章把令牌放在查询串里，请把徽章 URL 当作机密：它可能出现在浏览器历史、
+反向代理日志或 GitHub 渲染的页面中。Trickle 自己的访问日志不记录查询串和
+`Authorization` 请求头，但其他代理未必如此。脚本调用请优先使用
+`Authorization: Bearer`，Trickle 应部署在 HTTPS 之后；徽章 URL 泄露时应轮换或撤销
+对应令牌。每个令牌只保存哈希，因此数据库泄露也不会直接暴露可用令牌。
+
+## 6. 缓存与性能
 
 - `stats` / `pageviews` / `metrics` 的 200 响应在内存中缓存 **30 秒**，key 为
   完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动失效。
