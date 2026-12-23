@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Motues/Trickle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Motues/Trickle/ci.yml?branch=main" alt="CI"></a>
+  <a href="https://github.com/Motues/Trickle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Motues/Trickle/ci.yml" alt="CI"></a>
   <a href="https://github.com/Motues/Trickle/releases"><img src="https://img.shields.io/github/v/release/Motues/Trickle" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Motues/Trickle" alt="MIT License"></a>
   <a href="https://hub.docker.com/r/motues/trickle"><img src="https://img.shields.io/docker/pulls/motues/trickle" alt="Docker Pulls"></a>

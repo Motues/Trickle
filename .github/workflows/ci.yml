@@ -2,9 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -109,8 +107,8 @@ jobs:
           name: web-dist
           path: web/dist
 
-      # Exercise the same packaging script the release uses, so a broken archive
-      # is caught on pull requests instead of at tag time.
+      # Exercise the same packaging script the release uses before a tag ships
+      # an archive.
       - name: Build linux/amd64
         env:
           VERSION: ci

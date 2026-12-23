@@ -34,7 +34,8 @@ go build -trimpath -ldflags "-s -w" -o bin/trickle ./cmd/trickle
 
 ## Before opening a pull request
 
-Run the same checks as CI:
+CI only runs automatically for release tags and manual dispatches, so run the
+same checks locally before opening a pull request:
 
 ```bash
 gofmt -w $(git ls-files '*.go')   # or gofmt -w on the files you changed
