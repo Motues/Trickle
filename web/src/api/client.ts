@@ -1,5 +1,8 @@
 import type {
   AnalyticsQuery,
+  APIToken,
+  APITokenInput,
+  APITokenSecret,
   AuthStatus,
   EventsQuery,
   EventsResponse,
@@ -207,6 +210,23 @@ export const api = {
       method: 'POST',
       body: { currentPassword, newPassword },
     })
+  },
+
+  // -- read-only API tokens -----------------------------------------------
+  async listTokens(): Promise<APIToken[]> {
+    const response = await request<{ data: APIToken[] }>('/api/tokens')
+    return response.data ?? []
+  },
+  createToken(input: APITokenInput): Promise<APITokenSecret> {
+    return request<APITokenSecret>('/api/tokens', { method: 'POST', body: input })
+  },
+  rotateToken(id: string): Promise<APITokenSecret> {
+    return request<APITokenSecret>(`/api/tokens/${encodeURIComponent(id)}/rotate`, {
+      method: 'POST',
+    })
+  },
+  revokeToken(id: string): Promise<void> {
+    return request<void>(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
   // -- instance settings --------------------------------------------------

@@ -24,6 +24,11 @@ const MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   'new password must be at least 8 characters': 'errors.passwordTooShort',
   'website not found': 'errors.websiteNotFound',
   'the geoip database is already up to date': 'errors.geoAlreadyCurrent',
+  'name is required': 'apiTokens.form.nameRequired',
+  'name is longer than 100 characters': 'apiTokens.form.nameTooLong',
+  'expiresat must be in the future': 'apiTokens.form.expiresFuture',
+  'token is revoked': 'apiTokens.errors.revoked',
+  'token is expired': 'apiTokens.errors.expired',
 }
 
 /** Coarse fallbacks for status-only failures (proxy pages, empty bodies). */

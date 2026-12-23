@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ApiError, api } from '../api/client'
 import type {
+  APIToken,
+  APITokenSecret,
+  BadgeMetric,
+  BadgePeriod,
   GeoIPLocalStatus,
   GeoIPProvider,
   GeoIPSettings,
@@ -14,12 +18,16 @@ import OverlayPanel from '../components/OverlayPanel.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import { localeTag, t } from '../i18n'
 import type { MessageKey } from '../i18n'
+import { copyText } from '../lib/clipboard'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
-import { formatBytes, formatDuration, formatNumber } from '../lib/format'
+import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../lib/format'
 import { toast } from '../lib/toast'
+import { buildBadgeMarkdown, buildBadgeUrl, tokenStatus } from '../lib/tokens'
+import type { TokenStatus } from '../lib/tokens'
 import { useRoute } from '../router'
 import type { SettingsSection } from '../router'
+import { websites } from '../stores/websites'
 
 const route = useRoute()
 
@@ -74,6 +82,11 @@ const SECTIONS: readonly { id: SettingsSection; labelKey: MessageKey; hintKey: M
     id: 'storage',
     labelKey: 'systemSettings.storage.title',
     hintKey: 'systemSettings.sections.storageHint',
+  },
+  {
+    id: 'tokens',
+    labelKey: 'apiTokens.title',
+    hintKey: 'apiTokens.sections.hint',
   },
 ]
 
@@ -686,11 +699,303 @@ async function removeLocal(): Promise<void> {
   }
 }
 
+// -- API tokens --------------------------------------------------------------
+
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+const tokens = ref<APIToken[]>([])
+const tokensLoading = ref(true)
+const tokensError = ref<string | null>(null)
+
+const tokenForm = reactive<{ name: string; websiteId: string; expiresAt: string }>({
+  name: '',
+  websiteId: '',
+  expiresAt: '',
+})
+const creatingToken = ref(false)
+const createTokenError = ref<string | null>(null)
+
+const reveal = ref<APITokenSecret | null>(null)
+const revealSiteId = ref('')
+const revealMetric = ref<BadgeMetric>('pageviews')
+const revealPeriod = ref<BadgePeriod>('today')
+const revealLabel = ref('')
+
+const confirmAction = ref<{ kind: 'rotate' | 'revoke'; token: APIToken } | null>(null)
+const confirmBusy = ref(false)
+const confirmError = ref<string | null>(null)
+
+const tokenScopeOptions = computed(() => [
+  { value: '', label: t('apiTokens.form.scopeAll') },
+  ...websites.state.items.map((site) => ({ value: site.id, label: site.name })),
+])
+
+const tokenBadgeSiteOptions = computed(() =>
+  websites.state.items.map((site) => ({ value: site.id, label: site.name })),
+)
+
+const badgeMetricOptions = computed<{ value: BadgeMetric; label: string }[]>(() => [
+  { value: 'pageviews', label: t('apiTokens.reveal.metricPageviews') },
+  { value: 'visitors', label: t('apiTokens.reveal.metricVisitors') },
+])
+
+const badgePeriodOptions = computed<{ value: BadgePeriod; label: string }[]>(() => [
+  { value: 'today', label: t('apiTokens.reveal.periodToday') },
+  { value: '24h', label: t('apiTokens.reveal.period24h') },
+  { value: '7d', label: t('apiTokens.reveal.period7d') },
+  { value: '30d', label: t('apiTokens.reveal.period30d') },
+])
+
+const revealBadgeUrl = computed(() => {
+  const current = reveal.value
+  if (!current || !revealSiteId.value) return ''
+  return buildBadgeUrl(window.location.origin, revealSiteId.value, current.token, {
+    metric: revealMetric.value,
+    period: revealPeriod.value,
+    label: revealLabel.value,
+  })
+})
+
+const revealBadgePlaceholder = computed(() => {
+  const current = reveal.value
+  if (!current) return ''
+  return `${window.location.origin}/badge/{websiteId}.svg?token=${current.token}`
+})
+
+const revealBadgeMarkdown = computed(() => {
+  const url = revealBadgeUrl.value
+  if (!url) return ''
+  const alt =
+    revealLabel.value.trim() ||
+    t(
+      revealMetric.value === 'visitors'
+        ? 'apiTokens.reveal.metricVisitors'
+        : 'apiTokens.reveal.metricPageviews',
+    )
+  return buildBadgeMarkdown(alt, url)
+})
+
+const confirmTitle = computed(() => {
+  const action = confirmAction.value
+  if (!action) return ''
+  return t(
+    action.kind === 'rotate' ? 'apiTokens.rotate.confirmTitle' : 'apiTokens.revoke.confirmTitle',
+  )
+})
+
+const confirmBody = computed(() => {
+  const action = confirmAction.value
+  if (!action) return ''
+  return t(
+    action.kind === 'rotate' ? 'apiTokens.rotate.confirmBody' : 'apiTokens.revoke.confirmBody',
+    { name: action.token.name },
+  )
+})
+
+const confirmHint = computed(() => {
+  const action = confirmAction.value
+  if (!action) return ''
+  return t(
+    action.kind === 'rotate' ? 'apiTokens.rotate.confirmHint' : 'apiTokens.revoke.confirmHint',
+  )
+})
+
+const confirmLabel = computed(() => {
+  const action = confirmAction.value
+  if (!action) return ''
+  return t(action.kind === 'rotate' ? 'apiTokens.rotate.confirm' : 'apiTokens.revoke.confirm')
+})
+
+const confirmWorkingLabel = computed(() => {
+  const action = confirmAction.value
+  if (!action) return ''
+  return t(action.kind === 'rotate' ? 'apiTokens.rotate.working' : 'apiTokens.revoke.working')
+})
+
+function recordOf(secret: APITokenSecret): APIToken {
+  return {
+    id: secret.id,
+    name: secret.name,
+    prefix: secret.prefix,
+    websiteId: secret.websiteId,
+    createdAt: secret.createdAt,
+    lastUsedAt: secret.lastUsedAt,
+    expiresAt: secret.expiresAt,
+    revokedAt: secret.revokedAt,
+  }
+}
+
+function applyReveal(secret: APITokenSecret): void {
+  reveal.value = secret
+  revealSiteId.value = secret.websiteId || websites.state.items[0]?.id || ''
+  revealMetric.value = 'pageviews'
+  revealPeriod.value = 'today'
+  revealLabel.value = ''
+}
+
+async function loadTokens(): Promise<void> {
+  tokensLoading.value = true
+  tokensError.value = null
+  try {
+    tokens.value = await api.listTokens()
+  } catch (error) {
+    tokensError.value = errorMessage(error, 'apiTokens.loadFailed')
+  } finally {
+    tokensLoading.value = false
+  }
+}
+
+function scopeLabel(websiteId: string): string {
+  if (!websiteId) return t('apiTokens.list.scopeAll')
+  const site = websites.state.items.find((item) => item.id === websiteId)
+  return site ? site.name : t('apiTokens.list.scopeWebsiteFallback', { id: websiteId })
+}
+
+function tokenStatusOf(token: APIToken): TokenStatus {
+  return tokenStatus(token, Math.floor(Date.now() / 1000))
+}
+
+function tokenStatusLabel(token: APIToken): string {
+  switch (tokenStatusOf(token)) {
+    case 'revoked':
+      return t('apiTokens.list.statusRevoked')
+    case 'expired':
+      return t('apiTokens.list.statusExpired')
+    default:
+      return t('apiTokens.list.statusActive')
+  }
+}
+
+function tokenStatusBadgeClass(token: APIToken): string {
+  switch (tokenStatusOf(token)) {
+    case 'revoked':
+      return 'badge badge-muted'
+    case 'expired':
+      return 'badge badge-danger'
+    default:
+      return 'badge'
+  }
+}
+
+function formatTokenTime(seconds: number | null, fallbackKey: MessageKey): string {
+  if (seconds === null) return t(fallbackKey)
+  return formatDateTime(seconds * 1000, browserZone)
+}
+
+async function createToken(): Promise<void> {
+  if (creatingToken.value) return
+  const name = tokenForm.name.trim()
+  if (!name) {
+    createTokenError.value = t('apiTokens.form.nameRequired')
+    return
+  }
+  if (name.length > 100) {
+    createTokenError.value = t('apiTokens.form.nameTooLong')
+    return
+  }
+  let expiresAt: number | undefined
+  if (tokenForm.expiresAt) {
+    const parsed = new Date(tokenForm.expiresAt).getTime()
+    if (!Number.isFinite(parsed)) {
+      createTokenError.value = t('apiTokens.form.expiresInvalid')
+      return
+    }
+    expiresAt = Math.floor(parsed / 1000)
+    if (expiresAt <= Math.floor(Date.now() / 1000)) {
+      createTokenError.value = t('apiTokens.form.expiresFuture')
+      return
+    }
+  }
+
+  creatingToken.value = true
+  createTokenError.value = null
+  try {
+    const created = await api.createToken({
+      name,
+      ...(tokenForm.websiteId ? { websiteId: tokenForm.websiteId } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    })
+    tokens.value = [recordOf(created), ...tokens.value.filter((item) => item.id !== created.id)]
+    applyReveal(created)
+    tokenForm.name = ''
+    tokenForm.websiteId = ''
+    tokenForm.expiresAt = ''
+    toast.success(t('apiTokens.created'))
+  } catch (error) {
+    createTokenError.value = errorMessage(error, 'apiTokens.form.createFailed')
+  } finally {
+    creatingToken.value = false
+  }
+}
+
+async function copyValue(value: string, successKey: MessageKey): Promise<void> {
+  if (!value) return
+  const ok = await copyText(value)
+  if (ok) toast.success(t(successKey))
+  else toast.error(t('apiTokens.copyFailed'))
+}
+
+function openConfirm(kind: 'rotate' | 'revoke', token: APIToken): void {
+  if (confirmBusy.value) return
+  confirmError.value = null
+  confirmAction.value = { kind, token }
+}
+
+function closeConfirm(): void {
+  if (confirmBusy.value) return
+  confirmAction.value = null
+  confirmError.value = null
+}
+
+async function runConfirm(): Promise<void> {
+  const action = confirmAction.value
+  if (!action || confirmBusy.value) return
+  confirmBusy.value = true
+  confirmError.value = null
+  try {
+    if (action.kind === 'rotate') {
+      const rotated = await api.rotateToken(action.token.id)
+      const record = recordOf(rotated)
+      tokens.value = tokens.value.map((item) => (item.id === record.id ? record : item))
+      applyReveal(rotated)
+      confirmAction.value = null
+      toast.success(t('apiTokens.rotated'))
+    } else {
+      await api.revokeToken(action.token.id)
+      const revokedAt = Math.floor(Date.now() / 1000)
+      tokens.value = tokens.value.map((item) =>
+        item.id === action.token.id ? { ...item, revokedAt: item.revokedAt ?? revokedAt } : item,
+      )
+      if (reveal.value?.id === action.token.id) reveal.value = null
+      confirmAction.value = null
+      toast.success(t('apiTokens.revoked'))
+    }
+  } catch (error) {
+    confirmError.value = errorMessage(
+      error,
+      action.kind === 'rotate' ? 'apiTokens.rotate.failed' : 'apiTokens.revoke.failed',
+    )
+  } finally {
+    confirmBusy.value = false
+  }
+}
+
+watch(
+  () => websites.state.items,
+  (items) => {
+    if (reveal.value && !revealSiteId.value && items.length > 0) {
+      revealSiteId.value = items[0].id
+    }
+  },
+)
+
 onMounted(() => {
   void load()
   void loadLocal()
   void checkLatest(false)
   void loadStorage()
+  void loadTokens()
+  if (!websites.state.loaded) void websites.load()
 })
 
 onBeforeUnmount(() => {
@@ -1213,6 +1518,265 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </section>
+
+        <section v-show="section === 'tokens'" class="settings-section">
+          <header class="settings-head">
+            <div>
+              <h2 class="section-title">{{ t('apiTokens.title') }}</h2>
+              <p class="field-hint">{{ t('apiTokens.description') }}</p>
+            </div>
+            <span class="badge badge-muted">{{
+              t('apiTokens.list.count', { count: tokens.length })
+            }}</span>
+          </header>
+
+          <div class="settings-body">
+            <div class="token-list-head token-form-head">
+              <div>
+                <h3 class="field-label">{{ t('apiTokens.form.title') }}</h3>
+                <p class="field-hint">{{ t('apiTokens.form.description') }}</p>
+              </div>
+            </div>
+
+            <form class="settings-form token-form" @submit.prevent="createToken">
+              <label class="field">
+                <span class="field-label">{{ t('apiTokens.form.name') }}</span>
+                <input
+                  v-model="tokenForm.name"
+                  class="input"
+                  type="text"
+                  maxlength="100"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :placeholder="t('apiTokens.form.namePlaceholder')"
+                />
+              </label>
+              <div class="field">
+                <span class="field-label">{{ t('apiTokens.form.scope') }}</span>
+                <SelectMenu
+                  v-model="tokenForm.websiteId"
+                  class="select-block"
+                  :options="tokenScopeOptions"
+                  :aria-label="t('apiTokens.form.scope')"
+                />
+                <span class="field-hint">{{ t('apiTokens.form.scopeHint') }}</span>
+              </div>
+              <label class="field">
+                <span class="field-label">{{ t('apiTokens.form.expires') }}</span>
+                <input
+                  v-model="tokenForm.expiresAt"
+                  class="input"
+                  type="datetime-local"
+                  :aria-label="t('apiTokens.form.expires')"
+                />
+                <span class="field-hint">{{ t('apiTokens.form.expiresHint') }}</span>
+              </label>
+              <p v-if="createTokenError" class="form-error" role="alert">{{ createTokenError }}</p>
+              <div class="form-actions">
+                <button
+                  class="btn btn-primary"
+                  type="submit"
+                  :disabled="creatingToken || !tokenForm.name.trim()"
+                >
+                  {{ creatingToken ? t('apiTokens.form.creating') : t('apiTokens.form.submit') }}
+                </button>
+              </div>
+            </form>
+
+            <div v-if="reveal" class="token-reveal" role="status">
+              <div class="token-reveal-head">
+                <div>
+                  <p class="notice-title">{{ t('apiTokens.reveal.title') }}</p>
+                  <p class="field-hint">{{ t('apiTokens.reveal.warning') }}</p>
+                </div>
+                <button class="btn btn-sm btn-ghost" type="button" @click="reveal = null">
+                  {{ t('apiTokens.reveal.dismiss') }}
+                </button>
+              </div>
+
+              <div class="token-secret-row">
+                <span class="field-label">{{ t('apiTokens.reveal.tokenLabel') }}</span>
+                <code class="token-secret">{{ reveal.token }}</code>
+                <button
+                  class="btn btn-sm"
+                  type="button"
+                  @click="copyValue(reveal.token, 'apiTokens.reveal.copiedToken')"
+                >
+                  {{ t('apiTokens.reveal.copyToken') }}
+                </button>
+              </div>
+
+              <div class="token-badge">
+                <p class="field-label">{{ t('apiTokens.reveal.badgeTitle') }}</p>
+                <p class="field-hint">{{ t('apiTokens.reveal.badgeHint') }}</p>
+                <div class="token-badge-grid">
+                  <div class="field">
+                    <span class="field-label">{{ t('apiTokens.reveal.website') }}</span>
+                    <SelectMenu
+                      v-model="revealSiteId"
+                      class="select-block"
+                      :options="tokenBadgeSiteOptions"
+                      :aria-label="t('apiTokens.reveal.website')"
+                      :disabled="tokenBadgeSiteOptions.length === 0"
+                    />
+                  </div>
+                  <div class="field">
+                    <span class="field-label">{{ t('apiTokens.reveal.metric') }}</span>
+                    <SelectMenu
+                      v-model="revealMetric"
+                      class="select-block"
+                      :options="badgeMetricOptions"
+                      :aria-label="t('apiTokens.reveal.metric')"
+                    />
+                  </div>
+                  <div class="field">
+                    <span class="field-label">{{ t('apiTokens.reveal.period') }}</span>
+                    <SelectMenu
+                      v-model="revealPeriod"
+                      class="select-block"
+                      :options="badgePeriodOptions"
+                      :aria-label="t('apiTokens.reveal.period')"
+                    />
+                  </div>
+                  <label class="field">
+                    <span class="field-label">{{ t('apiTokens.reveal.label') }}</span>
+                    <input
+                      v-model="revealLabel"
+                      class="input"
+                      type="text"
+                      maxlength="64"
+                      spellcheck="false"
+                      :placeholder="t('apiTokens.reveal.labelPlaceholder')"
+                    />
+                  </label>
+                </div>
+
+                <template v-if="revealBadgeUrl">
+                  <div class="token-secret-row">
+                    <span class="field-label">{{ t('apiTokens.reveal.badgeUrlLabel') }}</span>
+                    <code class="token-secret token-url">{{ revealBadgeUrl }}</code>
+                    <button
+                      class="btn btn-sm"
+                      type="button"
+                      @click="copyValue(revealBadgeUrl, 'apiTokens.reveal.copiedUrl')"
+                    >
+                      {{ t('apiTokens.reveal.copyUrl') }}
+                    </button>
+                  </div>
+                  <div class="token-secret-row">
+                    <span class="field-label">{{ t('apiTokens.reveal.markdownLabel') }}</span>
+                    <code class="token-secret token-url">{{ revealBadgeMarkdown }}</code>
+                    <button
+                      class="btn btn-sm"
+                      type="button"
+                      @click="copyValue(revealBadgeMarkdown, 'apiTokens.reveal.copiedMarkdown')"
+                    >
+                      {{ t('apiTokens.reveal.copyMarkdown') }}
+                    </button>
+                  </div>
+                </template>
+                <template v-else>
+                  <p class="field-hint">{{ t('apiTokens.reveal.noWebsite') }}</p>
+                  <div class="token-secret-row">
+                    <span class="field-label">{{ t('apiTokens.reveal.badgeUrlLabel') }}</span>
+                    <code class="token-secret token-url">{{ revealBadgePlaceholder }}</code>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div class="token-list-head">
+              <div>
+                <h3 class="field-label">{{ t('apiTokens.list.title') }}</h3>
+                <p class="field-hint">{{ t('apiTokens.list.description') }}</p>
+              </div>
+            </div>
+
+            <p v-if="tokensError" class="form-error token-list-error" role="alert">
+              <span>{{ tokensError }}</span>
+              <button class="btn btn-sm" type="button" @click="loadTokens">
+                {{ t('common.retry') }}
+              </button>
+            </p>
+
+            <div v-if="tokensLoading && tokens.length === 0" class="settings-loading">
+              <div class="skeleton skeleton-row" />
+              <div class="skeleton skeleton-row" />
+            </div>
+
+            <div v-else-if="tokens.length === 0 && !tokensError" class="token-empty">
+              <p class="token-empty-title">{{ t('apiTokens.list.emptyTitle') }}</p>
+              <p class="field-hint">{{ t('apiTokens.list.emptyDescription') }}</p>
+            </div>
+
+            <div v-else-if="tokens.length > 0" class="table-scroll">
+              <table class="data-table token-table">
+                <thead>
+                  <tr>
+                    <th>{{ t('apiTokens.list.colName') }}</th>
+                    <th>{{ t('apiTokens.list.colPrefix') }}</th>
+                    <th>{{ t('apiTokens.list.colScope') }}</th>
+                    <th>{{ t('apiTokens.list.colStatus') }}</th>
+                    <th>{{ t('apiTokens.list.colCreated') }}</th>
+                    <th>{{ t('apiTokens.list.colLastUsed') }}</th>
+                    <th>{{ t('apiTokens.list.colExpires') }}</th>
+                    <th>{{ t('apiTokens.list.colActions') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="token in tokens" :key="token.id">
+                    <td>
+                      <span class="site-name">{{ token.name }}</span>
+                    </td>
+                    <td>
+                      <code class="mono token-prefix">{{ token.prefix }}…</code>
+                    </td>
+                    <td>{{ scopeLabel(token.websiteId) }}</td>
+                    <td>
+                      <span :class="tokenStatusBadgeClass(token)">{{
+                        tokenStatusLabel(token)
+                      }}</span>
+                    </td>
+                    <td class="token-time">
+                      {{ formatTokenTime(token.createdAt, 'apiTokens.list.neverUsed') }}
+                    </td>
+                    <td class="token-time">
+                      {{ formatTokenTime(token.lastUsedAt, 'apiTokens.list.neverUsed') }}
+                    </td>
+                    <td class="token-time">
+                      {{ formatTokenTime(token.expiresAt, 'apiTokens.list.neverExpires') }}
+                    </td>
+                    <td>
+                      <div class="token-actions">
+                        <button
+                          class="btn btn-sm"
+                          type="button"
+                          :disabled="tokenStatusOf(token) !== 'active'"
+                          :title="
+                            tokenStatusOf(token) !== 'active'
+                              ? t('apiTokens.list.rotateDisabled')
+                              : undefined
+                          "
+                          @click="openConfirm('rotate', token)"
+                        >
+                          {{ t('apiTokens.list.rotate') }}
+                        </button>
+                        <button
+                          class="btn btn-sm btn-danger-outline"
+                          type="button"
+                          :disabled="tokenStatusOf(token) === 'revoked'"
+                          @click="openConfirm('revoke', token)"
+                        >
+                          {{ t('apiTokens.list.revoke') }}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
 
       <nav class="settings-toc" :aria-label="t('systemSettings.toc.aria')">
@@ -1255,6 +1819,27 @@ onBeforeUnmount(() => {
         </button>
         <button class="btn btn-danger" type="button" :disabled="removing" @click="removeLocal">
           {{ removing ? t('systemSettings.remove.removing') : t('systemSettings.remove.confirm') }}
+        </button>
+      </template>
+    </OverlayPanel>
+
+    <OverlayPanel :open="confirmAction !== null" :title="confirmTitle" @close="closeConfirm">
+      <div class="confirm-body">
+        <p>{{ confirmBody }}</p>
+        <p class="field-hint">{{ confirmHint }}</p>
+        <p v-if="confirmError" class="form-error" role="alert">{{ confirmError }}</p>
+      </div>
+      <template #footer>
+        <button class="btn" type="button" :disabled="confirmBusy" @click="closeConfirm">
+          {{ t('common.cancel') }}
+        </button>
+        <button
+          :class="confirmAction?.kind === 'revoke' ? 'btn btn-danger' : 'btn btn-primary'"
+          type="button"
+          :disabled="confirmBusy"
+          @click="runConfirm"
+        >
+          {{ confirmBusy ? confirmWorkingLabel : confirmLabel }}
         </button>
       </template>
     </OverlayPanel>

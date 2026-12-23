@@ -402,3 +402,39 @@ export interface SessionsQuery extends AnalyticsQuery {
   pageSize?: number
   search?: string
 }
+
+// -- read-only API tokens ----------------------------------------------------
+
+/** `today` follows the website timezone; the others are rolling windows. */
+export type BadgeMetric = 'pageviews' | 'visitors'
+export type BadgePeriod = 'today' | '24h' | '7d' | '30d'
+
+/** Token metadata. The plaintext and its hash are never part of this shape. */
+export interface APIToken {
+  id: string
+  name: string
+  /** Non-reversible display prefix, e.g. `trickle_ro_AbCdEf`. */
+  prefix: string
+  /** Empty string means every website; otherwise one website ID. */
+  websiteId: string
+  /** unix seconds */
+  createdAt: number
+  /** unix seconds */
+  lastUsedAt: number | null
+  /** unix seconds */
+  expiresAt: number | null
+  /** unix seconds */
+  revokedAt: number | null
+}
+
+export interface APITokenInput {
+  name: string
+  websiteId?: string
+  /** unix seconds; omitted means the token never expires. */
+  expiresAt?: number
+}
+
+/** Creation and rotation responses carry the plaintext token exactly once. */
+export interface APITokenSecret extends APIToken {
+  token: string
+}

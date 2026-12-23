@@ -8,6 +8,7 @@ import { realtimeZh } from './zh-CN/realtime'
 import { eventsZh } from './zh-CN/events'
 import { sessionsZh } from './zh-CN/sessions'
 import { systemSettingsZh } from './zh-CN/systemSettings'
+import { apiTokensZh } from './zh-CN/apiTokens'
 import { accountZh } from './zh-CN/account'
 import { componentsZh } from './zh-CN/components'
 import { dateRangeZh } from './zh-CN/dateRange'
@@ -24,6 +25,7 @@ import { realtimeEn } from './en/realtime'
 import { eventsEn } from './en/events'
 import { sessionsEn } from './en/sessions'
 import { systemSettingsEn } from './en/systemSettings'
+import { apiTokensEn } from './en/apiTokens'
 import { accountEn } from './en/account'
 import { componentsEn } from './en/components'
 import { dateRangeEn } from './en/dateRange'
@@ -46,6 +48,7 @@ export const zhCN = {
   ...eventsZh,
   ...sessionsZh,
   ...systemSettingsZh,
+  ...apiTokensZh,
   ...accountZh,
   ...componentsZh,
   ...dateRangeZh,
@@ -66,6 +69,7 @@ export const en: Record<MessageKey, string> = {
   ...eventsEn,
   ...sessionsEn,
   ...systemSettingsEn,
+  ...apiTokensEn,
   ...accountEn,
   ...componentsEn,
   ...dateRangeEn,
