@@ -7,10 +7,17 @@ import (
 	"fmt"
 )
 
-// GetSetting returns a stored setting.
+// GetSetting returns a stored setting. It reads through the read-only pool.
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	return s.getSetting(ctx, s.r, key)
+}
+
+// getSetting reads a setting from an explicit connection. GetOrCreateSetting
+// passes the write connection so a value it just inserted is immediately
+// visible even if a replica/reader connection lags.
+func (s *Store) getSetting(ctx context.Context, q rowQuerier, key string) (string, error) {
 	var value string
-	err := s.w.QueryRowContext(ctx, `SELECT value FROM app_setting WHERE key = ?`, key).Scan(&value)
+	err := q.QueryRowContext(ctx, `SELECT value FROM app_setting WHERE key = ?`, key).Scan(&value)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", fmt.Errorf("%w: setting %q", ErrNotFound, key)
@@ -38,7 +45,9 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 // must be safe against two processes racing on first start: the INSERT is
 // guarded by ON CONFLICT and the winner's value is read back.
 func (s *Store) GetOrCreateSetting(ctx context.Context, key string, gen func() (string, error)) (string, error) {
-	value, err := s.GetSetting(ctx, key)
+	// All reads here use the write connection: after the guarded INSERT the
+	// caller must observe the winning row, not a stale read snapshot.
+	value, err := s.getSetting(ctx, s.w, key)
 	if err == nil {
 		return value, nil
 	}
@@ -61,5 +70,5 @@ func (s *Store) GetOrCreateSetting(ctx context.Context, key string, gen func() (
 	}
 
 	// Re-read so that a racing writer's value wins.
-	return s.GetSetting(ctx, key)
+	return s.getSetting(ctx, s.w, key)
 }

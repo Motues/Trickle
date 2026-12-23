@@ -29,14 +29,23 @@ func (s *Server) handleListWebsites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A fixed two queries per request regardless of site count: the list above
+	// and one grouped "today" aggregate across every site below.
+	pointers := make([]*store.Website, len(sites))
+	for i := range sites {
+		pointers[i] = &sites[i]
+	}
+	totals, err := s.analytics.TodayByWebsites(r.Context(), pointers)
+	if err != nil {
+		s.log.Warn("website today stats", "sites", len(sites), "err", err)
+	}
+
 	data := make([]websiteSummary, 0, len(sites))
 	for i := range sites {
 		summary := websiteSummary{Website: sites[i]}
-		if totals, err := s.analytics.Today(r.Context(), &sites[i]); err != nil {
-			s.log.Warn("website today stats", "website", sites[i].ID, "err", err)
-		} else {
-			summary.Pageviews = totals.Pageviews
-			summary.Visitors = totals.Visitors
+		if today, ok := totals[sites[i].ID]; ok {
+			summary.Pageviews = today.Pageviews
+			summary.Visitors = today.Visitors
 		}
 		data = append(data, summary)
 	}

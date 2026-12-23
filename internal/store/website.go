@@ -55,9 +55,23 @@ func (s *Store) CreateWebsite(ctx context.Context, name, domain, timezone string
 	return w, nil
 }
 
-// GetWebsite returns a live (not soft-deleted) website.
+// rowQuerier is the subset of *sql.DB used by single-row lookups. It lets a
+// method choose the write connection (for read-modify-write operations) or the
+// read pool (for pure reads).
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// GetWebsite returns a live (not soft-deleted) website. It reads through the
+// read-only pool.
 func (s *Store) GetWebsite(ctx context.Context, id string) (*Website, error) {
-	row := s.w.QueryRowContext(ctx,
+	return s.getWebsite(ctx, s.r, id)
+}
+
+// getWebsite is GetWebsite on an explicit connection. UpdateWebsite passes the
+// write connection so its read and update share the same writer.
+func (s *Store) getWebsite(ctx context.Context, q rowQuerier, id string) (*Website, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT id, name, domain, timezone, created_at, updated_at, deleted_at
 		 FROM website WHERE id = ? AND deleted_at IS NULL`, id)
 
@@ -75,9 +89,10 @@ func (s *Store) GetWebsite(ctx context.Context, id string) (*Website, error) {
 	return &w, nil
 }
 
-// ListWebsites returns every live website, newest first.
+// ListWebsites returns every live website, newest first. It reads through the
+// read-only pool.
 func (s *Store) ListWebsites(ctx context.Context) ([]Website, error) {
-	rows, err := s.w.QueryContext(ctx,
+	rows, err := s.r.QueryContext(ctx,
 		`SELECT id, name, domain, timezone, created_at, updated_at
 		 FROM website WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
@@ -101,7 +116,7 @@ func (s *Store) ListWebsites(ctx context.Context) ([]Website, error) {
 
 // UpdateWebsite applies the non-nil fields and returns the updated website.
 func (s *Store) UpdateWebsite(ctx context.Context, id string, in WebsiteUpdate) (*Website, error) {
-	w, err := s.GetWebsite(ctx, id)
+	w, err := s.getWebsite(ctx, s.w, id)
 	if err != nil {
 		return nil, err
 	}
@@ -205,10 +220,11 @@ func (s *Store) ResetWebsiteData(ctx context.Context, websiteID string) error {
 }
 
 // CountEvents returns how many events a website has. Handy for health checks
-// and tests; dashboards use the analytics queries instead.
+// and tests; dashboards use the analytics queries instead. It reads through the
+// read-only pool.
 func (s *Store) CountEvents(ctx context.Context, websiteID string) (int64, error) {
 	var n int64
-	if err := s.w.QueryRowContext(ctx,
+	if err := s.r.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM event WHERE website_id = ?`, websiteID,
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count events: %w", err)

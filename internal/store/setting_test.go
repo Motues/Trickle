@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -94,5 +95,50 @@ func TestGetOrCreateSettingSurvivesReopen(t *testing.T) {
 	}
 	if second != first {
 		t.Errorf("secret changed across restart: %q -> %q", first, second)
+	}
+}
+
+// TestGetOrCreateSettingConcurrent covers the first-start race: every caller
+// must observe the same winning value, never its own losing candidate.
+func TestGetOrCreateSettingConcurrent(t *testing.T) {
+	st := newTestStore(t, true)
+	ctx := context.Background()
+
+	const callers = 8
+	start := make(chan struct{})
+	results := make([]string, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = st.GetOrCreateSetting(ctx, "secret", func() (string, error) {
+				return fmt.Sprintf("candidate-%d", i), nil
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	want := results[0]
+	if want == "" {
+		t.Fatal("GetOrCreateSetting returned an empty value")
+	}
+	for i := range results {
+		if errs[i] != nil {
+			t.Fatalf("caller %d error: %v", i, errs[i])
+		}
+		if results[i] != want {
+			t.Errorf("caller %d got %q, want %q", i, results[i], want)
+		}
+	}
+	stored, err := st.GetSetting(ctx, "secret")
+	if err != nil {
+		t.Fatalf("GetSetting: %v", err)
+	}
+	if stored != want {
+		t.Errorf("stored value = %q, want %q", stored, want)
 	}
 }

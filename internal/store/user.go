@@ -46,14 +46,16 @@ func (s *Store) CreateUser(ctx context.Context, username, passwordHash, role str
 	return u, nil
 }
 
-// GetUserByUsername returns a user by login name.
+// GetUserByUsername returns a user by login name. It reads through the
+// read-only pool.
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*User, error) {
 	return s.scanUser(ctx,
 		`SELECT id, username, password_hash, role, created_at, updated_at
 		 FROM app_user WHERE username = ?`, username)
 }
 
-// GetUserByID returns a user by primary key.
+// GetUserByID returns a user by primary key. It reads through the read-only
+// pool.
 func (s *Store) GetUserByID(ctx context.Context, id string) (*User, error) {
 	return s.scanUser(ctx,
 		`SELECT id, username, password_hash, role, created_at, updated_at
@@ -62,7 +64,7 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (*User, error) {
 
 func (s *Store) scanUser(ctx context.Context, query string, arg any) (*User, error) {
 	var u User
-	err := s.w.QueryRowContext(ctx, query, arg).
+	err := s.r.QueryRowContext(ctx, query, arg).
 		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -124,10 +126,11 @@ func (s *Store) UpdateUsername(ctx context.Context, id, username string) error {
 }
 
 // CountUsers reports how many accounts exist. The first-run bootstrap uses it
-// to decide whether to create the initial admin.
+// to decide whether to create the initial admin. It reads through the read-only
+// pool.
 func (s *Store) CountUsers(ctx context.Context) (int64, error) {
 	var n int64
-	if err := s.w.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_user`).Scan(&n); err != nil {
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_user`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count users: %w", err)
 	}
 	return n, nil

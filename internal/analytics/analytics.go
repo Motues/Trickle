@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/Motues/trickle/internal/store"
@@ -166,6 +167,10 @@ type Service struct {
 	st  *store.Store
 	now func() time.Time
 	log *slog.Logger
+	// onQuery, when non-nil, observes SQL issued by the grouped list query.
+	// Tests set it to prove the query count does not grow with the number of
+	// websites; production leaves it nil.
+	onQuery func(query string)
 }
 
 // New builds a Service.
@@ -222,6 +227,111 @@ func (s *Service) Today(ctx context.Context, site *store.Website) (Totals, error
 		return Totals{}, err
 	}
 	return s.totals(ctx, q)
+}
+
+// TodayByWebsites returns the headline metrics for the local day of every
+// website using one grouped query, regardless of the number of websites. It
+// matches Today exactly: each website's day is [local midnight, next local
+// midnight) in its own IANA timezone, computed with time.Date so DST days are
+// 23 or 25 hours long. Every resolvable website is present in the result, with
+// zero totals when it has no events. A website with an unresolvable timezone
+// is skipped and logged, matching the per-site fallback the list page uses.
+func (s *Service) TodayByWebsites(ctx context.Context, sites []*store.Website) (map[string]Totals, error) {
+	out := make(map[string]Totals, len(sites))
+	if len(sites) == 0 {
+		return out, nil
+	}
+
+	type bound struct {
+		websiteID string
+		start     int64
+		end       int64
+	}
+	now := s.now()
+	bounds := make([]bound, 0, len(sites))
+	seen := make(map[string]struct{}, len(sites))
+	for _, site := range sites {
+		if site == nil {
+			continue
+		}
+		if _, dup := seen[site.ID]; dup {
+			continue
+		}
+		seen[site.ID] = struct{}{}
+		loc, err := Location(site.Timezone)
+		if err != nil {
+			s.log.Warn("analytics: today by websites: resolve timezone",
+				"website", site.ID, "timezone", site.Timezone, "err", err)
+			continue
+		}
+		start, end := DayRange(now, loc)
+		out[site.ID] = Totals{}
+		bounds = append(bounds, bound{websiteID: site.ID, start: start, end: end})
+	}
+	if len(bounds) == 0 {
+		return out, nil
+	}
+
+	var values strings.Builder
+	args := make([]any, 0, len(bounds)*3)
+	for i, b := range bounds {
+		if i > 0 {
+			values.WriteString(", ")
+		}
+		values.WriteString("(?, ?, ?)")
+		args = append(args, b.websiteID, b.start, b.end)
+	}
+
+	// One statement covers every website: bounds carries each site's local
+	// day, and the group key includes website_id so the aggregates match a
+	// separate totals query per site.
+	query := `WITH bounds(website_id, start_at, end_at) AS (
+			VALUES ` + values.String() + `
+		), v AS (
+			SELECT b.website_id, e.session_id, e.visit_id,
+			       SUM(CASE WHEN e.event_type NOT IN (2, 5) THEN 1 ELSE 0 END) AS pv,
+			       MIN(e.created_at) AS t0,
+			       MAX(e.created_at) AS t1,
+			       MAX(CASE WHEN e.event_type = 2 THEN 1 ELSE 0 END) AS has_custom
+			FROM bounds b
+			JOIN event e ON e.website_id = b.website_id
+			            AND e.created_at >= b.start_at
+			            AND e.created_at < b.end_at
+			GROUP BY b.website_id, e.session_id, e.visit_id
+		)
+		SELECT website_id,
+		       COALESCE(SUM(pv), 0),
+		       COUNT(DISTINCT session_id),
+		       COUNT(*),
+		       COALESCE(SUM(CASE WHEN pv = 1 AND has_custom = 0 THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(t1 - t0), 0)
+		FROM v
+		WHERE pv > 0
+		GROUP BY website_id`
+	if s.onQuery != nil {
+		s.onQuery(query)
+	}
+
+	rows, err := s.st.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("analytics: today by websites: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var websiteID string
+		var t Totals
+		if err := rows.Scan(&websiteID, &t.Pageviews, &t.Visitors, &t.Visits, &t.Bounces, &t.TotalTime); err != nil {
+			return nil, fmt.Errorf("analytics: scan today by websites: %w", err)
+		}
+		if _, ok := out[websiteID]; ok {
+			out[websiteID] = t
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("analytics: today by websites: %w", err)
+	}
+	return out, nil
 }
 
 // zoneOffset returns the UTC offset in seconds at t in loc.
