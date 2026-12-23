@@ -414,7 +414,7 @@ git push origin v0.1.0
 `latest` 或次版本标签，GitHub Release 也会标记为预发布。
 
 需要手动构建时，进入 **Actions → Release → Run workflow**。版本留空会发布
-`sha-<short>` 且不创建 GitHub Release；填写 `0.1.3` 之类的版本则会一并发布该
+`sha-<short>` 且不创建 GitHub Release；填写 `0.1.4` 之类的版本则会一并发布该
 版本及其二进制压缩包。只有确认要提升该构建时才勾选 “Also update the latest
 tag”。
 

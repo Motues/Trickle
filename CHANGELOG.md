@@ -6,6 +6,8 @@ All notable changes to Trickle are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-23
+
 ### Added
 
 - Saved segments (site or global filter sets) with a dashboard picker, plus
