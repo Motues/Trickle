@@ -44,9 +44,7 @@ watch(
 const dirty = computed(() => {
   const site = website.value
   if (!site) return false
-  return (
-    form.name !== site.name || form.domain !== site.domain || form.timezone !== site.timezone
-  )
+  return form.name !== site.name || form.domain !== site.domain || form.timezone !== site.timezone
 })
 
 const timezoneOptions = computed(() => {
@@ -98,9 +96,9 @@ const effectiveSnippetMode = computed<'domain' | 'id'>(() =>
 const snippet = computed(() => {
   const script = `<script defer src="${window.location.origin}/script.js"`
   if (effectiveSnippetMode.value === 'id') {
-    return `${script} data-website-id="${id.value}"><\/script>`
+    return `${script} data-website-id="${id.value}">\u003c/script>`
   }
-  return `${script}><\/script>`
+  return `${script}>\u003c/script>`
 })
 
 async function copySnippet(): Promise<void> {
@@ -213,9 +211,8 @@ async function runDanger(): Promise<void> {
                 spellcheck="false"
               />
               <span class="field-hint">
-                {{ t('siteSettings.form.domainHintPrefix') }}<code>*.example.com</code>{{
-                  t('siteSettings.form.domainHintSuffix')
-                }}
+                {{ t('siteSettings.form.domainHintPrefix') }}<code>*.example.com</code
+                >{{ t('siteSettings.form.domainHintSuffix') }}
               </span>
             </label>
             <div class="field">
@@ -248,7 +245,9 @@ async function runDanger(): Promise<void> {
           </form>
 
           <div class="meta-footer">
-            <span>{{ t('siteSettings.siteId') }}<code>{{ website.id }}</code></span>
+            <span
+              >{{ t('siteSettings.siteId') }}<code>{{ website.id }}</code></span
+            >
             <button class="btn btn-sm btn-ghost" type="button" @click="copyId">
               {{ t('siteSettings.copyId') }}
             </button>
@@ -316,14 +315,13 @@ async function runDanger(): Promise<void> {
           <pre class="code-block code-block-snippet">{{ snippet }}</pre>
           <p class="field-hint tracking-hint">
             <template v-if="effectiveSnippetMode === 'domain'">
-              {{ t('siteSettings.tracking.domainPrefix') }}<code>data-website-id</code>{{
-                t('siteSettings.tracking.domainMiddle')
-              }}<strong>{{ website.domain }}</strong>{{ t('siteSettings.tracking.domainSuffix') }}
+              {{ t('siteSettings.tracking.domainPrefix') }}<code>data-website-id</code
+              >{{ t('siteSettings.tracking.domainMiddle') }}<strong>{{ website.domain }}</strong
+              >{{ t('siteSettings.tracking.domainSuffix') }}
             </template>
             <template v-else>
-              {{ t('siteSettings.tracking.idPrefix') }}<code>data-website-id</code>{{
-                t('siteSettings.tracking.idSuffix')
-              }}
+              {{ t('siteSettings.tracking.idPrefix') }}<code>data-website-id</code
+              >{{ t('siteSettings.tracking.idSuffix') }}
             </template>
             {{ t('siteSettings.tracking.autoCollect') }}
           </p>
@@ -361,7 +359,11 @@ async function runDanger(): Promise<void> {
               <p class="danger-title">{{ t('siteSettings.danger.reset.title') }}</p>
               <p class="field-hint">{{ t('siteSettings.danger.reset.hint') }}</p>
             </div>
-            <button class="btn btn-sm btn-danger-outline" type="button" @click="dangerAction = 'reset'">
+            <button
+              class="btn btn-sm btn-danger-outline"
+              type="button"
+              @click="dangerAction = 'reset'"
+            >
               {{ t('siteSettings.danger.reset.action') }}
             </button>
           </div>
@@ -381,17 +383,15 @@ async function runDanger(): Promise<void> {
         <div class="confirm-body">
           <template v-if="dangerAction === 'reset'">
             <p>
-              {{ t('siteSettings.danger.reset.prefix') }}<strong>{{ website.name }}</strong>{{
-                t('siteSettings.danger.reset.suffix')
-              }}
+              {{ t('siteSettings.danger.reset.prefix') }}<strong>{{ website.name }}</strong
+              >{{ t('siteSettings.danger.reset.suffix') }}
             </p>
             <p class="field-hint">{{ t('siteSettings.danger.reset.note') }}</p>
           </template>
           <template v-else>
             <p>
-              {{ t('siteSettings.danger.delete.prefix') }}<strong>{{ website.name }}</strong>{{
-                t('siteSettings.danger.delete.suffix')
-              }}
+              {{ t('siteSettings.danger.delete.prefix') }}<strong>{{ website.name }}</strong
+              >{{ t('siteSettings.danger.delete.suffix') }}
             </p>
             <p class="field-hint">{{ t('siteSettings.danger.delete.note') }}</p>
           </template>

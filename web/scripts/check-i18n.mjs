@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url'
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const srcRoot = join(webRoot, 'src')
 const messagesRoot = join(srcRoot, 'i18n', 'messages')
-const locales = ['zh-CN', 'en']
 
 const errors = []
 const warnings = []
@@ -70,7 +69,9 @@ function readCatalog(locale, group) {
 }
 
 const groups = new Map()
-for (const group of readdirSync(join(messagesRoot, 'zh-CN')).map((file) => file.replace(/\.ts$/, ''))) {
+for (const group of readdirSync(join(messagesRoot, 'zh-CN')).map((file) =>
+  file.replace(/\.ts$/, ''),
+)) {
   const zh = readCatalog('zh-CN', group)
   const en = readCatalog('en', group)
   groups.set(group, zh)

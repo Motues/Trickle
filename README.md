@@ -239,6 +239,9 @@ node scripts/dev.mjs      # API on :3000 + Vite HMR on :5173
 make test                 # Go unit and integration tests
 make race                 # go test -race
 make typecheck            # vue-tsc
+pnpm --dir web run test         # frontend unit tests (Vitest)
+pnpm --dir web run lint         # ESLint (Vue + TypeScript)
+pnpm --dir web run format:check # Prettier check; use `format` to write
 make e2e                  # real browser end-to-end tests (needs Chrome/Edge)
 make bench                # analytics query benchmarks
 ```

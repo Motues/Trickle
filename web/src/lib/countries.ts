@@ -12,7 +12,7 @@ let regionNamesCache: { tag: string; names: Intl.DisplayNames | null } | null = 
 function regionNames(): Intl.DisplayNames | null {
   const tag = localeTag()
   if (regionNamesCache?.tag === tag) return regionNamesCache.names
-  let names: Intl.DisplayNames | null = null
+  let names: Intl.DisplayNames | null
   try {
     names = new Intl.DisplayNames([tag], { type: 'region' })
   } catch {

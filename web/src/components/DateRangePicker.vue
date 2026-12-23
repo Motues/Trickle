@@ -61,13 +61,12 @@ const summary = computed(
 )
 
 const rangeText = computed(
-  () => `${dateTimeFieldValue(customRange.value.startAt)} – ${dateTimeFieldValue(customRange.value.endAt)}`,
+  () =>
+    `${dateTimeFieldValue(customRange.value.startAt)} – ${dateTimeFieldValue(customRange.value.endAt)}`,
 )
 
 const visibleMonths = computed(() =>
-  narrow.value
-    ? [viewMonth.value]
-    : [viewMonth.value, addMonths(viewMonth.value, 1)],
+  narrow.value ? [viewMonth.value] : [viewMonth.value, addMonths(viewMonth.value, 1)],
 )
 const monthGrids = computed(() => visibleMonths.value.map((month) => monthMatrix(month)))
 const startKey = computed(() => dateKey(new Date(draftStart.value)))
@@ -200,8 +199,7 @@ function commitTime(endpoint: 'start' | 'end'): boolean {
 function activeMinutes(endpoint: 'start' | 'end'): number {
   const raw = endpoint === 'start' ? startTimeInput.value : endTimeInput.value
   return (
-    parseTimeInput(raw) ??
-    minutesOfDay(endpoint === 'start' ? draftStart.value : draftEnd.value)
+    parseTimeInput(raw) ?? minutesOfDay(endpoint === 'start' ? draftStart.value : draftEnd.value)
   )
 }
 
@@ -239,10 +237,7 @@ function ensureVisible(date: Date): void {
   if (index < firstIndex) {
     viewMonth.value = startOfMonth(date.getTime())
   } else if (index > lastIndex) {
-    viewMonth.value = addMonths(
-      startOfMonth(date.getTime()),
-      -(visibleMonths.value.length - 1),
-    )
+    viewMonth.value = addMonths(startOfMonth(date.getTime()), -(visibleMonths.value.length - 1))
   }
 }
 
@@ -272,7 +267,7 @@ function focusDate(date: Date): void {
 
 function onDayKeydown(event: KeyboardEvent, day: Date): void {
   const mondayOffset = (day.getDay() + 6) % 7
-  let target: Date | null = null
+  let target: Date
 
   switch (event.key) {
     case 'ArrowLeft':
@@ -315,9 +310,7 @@ function onDayKeydown(event: KeyboardEvent, day: Date): void {
 function inRange(cellKey: string): boolean {
   if (draftEnd.value <= draftStart.value) return false
   const milliseconds = new Date(`${cellKey}T00:00:00`).getTime()
-  return (
-    milliseconds > startOfDay(draftStart.value) && milliseconds < startOfDay(draftEnd.value)
-  )
+  return milliseconds > startOfDay(draftStart.value) && milliseconds < startOfDay(draftEnd.value)
 }
 
 function dayLabel(day: Date): string {
@@ -562,11 +555,7 @@ onBeforeUnmount(() => {
 
             <div class="calendar-endpoints">
               <div class="calendar-endpoint" :class="{ 'is-active': activeEndpoint === 'start' }">
-                <button
-                  type="button"
-                  class="calendar-endpoint-main"
-                  @click="setActive('start')"
-                >
+                <button type="button" class="calendar-endpoint-main" @click="setActive('start')">
                   <span class="calendar-endpoint-label">{{ t('dateRange.start') }}</span>
                   <span class="calendar-endpoint-date num">{{ dateFieldValue(draftStart) }}</span>
                 </button>

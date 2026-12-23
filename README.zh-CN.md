@@ -222,6 +222,9 @@ node scripts/dev.mjs      # API :3000 + Vite 热更新 :5173
 make test                 # Go 单元 + 集成测试
 make race                 # go test -race
 make typecheck            # vue-tsc
+pnpm --dir web run test         # 前端单元测试（Vitest）
+pnpm --dir web run lint         # ESLint（Vue + TypeScript）
+pnpm --dir web run format:check # Prettier 格式检查；`format` 自动修复
 make e2e                  # 真实浏览器端到端测试（需要 Chrome/Edge）
 make bench                # 分析查询基准
 ```
