@@ -333,9 +333,3 @@ func (s *Service) TodayByWebsites(ctx context.Context, sites []*store.Website) (
 	}
 	return out, nil
 }
-
-// zoneOffset returns the UTC offset in seconds at t in loc.
-func zoneOffset(t int64, loc *time.Location) int64 {
-	_, offset := time.Unix(t, 0).In(loc).Zone()
-	return int64(offset)
-}

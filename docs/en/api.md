@@ -444,6 +444,10 @@ Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return
 - Returns continuous buckets for the range, filling missing buckets with zero.
 - `t` is the bucket start in milliseconds.
 - `sessions` is `COUNT(DISTINCT session_id)` in the bucket.
+- Buckets use local calendar boundaries in the website timezone: day, week
+  (Monday) and month buckets start at local midnight. A DST day can be 23 or
+  25 hours long; hourly buckets skip the nonexistent spring-forward hour and
+  keep both occurrences of a repeated fall-back hour.
 
 ### 3.3 `GET /api/websites/{id}/metrics`
 

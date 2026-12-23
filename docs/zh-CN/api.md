@@ -405,6 +405,9 @@ X-Trickle-Client: dashboard
 - 返回范围内**连续**的桶，没有数据的桶补 0。
 - `t` 是桶起点，单位毫秒。
 - `sessions` 是该桶内 `COUNT(DISTINCT session_id)`。
+- 桶按站点时区的本地日历边界划分：天/周（周一起）/月桶从当地午夜开始。
+  夏令时切换日可能为 23 或 25 小时；小时桶在春季前拨时跳过不存在的小时，
+  在秋季回拨时对重复出现的小时各保留一个桶。
 
 ### 3.3 `GET /api/websites/{id}/metrics`
 

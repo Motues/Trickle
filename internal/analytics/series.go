@@ -3,6 +3,8 @@ package analytics
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,89 +22,92 @@ type SeriesResult struct {
 	Range  RangeInfo     `json:"range"`
 }
 
-// bucketLayout describes the buckets of a range. Starts are unix seconds.
+// bucketLayout describes the buckets of a range. Starts are unix seconds in
+// ascending order and define the actual bucket boundaries: bucket i covers
+// [starts[i], starts[i+1]) (the last bucket extends to or past the query end).
+// Boundaries follow local calendar units in the website's timezone, so a day
+// can be 23 or 25 hours and a local hour can be skipped or repeated at DST
+// changes. The same boundaries drive both the Go points and the SQL bucket
+// expression, so labels and counts cannot drift apart.
 type bucketLayout struct {
-	unit    Unit
-	anchor  int64
-	step    int64
-	starts  []int64
-	labels  []string // parallel to starts for month buckets
-	isMonth bool
-	// offset is added to created_at in SQL so strftime sees local time.
-	offset int64
+	starts []int64
 }
 
 func newBucketLayout(q Query) (*bucketLayout, error) {
-	switch q.Unit {
-	case UnitHour, UnitDay, UnitWeek:
-		return fixedBucketLayout(q)
-	case UnitMonth:
-		return monthBucketLayout(q)
-	default:
-		return nil, fmt.Errorf("%w: unknown unit %q", ErrInvalid, q.Unit)
+	anchor, err := bucketAnchor(q)
+	if err != nil {
+		return nil, err
 	}
+	if q.End <= anchor.Unix() {
+		return nil, fmt.Errorf("%w: empty range", ErrInvalid)
+	}
+
+	var starts []int64
+	for t := anchor; t.Unix() < q.End; t = nextBucketStart(t, q.Unit, q.Loc) {
+		starts = append(starts, t.Unix())
+	}
+	if len(starts) == 0 {
+		return nil, fmt.Errorf("%w: empty range", ErrInvalid)
+	}
+	if len(starts) > maxBuckets {
+		return nil, fmt.Errorf("%w: range needs %d buckets (max %d); choose a larger unit", ErrInvalid, len(starts), maxBuckets)
+	}
+	return &bucketLayout{starts: starts}, nil
 }
 
-func fixedBucketLayout(q Query) (*bucketLayout, error) {
-	var (
-		anchor int64
-		step   int64
-	)
+// bucketAnchor returns the first local boundary at or before q.Start.
+func bucketAnchor(q Query) (time.Time, error) {
+	local := time.Unix(q.Start, 0).In(q.Loc)
 	switch q.Unit {
 	case UnitHour:
-		step = 3600
-		offset := zoneOffset(q.Start, q.Loc)
-		local := q.Start + offset
-		anchor = local - local%step - offset
+		// Subtract the elapsed part of the current local hour instead of
+		// rebuilding the hour with time.Date: on the repeated hour of a DST
+		// fall-back, time.Date cannot tell which of the two hours is meant.
+		within := int64(local.Minute()*60 + local.Second())
+		return time.Unix(q.Start-within, 0).In(q.Loc), nil
 	case UnitDay:
-		step = 86400
-		local := time.Unix(q.Start, 0).In(q.Loc)
-		anchor = time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, q.Loc).Unix()
+		return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, q.Loc), nil
 	case UnitWeek:
-		step = 7 * 86400
-		local := time.Unix(q.Start, 0).In(q.Loc)
-		midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, q.Loc)
 		// Monday is the first day of the week.
-		back := (int(midnight.Weekday()) + 6) % 7
-		anchor = midnight.AddDate(0, 0, -back).Unix()
+		back := (int(local.Weekday()) + 6) % 7
+		return time.Date(local.Year(), local.Month(), local.Day()-back, 0, 0, 0, 0, q.Loc), nil
+	case UnitMonth:
+		return time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, q.Loc), nil
+	default:
+		return time.Time{}, fmt.Errorf("%w: unknown unit %q", ErrInvalid, q.Unit)
 	}
-
-	if q.End <= anchor {
-		return nil, fmt.Errorf("%w: empty range", ErrInvalid)
-	}
-	count := int((q.End - anchor + step - 1) / step)
-	if count <= 0 {
-		return nil, fmt.Errorf("%w: empty range", ErrInvalid)
-	}
-	if count > maxBuckets {
-		return nil, fmt.Errorf("%w: range needs %d buckets (max %d); choose a larger unit", ErrInvalid, count, maxBuckets)
-	}
-
-	starts := make([]int64, count)
-	for i := range starts {
-		starts[i] = anchor + int64(i)*step
-	}
-	return &bucketLayout{unit: q.Unit, anchor: anchor, step: step, starts: starts}, nil
 }
 
-func monthBucketLayout(q Query) (*bucketLayout, error) {
-	first := time.Unix(q.Start, 0).In(q.Loc)
-	first = time.Date(first.Year(), first.Month(), 1, 0, 0, 0, 0, q.Loc)
-	last := time.Unix(q.End-1, 0).In(q.Loc)
-	lastStart := time.Date(last.Year(), last.Month(), 1, 0, 0, 0, 0, q.Loc)
-
-	layout := &bucketLayout{unit: UnitMonth, isMonth: true, offset: zoneOffset(q.Start, q.Loc)}
-	for t := first; !t.After(lastStart); t = t.AddDate(0, 1, 0) {
-		layout.starts = append(layout.starts, t.Unix())
-		layout.labels = append(layout.labels, t.Format("2006-01"))
+// nextBucketStart returns the next boundary after t. Day, week and month
+// boundaries are local midnights (or local month starts), so their length
+// follows local calendar changes and DST. Hour boundaries advance by one real
+// hour: the nonexistent spring-forward hour is skipped and both occurrences of
+// a repeated fall-back hour get their own bucket.
+func nextBucketStart(t time.Time, unit Unit, loc *time.Location) time.Time {
+	local := t.In(loc)
+	var next time.Time
+	switch unit {
+	case UnitHour:
+		next = t.Add(time.Hour)
+		// Defensive for zones whose DST shift is not a whole hour: prefer a
+		// nearer local wall-clock hour boundary when one exists.
+		wallNext := time.Date(local.Year(), local.Month(), local.Day(), local.Hour()+1, 0, 0, 0, loc)
+		if wallNext.After(t) && wallNext.Before(next) {
+			next = wallNext
+		}
+	case UnitDay:
+		next = time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, loc)
+	case UnitWeek:
+		next = time.Date(local.Year(), local.Month(), local.Day()+7, 0, 0, 0, 0, loc)
+	case UnitMonth:
+		next = time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, loc)
 	}
-	if len(layout.starts) == 0 {
-		return nil, fmt.Errorf("%w: empty range", ErrInvalid)
+	if !next.After(t) {
+		// A local midnight can be skipped by a DST transition; keep the loop
+		// monotonic even in that case.
+		next = t.Add(time.Hour)
 	}
-	if len(layout.starts) > maxBuckets {
-		return nil, fmt.Errorf("%w: range needs %d buckets (max %d)", ErrInvalid, len(layout.starts), maxBuckets)
-	}
-	return layout, nil
+	return next
 }
 
 // Pageviews returns the pageviews/sessions series with zero-filled buckets.
@@ -125,7 +130,8 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 		w.add(search, args...)
 	}
 
-	query := `SELECT ` + layout.bucketSQL() + ` AS bucket,
+	bucketSQL, bucketArgs := layout.bucketExpr()
+	query := `SELECT ` + bucketSQL + ` AS bucket,
 			COUNT(*) AS pv,
 			COUNT(DISTINCT e.session_id) AS sessions
 		FROM event e` + joinSessionSQL(needsSession) + `
@@ -133,7 +139,7 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 		GROUP BY bucket
 		ORDER BY bucket`
 
-	args := append(layout.bucketArgs(), w.args...)
+	args := append(bucketArgs, w.args...)
 	rows, err := s.st.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("analytics: pageviews: %w", err)
@@ -146,20 +152,6 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 	}
 
 	for rows.Next() {
-		if layout.isMonth {
-			var label string
-			var pv, sessions int64
-			if err := rows.Scan(&label, &pv, &sessions); err != nil {
-				return nil, fmt.Errorf("analytics: scan pageviews: %w", err)
-			}
-			idx := layout.indexOfLabel(label)
-			if idx >= 0 {
-				points[idx].Pageviews = pv
-				points[idx].Sessions = sessions
-			}
-			continue
-		}
-
 		var idx int64
 		var pv, sessions int64
 		if err := rows.Scan(&idx, &pv, &sessions); err != nil {
@@ -177,25 +169,30 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 	return &SeriesResult{Unit: q.Unit, Series: points, Range: q.RangeInfo()}, nil
 }
 
-func (l *bucketLayout) bucketSQL() string {
-	if l.isMonth {
-		return `strftime('%Y-%m', e.created_at + ?, 'unixepoch')`
+// bucketExpr builds a parameterized binary-search CASE expression that maps
+// e.created_at to its bucket index. Each boundary is bound once; the tree is
+// O(log n) deep, so SQLite's expression-depth limit is not reached even at
+// maxBuckets, and no join against a boundary table is needed.
+func (l *bucketLayout) bucketExpr() (string, []any) {
+	if len(l.starts) <= 1 {
+		return "0", nil
 	}
-	return `((e.created_at - ?) / ?)`
-}
-
-func (l *bucketLayout) bucketArgs() []any {
-	if l.isMonth {
-		return []any{l.offset}
-	}
-	return []any{l.anchor, l.step}
-}
-
-func (l *bucketLayout) indexOfLabel(label string) int {
-	for i, candidate := range l.labels {
-		if candidate == label {
-			return i
+	var b strings.Builder
+	args := make([]any, 0, len(l.starts)-1)
+	var write func(lo, hi int)
+	write = func(lo, hi int) {
+		if hi-lo == 1 {
+			b.WriteString(strconv.Itoa(lo))
+			return
 		}
+		mid := lo + (hi-lo)/2
+		args = append(args, l.starts[mid])
+		b.WriteString("CASE WHEN e.created_at < ? THEN ")
+		write(lo, mid)
+		b.WriteString(" ELSE ")
+		write(mid, hi)
+		b.WriteString(" END")
 	}
-	return -1
+	write(0, len(l.starts))
+	return b.String(), args
 }
