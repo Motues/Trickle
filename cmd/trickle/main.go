@@ -9,11 +9,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/Motues/trickle/internal/config"
 	"github.com/Motues/trickle/internal/httpapi"
 	"github.com/Motues/trickle/internal/ingest"
+	"github.com/Motues/trickle/internal/retention"
 	"github.com/Motues/trickle/internal/store"
 	"github.com/Motues/trickle/tracker"
 	"github.com/Motues/trickle/web"
@@ -47,12 +50,21 @@ func run() error {
 		createSite  = flag.String("create-website", "", "create a website with this name, print its ID and exit")
 		createUser  = flag.String("create-user", "", "create a dashboard user with this username and exit")
 		userPass    = flag.String("user-password", "", "password for -create-user (generated when empty)")
+		backupPath  = flag.String("backup", "", "write a consistent database snapshot to this path and exit")
 	)
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("trickle", version)
 		return nil
+	}
+	if err := validateModes(
+		modeFlag{name: "-backup", set: *backupPath != ""},
+		modeFlag{name: "-migrate-down", set: *migrateDown},
+		modeFlag{name: "-create-website", set: *createSite != ""},
+		modeFlag{name: "-create-user", set: *createUser != ""},
+	); err != nil {
+		return err
 	}
 
 	cfg, err := config.Load()
@@ -69,7 +81,17 @@ func run() error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
 
-	st, err := store.Open(cfg.DBPath, store.DefaultOptions())
+	// -backup opens the database without migrating, so it can snapshot a live
+	// server (or an older schema before an upgrade) and never mutates the source.
+	if *backupPath != "" {
+		return backupDatabase(cfg.DBPath, *backupPath, logger, os.Stdout)
+	}
+
+	storeOpts := store.DefaultOptions()
+	storeOpts.MigrateBackup = cfg.MigrateBackup
+	storeOpts.MigrateBackupKeep = cfg.MigrateBackupKeep
+	storeOpts.Logger = logger
+	st, err := store.Open(cfg.DBPath, storeOpts)
 	if err != nil {
 		return err
 	}
@@ -155,6 +177,28 @@ func run() error {
 	})
 	ing.Start()
 
+	ret := retention.New(st, retention.Options{
+		RetentionDays:   cfg.RetentionDays,
+		Interval:        cfg.RetentionInterval,
+		VacuumThreshold: cfg.RetentionVacuumThreshold,
+		Logger:          logger,
+	})
+	if cfg.RetentionDays > 0 {
+		logger.Info("data retention enabled",
+			"days", cfg.RetentionDays,
+			"interval", cfg.RetentionInterval,
+			"vacuumThreshold", cfg.RetentionVacuumThreshold,
+		)
+	}
+	ret.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := ret.Stop(ctx); err != nil {
+			logger.Warn("stop retention", "err", err)
+		}
+	}()
+
 	geoConfig := loadGeoConfig(st, logger)
 	col := collect.New(st, ing, geo, collect.Options{
 		Secret:              secret,
@@ -184,6 +228,7 @@ func run() error {
 		Ingester:  ing,
 		Auth:      authMgr,
 		Analytics: analyticsSvc,
+		Retention: ret,
 		Logger:    logger,
 		Version:   version,
 		WebFS:     webFS,
@@ -238,6 +283,81 @@ func run() error {
 
 	stats := ing.Stats()
 	logger.Info("stopped", "written", stats.Written, "batches", stats.Batches, "failed", stats.Failed)
+	return nil
+}
+
+// modeFlag names one action that cannot be combined with another. The -backup,
+// -create-website, -create-user and -migrate-down flags each run a one-off
+// action and exit; running two at once would be ambiguous (for example, whether
+// a backup should happen before or after -migrate-down destroys the schema).
+type modeFlag struct {
+	name string
+	set  bool
+}
+
+func validateModes(flags ...modeFlag) error {
+	var set []string
+	for _, flag := range flags {
+		if flag.set {
+			set = append(set, flag.name)
+		}
+	}
+	if len(set) > 1 {
+		return fmt.Errorf("%s cannot be combined", strings.Join(set, " and "))
+	}
+	return nil
+}
+
+// backupDatabase writes a consistent snapshot of dbPath to dst with VACUUM
+// INTO. It opens the database without running migrations, so a backup taken
+// while another Trickle process is serving traffic reflects that process's
+// current schema and committed data. The target must not exist yet.
+func backupDatabase(dbPath, dst string, logger *slog.Logger, out io.Writer) error {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if dbPath == "" {
+		return errors.New("backup: database path is empty")
+	}
+	if dst == "" {
+		return errors.New("backup: backup path is empty")
+	}
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("backup: database %s does not exist", dbPath)
+		}
+		return fmt.Errorf("backup: inspect database: %w", err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("backup: database %s is a directory", dbPath)
+	}
+
+	opts := store.DefaultOptions()
+	opts.SkipMigrate = true
+	// The source stays owned by the running server; do not make this short
+	// process wait for its WAL readers during shutdown.
+	opts.SkipCloseCheckpoint = true
+	opts.Logger = logger
+	st, err := store.Open(dbPath, opts)
+	if err != nil {
+		return fmt.Errorf("backup: open database: %w", err)
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			logger.Warn("close backup source", "err", err)
+		}
+	}()
+
+	if err := st.VacuumInto(context.Background(), dst); err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	if snapshot, err := os.Stat(dst); err == nil {
+		fmt.Fprintf(out, "backup written: %s (%d bytes)\n", dst, snapshot.Size())
+	} else {
+		fmt.Fprintf(out, "backup written: %s\n", dst)
+	}
+	logger.Info("backup created", "backup", dst, "db", dbPath)
 	return nil
 }
 

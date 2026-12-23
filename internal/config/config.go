@@ -76,27 +76,51 @@ type Config struct {
 	// answered with 503. Zero disables the cap.
 	MaxInflight int
 
+	// MigrateBackup writes a pre-migration snapshot of an existing database
+	// before pending migrations run. It is on by default; a snapshot failure
+	// aborts the upgrade.
+	MigrateBackup bool
+	// MigrateBackupKeep is how many pre-migration snapshots are kept next to
+	// the database before the oldest ones are deleted.
+	MigrateBackupKeep int
+	// RetentionDays deletes events and sessions older than this many days.
+	// Zero (the default) disables automatic cleanup so upgrades never delete
+	// data until the operator opts in.
+	RetentionDays int
+	// RetentionInterval is how often the cleanup job runs, and how long after
+	// startup its first run happens.
+	RetentionInterval time.Duration
+	// RetentionVacuumThreshold is the number of deleted rows since startup or
+	// the last VACUUM that triggers a space-reclaiming VACUUM at the end of a
+	// cleanup run. Zero disables automatic VACUUM.
+	RetentionVacuumThreshold int
+
 	LogLevel slog.Level
 }
 
 // Load reads the environment and validates it.
 func Load() (Config, error) {
 	c := Config{
-		Addr:             env("TRICKLE_ADDR", ":3000"),
-		DBPath:           env("TRICKLE_DB", "data.db"),
-		Secret:           env("TRICKLE_SECRET", ""),
-		SaltRotation:     strings.ToLower(env("TRICKLE_SALT_ROTATION", "month")),
-		ClientIPHeader:   env("TRICKLE_CLIENT_IP_HEADER", "X-Forwarded-For"),
-		GeoIPDB:          env("TRICKLE_GEOIP_DB", ""),
-		GeoIPDir:         env("TRICKLE_GEOIP_DIR", ""),
-		AdminPassword:    env("TRICKLE_ADMIN_PASSWORD", ""),
-		SessionTTL:       auth.DefaultTTL,
-		QueueSize:        8192,
-		BatchSize:        512,
-		FlushInterval:    250 * time.Millisecond,
-		IngestRatePerMin: 120,
-		IngestBurst:      60,
-		MaxInflight:      512,
+		Addr:                     env("TRICKLE_ADDR", ":3000"),
+		DBPath:                   env("TRICKLE_DB", "data.db"),
+		Secret:                   env("TRICKLE_SECRET", ""),
+		SaltRotation:             strings.ToLower(env("TRICKLE_SALT_ROTATION", "month")),
+		ClientIPHeader:           env("TRICKLE_CLIENT_IP_HEADER", "X-Forwarded-For"),
+		GeoIPDB:                  env("TRICKLE_GEOIP_DB", ""),
+		GeoIPDir:                 env("TRICKLE_GEOIP_DIR", ""),
+		AdminPassword:            env("TRICKLE_ADMIN_PASSWORD", ""),
+		SessionTTL:               auth.DefaultTTL,
+		QueueSize:                8192,
+		BatchSize:                512,
+		FlushInterval:            250 * time.Millisecond,
+		IngestRatePerMin:         120,
+		IngestBurst:              60,
+		MaxInflight:              512,
+		MigrateBackup:            true,
+		MigrateBackupKeep:        3,
+		RetentionDays:            0,
+		RetentionInterval:        time.Hour,
+		RetentionVacuumThreshold: 50_000,
 	}
 
 	switch c.SaltRotation {
@@ -162,6 +186,24 @@ func Load() (Config, error) {
 	if c.IngestRatePerMin > 0 && c.IngestBurst <= 0 {
 		c.IngestBurst = c.IngestRatePerMin
 	}
+	if c.MigrateBackup, err = envBool("TRICKLE_MIGRATE_BACKUP", c.MigrateBackup); err != nil {
+		return Config{}, err
+	}
+	if c.MigrateBackupKeep, err = envIntMin("TRICKLE_MIGRATE_BACKUP_KEEP", c.MigrateBackupKeep, 1); err != nil {
+		return Config{}, err
+	}
+	if c.RetentionDays, err = envIntMin("TRICKLE_RETENTION_DAYS", c.RetentionDays, 0); err != nil {
+		return Config{}, err
+	}
+	if c.RetentionDays > maxRetentionDays {
+		return Config{}, fmt.Errorf("config: TRICKLE_RETENTION_DAYS must be between 0 and %d, got %d", maxRetentionDays, c.RetentionDays)
+	}
+	if c.RetentionInterval, err = envDuration("TRICKLE_RETENTION_INTERVAL", c.RetentionInterval); err != nil {
+		return Config{}, err
+	}
+	if c.RetentionVacuumThreshold, err = envIntMin("TRICKLE_RETENTION_VACUUM_THRESHOLD", c.RetentionVacuumThreshold, 0); err != nil {
+		return Config{}, err
+	}
 	if c.LogLevel, err = parseLevel(env("TRICKLE_LOG_LEVEL", "info")); err != nil {
 		return Config{}, err
 	}
@@ -183,6 +225,11 @@ func (c Config) GeoIPStorageDir() string {
 // defaultTrustedProxies covers the usual reverse-proxy setups: a proxy on the
 // same host (loopback) or on a private network.
 const defaultTrustedProxies = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+// maxRetentionDays bounds TRICKLE_RETENTION_DAYS so the cutoff calculation
+// cannot overflow. It is far beyond any realistic data history (about 1000
+// years).
+const maxRetentionDays = 365000
 
 func env(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {

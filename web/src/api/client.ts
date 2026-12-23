@@ -16,6 +16,7 @@ import type {
   SessionsQuery,
   SessionsResponse,
   StatsResponse,
+  StorageStatus,
   User,
   Website,
   WebsiteInput,
@@ -220,6 +221,17 @@ export const api = {
       method: 'POST',
       body: { ip },
     })
+  },
+
+  // -- storage and data retention -----------------------------------------
+  storageStatus(): Promise<StorageStatus> {
+    return request<StorageStatus>('/api/settings/system/storage')
+  },
+  pauseRetention(): Promise<StorageStatus> {
+    return request<StorageStatus>('/api/settings/system/storage/pause', { method: 'POST' })
+  },
+  resumeRetention(): Promise<StorageStatus> {
+    return request<StorageStatus>('/api/settings/system/storage/resume', { method: 'POST' })
   },
 
   // -- local city database -------------------------------------------------

@@ -186,20 +186,66 @@ level=DEBUG msg=http method=GET path=/api/auth/status status=200 ip=203.0.113.9 
 
 ## 备份与恢复
 
-数据库是 `/data` 卷中的单个 SQLite 文件。复制前请先停止容器，确保 WAL 已完成
-checkpoint，得到一致的快照。
+数据库是 `/data` 卷中的单个 SQLite 文件。服务运行时优先使用内置的在线备份：
 
 ```bash
 mkdir -p backups
+name="data-$(date +%F-%H%M%S).db"
+docker compose exec trickle trickle -backup "/data/backups/$name"
+docker compose cp "trickle:/data/backups/$name" "backups/$name"
+```
+
+`trickle -backup <path>` 打开数据库时不会执行迁移，而是通过 SQLite 的 `VACUUM INTO`
+写入独立、一致的快照。运行中的服务可以继续接收写入，快照包含复制开始前已提交的数据。
+原生二进制使用同样的命令：
+
+```bash
+./trickle -db /var/lib/trickle/data.db -backup "/var/backups/trickle/data-$(date -u +%Y%m%d-%H%M%S).db"
+```
+
+- 成功时打印 `backup written: <path> (<bytes>)`。目标必须不存在：已存在文件或任何 I/O
+  失败都会以非零状态退出，脚本可以据此发现失败，备份也不会覆盖上一份。每次请使用带
+  时间戳的新文件名。
+- 备份文件权限为 `0600`。请把备份放在 Docker 卷之外，并复制到其他机器。备份包含
+  密码哈希和分析数据，请按敏感文件保护。
+- 产物是普通的 SQLite 数据库文件，不依赖服务的 WAL 或其他状态；按下面的步骤恢复后
+  即可打开。
+- `-backup` 不能与 `-create-website`、`-create-user`、`-migrate-down` 同时使用。
+
+容器已停止，或备份 bind mount 的宿主目录时，仍可使用离线复制方式。复制前必须先停止
+容器，确保 WAL 已完成 checkpoint；不要在容器运行时手工复制 `data.db`，因为
+`data.db-wal` 中尚未 checkpoint 的写入可能丢失：
+
+```bash
 docker compose stop trickle
 docker compose cp trickle:/data/data.db "backups/data-$(date +%F-%H%M%S).db"
 docker compose start trickle
 ```
 
-把备份放在 Docker 卷之外，并复制到其他机器。备份包含密码哈希和分析数据，请按
-敏感文件保护。
+### 定时备份
+
+Trickle 不内置备份定时器。可用 cron 或 systemd timer 调用 `-backup`，每次使用新的
+目标文件名并清理旧文件，例如：
+
+```bash
+#!/bin/sh
+set -eu
+mkdir -p /var/backups/trickle
+stamp=$(date -u +%Y%m%d-%H%M%S)
+/opt/trickle/trickle -db /var/lib/trickle/data.db \
+  -backup "/var/backups/trickle/data-$stamp.db"
+# 保留大约两周的每日快照。
+find /var/backups/trickle -name 'data-*.db' -type f -mtime +14 -delete
+```
+
+Compose 部署可执行
+`docker compose exec trickle trickle -backup "/data/backups/data-<stamp>.db"`，
+再用 `docker compose cp` 复制出来；注意备份会先写入容器卷内。
 
 ### 恢复
+
+替换数据库前必须先停止容器。运行中的进程会继续写入旧文件及其 WAL，因此恢复始终是
+离线操作。
 
 ```bash
 docker compose stop trickle
@@ -212,17 +258,58 @@ docker compose run --rm --user root --entrypoint sh trickle -c \
 docker compose start trickle
 ```
 
-用 `curl -fsS http://127.0.0.1:3000/healthz` 和登录验证恢复结果。
+用 `curl -fsS http://127.0.0.1:3000/healthz` 和登录验证恢复结果。备份命令生成的是
+独立 SQLite 文件，没有需要一起复制的 WAL/SHM；但仍必须删除旧数据库残留的
+`data.db-wal` / `data.db-shm`。
 
-如果使用 bind mount，停止容器后按同样方式备份宿主目录。
+如果使用 bind mount，停止容器后在宿主目录按同样方式替换文件（修正 uid 10001 的
+所有者，并删除旁边的残留 WAL/SHM）。
+
+如需回滚表结构升级，把自动生成的升级前快照（`data.db.pre-migrate-<version>-<timestamp>.bak`）
+或手工备份恢复为 `/data/data.db`，删除残留 WAL/SHM，再启动**旧镜像**。快照名称中的
+版本号是升级前的 schema 版本，可按目录列表选择正确的一份。
+
+## 数据保留与磁盘空间
+
+自动数据保留默认关闭（`TRICKLE_RETENTION_DAYS=0`）。设置为天数后，后台任务会删除超过
+该时间窗口的事件，再删除超过同一截止时间且不再有事件引用的会话。删除按小批次进行并
+在批次间停顿，避免阻塞采集写入；软删除站点本身不会被清理，它的事件和会话和其他数据
+一样按保留期过期，但站点行仍然保留。
+
+- 首次清理在启动后很快运行，之后每隔 `TRICKLE_RETENTION_INTERVAL`（默认 `1h`）运行。
+- **系统设置 → 数据保留与存储** 展示数据库与 WAL 大小、事件/会话行数、最老/最新事件
+  时间、保留配置以及上次清理和删除数量，并提供暂停/恢复按钮（暂停状态重启后保持）。
+  同样的状态可通过 `GET /api/settings/system/storage` 和暂停/恢复接口获取。
+- 只有自启动或上次 `VACUUM` 以来的累计删除行数达到
+  `TRICKLE_RETENTION_VACUUM_THRESHOLD`（默认 `50000`）时才会回收空间。`VACUUM` 执行
+  期间会占用唯一的写连接，采集可能短暂停顿；把阈值设为 `0` 可关闭自动 `VACUUM`，
+  改在低峰期手工执行。
+- 数据保留只改写当前数据库，不会修改备份：清理前生成的备份仍包含旧数据，恢复该备份
+  会让这些数据重新出现。请在允许清理源数据前，把备份保留足够长的时间以满足合规或
+  恢复需求。
+- 如果维护窗口需要可预测的写入延迟，可以先暂停清理，结束后再恢复。暂停标志保存在
+  数据库中，重启容器不会悄悄恢复清理。
 
 ## 升级
 
+对已存在且有待执行迁移的数据库，启动时会在数据库文件同目录写入快照：
+
+```text
+data.db.pre-migrate-<当前 schema 版本>-<YYYYMMDD-HHMMSS（UTC）>.bak
+```
+
+默认保留最新的 `TRICKLE_MIGRATE_BACKUP_KEEP` 份（默认 3），更旧的会自动清理。新建空库
+和已经执行完全部迁移的数据库不会生成快照。如果快照无法写入（例如 `/data` 只读或已满，
+或目标路径上存在非普通文件），启动会以明确的
+`pre-migration backup ... failed (upgrade aborted)` 错误失败，表结构保持旧版本。
+排除原因后重新启动即可。如果由外部流程管理升级前备份，可设置
+`TRICKLE_MIGRATE_BACKUP=false`。
+
 ```bash
-# 先备份
-docker compose stop trickle
-docker compose cp trickle:/data/data.db "backups/pre-upgrade-$(date +%F).db"
-docker compose start trickle
+# 可选：较大升级前额外留一份保留更久的备份
+name="pre-upgrade-$(date +%F).db"
+docker compose exec trickle trickle -backup "/data/backups/$name"
+docker compose cp "trickle:/data/backups/$name" "backups/$name"
 
 docker compose pull
 docker compose up -d
@@ -230,7 +317,7 @@ docker compose logs -f trickle
 ```
 
 启动时会自动执行迁移。正常运行时迁移只向前；如果迁移改变了表结构，仅回滚镜像
-不够，必须同时恢复升级前的数据库备份和旧镜像。
+不够，必须按[恢复](#恢复)步骤同时恢复升级前快照（或手工备份）和旧镜像。
 
 生产环境建议固定版本，而不是跟随 `latest`：
 
@@ -377,3 +464,5 @@ services:
 | tracker 请求返回 `website not found` | 站点没有匹配的域名，也没有传 `data-website-id`。 |
 | 仪表盘提示静态资源未构建 | 构建 Go 二进制时没有 `web/dist`；使用 `make release`，或在 `docker build` 前先执行 `make web-build`。 |
 | 恢复后容器不健康 | 残留 `data.db-wal` / `data.db-shm`、文件所有者错误，或备份损坏。 |
+| 启动失败并提示 `pre-migration backup ... failed (upgrade aborted)` | `/data` 只读或已满，或快照路径被目录/文件占用；表结构未被修改，排除原因后重启。 |
+| `-backup` 提示 `backup target already exists` | 每次调用都需要新的目标路径；请使用带时间戳的文件名，不要覆盖旧备份。 |

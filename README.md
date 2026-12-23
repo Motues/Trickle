@@ -178,6 +178,9 @@ All settings are environment variables; the most important ones are:
 | `TRICKLE_GEOIP_DIR` | `geoip/` next to the database | Where a city database downloaded from the settings page is stored |
 | `TRICKLE_QUERY_PARAMS` | `all` | Page URL query retention: `all`, `redact`, or `strip`; use `redact` or `strip` on public sites |
 | `TRICKLE_QUERY_PARAM_ALLOWLIST` | empty | Comma-separated query parameter names to keep (case-insensitive) |
+| `TRICKLE_MIGRATE_BACKUP` | `true` | Snapshot the database before pending migrations; a snapshot failure aborts the upgrade |
+| `TRICKLE_MIGRATE_BACKUP_KEEP` | `3` | Pre-migration snapshots kept next to the database |
+| `TRICKLE_RETENTION_DAYS` | `0` | Delete events and sessions older than this many days; `0` disables cleanup |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 
 The complete reference, including queue tuning and data lifecycle notes, is in
@@ -201,12 +204,42 @@ variables; changes and downloads apply immediately.
   safe on NFS or SMB.
 - The container listens on port `3000`; publish it only to a trusted network or
   put a reverse proxy in front of it.
-- Back up the `/data` volume. See [Deployment](docs/en/deployment.md) for
+- Back up with `trickle -backup <path>` while the server runs, or copy the
+  `/data` volume after stopping it. See [Deployment](docs/en/deployment.md) for
   backup, restore, reverse proxy, GeoIP, and upgrade instructions.
 - Dashboard sessions are stored server-side in SQLite and can be revoked. After
   a suspected cookie leak, use **Account settings → Sign out of all devices**;
   changing the password or username also invalidates every other session, and
   the revocation survives restarts.
+
+## Backup, upgrades, and retention
+
+- **Online backup:** `trickle -backup /path/to/backup.db` opens the database
+  without migrating and writes a consistent snapshot with SQLite `VACUUM INTO`
+  while the server keeps writing. It prints `backup written: <path> (<bytes>)`
+  and exits non-zero if the target already exists or the copy fails. In Docker:
+  `docker compose exec trickle trickle -backup /data/backups/data-<stamp>.db`,
+  then `docker compose cp` the file out. Do not copy `data.db` by hand while the
+  process is running.
+- **Automatic pre-upgrade snapshots:** before applying pending migrations to an
+  existing database, startup writes
+  `<db>.pre-migrate-<current schema version>-<UTC time>.bak` next to the
+  database and keeps the newest 3 by default. New databases and databases with
+  no pending migrations are not snapshotted. If the snapshot cannot be written,
+  startup fails with a clear `upgrade aborted` error and the old schema stays
+  intact. Set `TRICKLE_MIGRATE_BACKUP=false` to disable this, or raise
+  `TRICKLE_MIGRATE_BACKUP_KEEP` to retain more.
+- **Restore:** stop the container, replace `/data/data.db` with the backup (fix
+  ownership for uid 10001), delete stale `data.db-wal`/`data.db-shm`, then start
+  the matching image. To undo a schema upgrade, restore the pre-migration
+  snapshot together with the older image. Full steps are in
+  [Deployment](docs/en/deployment.md#backup-and-restore).
+- **Retention:** `TRICKLE_RETENTION_DAYS` (default `0`, off) deletes events and
+  sessions older than N days in background batches, then optionally runs a
+  thresholded `VACUUM` to reclaim disk space. Soft-deleted website rows are not
+  purged automatically. Cleanup status and pause/resume are under **System
+  settings → Data retention and storage**; see
+  [Configuration](docs/en/configuration.md#data-lifecycle).
 
 ## Build from source
 
@@ -278,7 +311,8 @@ intentionally out of scope for now:
 
 - teams, roles, and multi-user permissions
 - funnels, goals, heatmaps, session replay, and error tracking
-- automatic data retention and scheduled backups
+- scheduled backups built into the server (run `trickle -backup` from cron or a
+  systemd timer)
 - horizontal scaling or multiple replicas sharing one SQLite file
 - dashboard languages beyond Simplified Chinese and English
 

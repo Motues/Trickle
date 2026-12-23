@@ -131,6 +131,37 @@ export interface GeoIPLocalStatus {
   download: GeoIPDownloadProgress
 }
 
+/** Storage usage and automatic retention state from `GET /api/settings/system/storage`. */
+export interface StorageStatus {
+  retentionDays: number
+  enabled: boolean
+  intervalSeconds: number
+  batchSize: number
+  vacuumThreshold: number
+  databaseBytes: number
+  walBytes: number
+  totalBytes: number
+  events: number
+  sessions: number
+  /** unix seconds, 0 when there are no events */
+  oldestEventAt: number
+  /** unix seconds, 0 when there are no events */
+  newestEventAt: number
+  running: boolean
+  paused: boolean
+  /** unix seconds, 0 when cleanup has never run */
+  lastCleanupAt: number
+  lastCleanupDurationMs: number
+  lastCleanupEvents: number
+  lastCleanupSessions: number
+  lastCleanupError?: string
+  totalEventsDeleted: number
+  totalSessionsDeleted: number
+  /** unix seconds, 0 when VACUUM has never run */
+  lastVacuumAt: number
+  vacuumCount: number
+}
+
 export interface RangeInfo {
   startAt: number
   endAt: number

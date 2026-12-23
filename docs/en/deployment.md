@@ -204,21 +204,74 @@ columns empty, which is expected.
 
 ## Backup and restore
 
-The database is a single SQLite file in the `/data` volume. Stop the container
-before copying it so WAL contents are checkpointed and the snapshot is
-consistent.
+The database is a single SQLite file in the `/data` volume. Prefer the built-in
+online backup while the service runs:
 
 ```bash
 mkdir -p backups
+name="data-$(date +%F-%H%M%S).db"
+docker compose exec trickle trickle -backup "/data/backups/$name"
+docker compose cp "trickle:/data/backups/$name" "backups/$name"
+```
+
+`trickle -backup <path>` opens the database without running migrations and uses
+SQLite's `VACUUM INTO` to write a standalone, consistent snapshot. The running
+server can keep accepting writes; the snapshot contains what was committed when
+the copy started. Native installs use the same command:
+
+```bash
+./trickle -db /var/lib/trickle/data.db -backup "/var/backups/trickle/data-$(date -u +%Y%m%d-%H%M%S).db"
+```
+
+- A successful run prints `backup written: <path> (<bytes>)`. The target must
+  not exist: an existing file (or any I/O failure) exits non-zero, so scripts can
+  detect it and a backup never overwrites the previous one. Use a fresh
+  timestamped name each time.
+- The backup file is created with mode `0600`. Keep backups outside the Docker
+  volume and copy them off the host. A backup contains password hashes and
+  analytics data; protect it accordingly.
+- The output is a normal SQLite database file with no dependency on the server's
+  WAL or on this instance. You can open it by restoring it as described below.
+- `-backup` cannot be combined with `-create-website`, `-create-user`, or
+  `-migrate-down`.
+
+If the container is stopped, or you are backing up a bind-mounted directory, the
+offline copy still works. Stop the container first so the WAL is checkpointed;
+never copy `data.db` from a running container by hand, because writes still in
+`data.db-wal` may be missed:
+
+```bash
 docker compose stop trickle
 docker compose cp trickle:/data/data.db "backups/data-$(date +%F-%H%M%S).db"
 docker compose start trickle
 ```
 
-Keep backups outside the Docker volume and copy them off the host. A backup
-contains password hashes and analytics data; protect it accordingly.
+### Scheduled backups
+
+Trickle does not run a built-in backup timer. Call `-backup` from cron or a
+systemd timer, using a fresh target name and pruning old files, for example:
+
+```bash
+#!/bin/sh
+set -eu
+mkdir -p /var/backups/trickle
+stamp=$(date -u +%Y%m%d-%H%M%S)
+/opt/trickle/trickle -db /var/lib/trickle/data.db \
+  -backup "/var/backups/trickle/data-$stamp.db"
+# Keep roughly two weeks of daily snapshots.
+find /var/backups/trickle -name 'data-*.db' -type f -mtime +14 -delete
+```
+
+For Compose, run the container's binary via
+`docker compose exec trickle trickle -backup "/data/backups/data-<stamp>.db"`
+and copy the result out with `docker compose cp`; remember that the backup is
+written inside the container's volume first.
 
 ### Restore
+
+Stop the container before replacing the database. A running process would keep
+writing to the old file and its WAL, so a restore is always an offline
+operation.
 
 ```bash
 docker compose stop trickle
@@ -231,18 +284,73 @@ docker compose run --rm --user root --entrypoint sh trickle -c \
 docker compose start trickle
 ```
 
-Verify with `curl -fsS http://127.0.0.1:3000/healthz` and by logging in.
+Verify with `curl -fsS http://127.0.0.1:3000/healthz` and by logging in. The
+backup command creates standalone SQLite files, so there is no WAL/SHM pair to
+copy with the backup; removing any stale `data.db-wal` / `data.db-shm` from the
+previous database is still required.
 
-If you use a bind mount, back up the host directory the same way after stopping
-the container.
+If you use a bind mount, replace the host file the same way after stopping the
+container (fix ownership for uid 10001 and remove stale WAL/SHM files next to
+it).
+
+To roll back a schema upgrade, restore the automatic pre-migration snapshot
+(`data.db.pre-migrate-<version>-<timestamp>.bak`) or a manual backup as
+`/data/data.db`, remove stale WAL/SHM files, and start the **older** image. The
+snapshot is named after the schema version that was current before the upgrade,
+so you can pick the right one from the directory listing.
+
+## Data retention and disk space
+
+Automatic retention is disabled by default (`TRICKLE_RETENTION_DAYS=0`). Set it
+to a number of days to make the background job delete events older than that
+window, then sessions older than the same cutoff that no longer have any events.
+Rows are deleted in small batches with pauses so ingest keeps working, and the
+job ignores soft-deleted websites themselves: their events and sessions age out
+like any other data, but the website rows remain.
+
+- The first cleanup runs shortly after startup, then every
+  `TRICKLE_RETENTION_INTERVAL` (default `1h`).
+- **System settings → Data retention and storage** shows the database and WAL
+  sizes, event/session row counts, oldest and newest event times, the retention
+  configuration, and the last cleanup and deletion counts. It also has a
+  pause/resume button (persisted across restarts). The same state is available
+  through `GET /api/settings/system/storage` and the pause/resume endpoints.
+- Space reclamation happens only after the cumulative deleted rows since
+  startup or the last `VACUUM` reach `TRICKLE_RETENTION_VACUUM_THRESHOLD`
+  (default `50000`). `VACUUM` holds the single write connection for its
+  duration, so ingest can stall briefly; set the threshold to `0` to turn
+  automatic `VACUUM` off and run it manually in a quiet window instead.
+- Retention only rewrites the live database. Backups are never modified: a
+  backup taken before cleanup still contains the old rows, and restoring it
+  brings them back. Keep backups long enough for your compliance or recovery
+  needs before letting retention delete source data.
+- Pause before a maintenance window if you need predictable write latency, and
+  resume afterwards. A paused flag is stored in the database, so restarting the
+  container does not silently resume cleanup.
 
 ## Upgrades
 
+Before applying pending migrations to an existing database, startup writes a
+snapshot next to the database file:
+
+```text
+data.db.pre-migrate-<current schema version>-<YYYYMMDD-HHMMSS in UTC>.bak
+```
+
+The newest `TRICKLE_MIGRATE_BACKUP_KEEP` snapshots are kept (default 3) and
+older ones are pruned automatically. New databases and databases that already
+have every migration applied are not snapshotted. If the snapshot cannot be
+written (for example `/data` is read-only or full, or a non-file exists at the
+target path), startup fails with a clear `pre-migration backup ... failed
+(upgrade aborted)` error and the schema is left at the old version. Fix the
+cause and start again. Set `TRICKLE_MIGRATE_BACKUP=false` if you manage
+pre-upgrade backups externally.
+
 ```bash
-# Back up first.
-docker compose stop trickle
-docker compose cp trickle:/data/data.db "backups/pre-upgrade-$(date +%F).db"
-docker compose start trickle
+# Optional: keep a longer-lived backup before a larger upgrade.
+name="pre-upgrade-$(date +%F).db"
+docker compose exec trickle trickle -backup "/data/backups/$name"
+docker compose cp "trickle:/data/backups/$name" "backups/$name"
 
 docker compose pull
 docker compose up -d
@@ -251,8 +359,9 @@ docker compose logs -f trickle
 
 Migrations run automatically at startup. They are forward-only in normal
 operation; rolling back the image is not enough if a migration changed the
-schema. To undo an upgrade, restore the database backup together with the old
-image.
+schema. To undo an upgrade, restore the pre-migration snapshot (or your manual
+backup) together with the old image as described under
+[Restore](#restore).
 
 Pin a version in production instead of following `latest`:
 
@@ -411,3 +520,5 @@ If the ingest queue is consistently full (`queueDepth` near
 | `website not found` in tracker requests | The site has no matching domain and no `data-website-id`. |
 | Dashboard says assets are not built | You built the Go binary without `web/dist`; run `make release`, or `make web-build` before `docker build`. |
 | Container unhealthy after a restore | Stale `data.db-wal` / `data.db-shm`, wrong file ownership, or a corrupt backup. |
+| Startup fails with `pre-migration backup ... failed (upgrade aborted)` | `/data` is read-only or full, or a directory/file is blocking the snapshot path; the schema was not changed, so fix it and restart. |
+| `-backup` exits with `backup target already exists` | Each invocation needs a fresh target path; generate a timestamped name and do not overwrite earlier backups. |

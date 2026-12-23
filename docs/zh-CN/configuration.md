@@ -31,6 +31,11 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_INGEST_RATE_PER_MIN` | `120` | 每个 IP 对 `/api/send`、`/api/batch` 的每分钟请求预算；`0` 关闭限流。 |
 | `TRICKLE_INGEST_BURST` | `60` | 采集端点的令牌桶突发容量；`0` 表示与每分钟预算相同。 |
 | `TRICKLE_MAX_INFLIGHT` | `512` | 同时处理的采集请求上限，超出返回 `503`；`0` 关闭。 |
+| `TRICKLE_MIGRATE_BACKUP` | `true` | 对已存在且有待执行迁移的数据库先做快照；快照失败会中止升级。 |
+| `TRICKLE_MIGRATE_BACKUP_KEEP` | `3` | 数据库同目录保留的升级前快照份数（最小 `1`）。 |
+| `TRICKLE_RETENTION_DAYS` | `0` | 删除超过该天数的事件与会话；`0` 表示不清理，可用范围 `0`–`365000`。 |
+| `TRICKLE_RETENTION_INTERVAL` | `1h` | 清理任务的运行间隔，也是启动后首次运行前的等待时间。 |
+| `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | 自启动或上次 `VACUUM` 以来累计删除多少行后执行一次回收空间的 `VACUUM`；`0` 关闭自动 `VACUUM`。 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`、`info`、`warn` 或 `error`。 |
 
 布尔值接受 Go `strconv` 的常见形式：`true`、`false`、`1`、`0`、`t`、`f`。
@@ -272,6 +277,7 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 | `-create-website <name>` | 创建站点，打印 `website_id=<uuid>` 后退出。 |
 | `-create-user <name>` | 创建管理员用户后退出。 |
 | `-user-password <password>` | `-create-user` 的密码；省略时随机生成。 |
+| `-backup <path>` | 将数据库一致快照写入 `<path>` 后退出；目标不能已存在。 |
 | `-migrate-down` | 回滚**全部**迁移后退出。破坏性操作。 |
 
 示例：
@@ -285,7 +291,15 @@ docker compose exec trickle trickle -version
 
 # 原生二进制，指定数据库和监听地址
 ./bin/trickle -db /var/lib/trickle/data.db -addr 127.0.0.1:3000
+
+# 服务运行中在线备份（也可用于升级前）
+docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%S).db"
 ```
+
+动作参数 `-backup`、`-create-website`、`-create-user`、`-migrate-down` 互斥：每个
+参数只执行一个动作并退出。`-backup` 打开数据库时不会执行迁移，因此可安全用于运行中
+的实例，并保持与运行进程当前一致的表结构。备份目标必须不存在；目标已存在时命令会
+以非零状态退出，不会覆盖。成功时打印 `backup written: <path> (<bytes>)`。
 
 `-migrate-down` 会删除表结构。执行前务必先备份，且没有自动回滚。
 
@@ -303,14 +317,38 @@ docker compose exec trickle trickle -version
 
 ## 数据生命周期
 
-- 启动时自动执行数据库迁移。升级前请先备份。
+- 启动时自动执行数据库迁移。对已存在且有待执行迁移的数据库，Trickle 会先在数据库
+  同目录写入快照：`<数据库名>.pre-migrate-<当前 schema 版本>-<YYYYMMDD-HHMMSS>.bak`
+  （时间为 UTC）。默认只保留最新的 `TRICKLE_MIGRATE_BACKUP_KEEP` 份（默认 3），
+  更旧的同数据库快照会被删除。新建空库和无待执行迁移的数据库不会生成快照。
+  如果快照无法写入（目录只读、磁盘已满，或目标路径不是普通文件），启动会以明确的
+  `pre-migration backup ... failed (upgrade aborted)` 错误中止，表结构保持不变；
+  排除原因后重启即可。设置 `TRICKLE_MIGRATE_BACKUP=false` 可关闭自动快照。
+- 在线备份使用 `trickle -backup <path>`：服务继续写入时通过 `VACUUM INTO` 生成一致
+  快照，不执行迁移。备份是独立的 SQLite 文件，数据保留任务不会修改它；恢复较早的
+  备份会让之后被清理的行重新出现。备份文件权限为 `0600`。
 - SQLite 中的时间戳统一为 UTC Unix 秒；仪表盘按站点配置的 IANA 时区展示。
   “今日”“本月”等预设、自定义日期选择器、图表分桶与导出范围文案都按站点时区
   计算，不受浏览器时区影响。
 - 删除站点是软删除：它会立即从仪表盘和 API 消失，但数据库中的行仍然保留。
-  当前版本没有自动清理任务。
-- 当前版本没有自动事件保留策略，也没有定时备份。请自行安排外部备份，必要时
-  定期清理。参见[部署文档](deployment.md#备份与恢复)。
+  软删除站点本身不会自动删除；它的事件和会话与其他数据一样按保留策略过期。
+- 自动数据保留默认关闭。设置 `TRICKLE_RETENTION_DAYS=N` 后，清理任务删除超过 N 天的
+  事件（`created_at < now - N*24h`），再删除超过同一截止时间且不再被任何事件引用的
+  会话。删除按小批次执行（默认每批 2000 行），批次之间短暂停顿，让写入队列在唯一的
+  写连接上仍能获得执行机会。任务在启动后很快运行一次，之后每
+  `TRICKLE_RETENTION_INTERVAL`（默认 `1h`）运行一次。状态查询与暂停/恢复位于
+  **系统设置 → 数据保留与存储** 和 API；暂停标志保存在 `app_setting` 中，重启后
+  仍然有效。暂停时不会开始新的清理，进行中的清理会在当前批次后停止。清理不会修改
+  站点记录或备份文件。
+- 磁盘回收：SQLite 删除行后不会自动把空闲页还给操作系统。当自启动或上次 `VACUUM`
+  以来的累计删除行数达到 `TRICKLE_RETENTION_VACUUM_THRESHOLD`（默认 `50000`）时，
+  本次清理结束时会执行 `VACUUM` 并做截断 WAL 的 checkpoint，从而缩小数据库文件。
+  `VACUUM` 期间会占用唯一的写连接（采集写入会等待，很大的数据库可能耗时数秒），
+  因此刻意采用阈值触发，而不是每次清理都执行。将阈值设为 `0` 可关闭自动 `VACUUM`，
+  需要时自己在维护窗口执行。`VACUUM` 不会影响备份文件。
+- 当前版本没有内置的定时备份调度。请用 cron 或 systemd timer 定期调用
+  `trickle -backup <path>` 并使用带时间戳的新目标，然后把备份复制到其他机器。
+  参见[部署文档](deployment.md#备份与恢复)。
 - 仪表盘会话保存在 `auth_session` 表。过期的行会在下一次登录或退出登录时删除；
   已撤销的行保留到原本的过期时间。没有后台清理任务。
 - WAL 模式要求本地磁盘。不要把数据库放在 NFS、SMB 或无法提供共享内存语义的

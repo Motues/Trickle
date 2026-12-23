@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,14 +40,35 @@ type Options struct {
 	// SkipMigrate is useful for tests that want to exercise migration steps
 	// explicitly.
 	SkipMigrate bool
+	// MigrateBackup writes a consistent snapshot of an existing database before
+	// Migrate applies pending migrations. A snapshot failure aborts the upgrade
+	// instead of leaving an unbacked-up schema change. New databases and
+	// databases without pending migrations are never snapshotted.
+	MigrateBackup bool
+	// MigrateBackupKeep is how many pre-migration snapshots are kept in the
+	// database directory. Values <= 0 use DefaultMigrateBackupKeep.
+	MigrateBackupKeep int
+	// SkipCloseCheckpoint skips the final WAL checkpoint in Close. Short-lived
+	// helpers such as `-backup` use it so they do not wait on a live server's
+	// WAL readers while shutting down.
+	SkipCloseCheckpoint bool
+	// Now supplies the clock for snapshot file names; nil means time.Now.
+	Now func() time.Time
+	// Logger receives migration snapshot notices; nil means slog.Default().
+	Logger *slog.Logger
 }
+
+// DefaultMigrateBackupKeep is how many pre-migration snapshots are retained
+// unless TRICKLE_MIGRATE_BACKUP_KEEP says otherwise.
+const DefaultMigrateBackupKeep = 3
 
 // DefaultOptions returns the production defaults.
 func DefaultOptions() Options {
 	return Options{
-		ReadConns:    4,
-		BusyTimeout:  5 * time.Second,
-		CacheSizeKiB: 64 * 1024, // 64 MiB
+		ReadConns:         4,
+		BusyTimeout:       5 * time.Second,
+		CacheSizeKiB:      64 * 1024, // 64 MiB
+		MigrateBackupKeep: DefaultMigrateBackupKeep,
 	}
 }
 
@@ -60,6 +82,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.CacheSizeKiB <= 0 {
 		o.CacheSizeKiB = d.CacheSizeKiB
+	}
+	if o.MigrateBackupKeep <= 0 {
+		o.MigrateBackupKeep = d.MigrateBackupKeep
 	}
 	return o
 }
@@ -202,7 +227,7 @@ func (s *Store) Reader() *sql.DB { return s.r }
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
 		var errs []error
-		if s.w != nil {
+		if s.w != nil && !s.opts.SkipCloseCheckpoint {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			// TRUNCATE keeps the -wal file from growing across restarts.
 			_, err := s.w.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
@@ -245,6 +270,11 @@ func initGoose() error {
 func (s *Store) Migrate(ctx context.Context) error {
 	if err := initGoose(); err != nil {
 		return fmt.Errorf("store: init migrations: %w", err)
+	}
+	if s.opts.MigrateBackup {
+		if err := s.backupBeforeMigrate(ctx); err != nil {
+			return err
+		}
 	}
 	if err := goose.UpContext(ctx, s.w, "."); err != nil {
 		return fmt.Errorf("store: migrate up: %w", err)
@@ -325,7 +355,10 @@ func (s *Store) VacuumInto(ctx context.Context, dst string) error {
 		return fmt.Errorf("%w: backup target already exists: %s", ErrConflict, dst)
 	}
 	if dir := filepath.Dir(dst); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		// Backups contain password hashes and every collected event, so a new
+		// backup directory is private to the service account like the database
+		// directory.
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("store: create backup directory: %w", err)
 		}
 	}
@@ -335,6 +368,9 @@ func (s *Store) VacuumInto(ctx context.Context, dst string) error {
 	if _, err := s.w.ExecContext(ctx, "VACUUM INTO "+quoted); err != nil {
 		return fmt.Errorf("store: vacuum into: %w", err)
 	}
+	// The snapshot contains password hashes and every collected event, so keep
+	// it private to the service account like the live database.
+	_ = os.Chmod(dst, 0o600)
 	return nil
 }
 

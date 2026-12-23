@@ -301,7 +301,75 @@ database as soon as it validates.
 `POST /api/settings/geoip/local/remove` deletes the managed file and falls back
 to the built-in database (or to `TRICKLE_GEOIP_DB` when it is configured).
 
-### 2.2 Websites
+### 2.2 Data retention and storage
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/settings/system/storage` | Database size, row counts, event age, and cleanup state |
+| POST | `/api/settings/system/storage/pause` | Pause automatic cleanup; returns the updated status |
+| POST | `/api/settings/system/storage/resume` | Resume automatic cleanup; returns the updated status |
+
+All three require the dashboard session; the `POST` endpoints also require
+`X-Trickle-Client: dashboard`. Responses expose sizes, counts, ages, and cleanup
+state but never filesystem paths.
+
+`GET` returns (and `pause`/`resume` return the same shape after applying the
+change):
+
+```json
+{
+  "retentionDays": 30,
+  "enabled": true,
+  "intervalSeconds": 3600,
+  "batchSize": 2000,
+  "vacuumThreshold": 50000,
+  "databaseBytes": 892928,
+  "walBytes": 0,
+  "totalBytes": 892928,
+  "events": 1200,
+  "sessions": 340,
+  "oldestEventAt": 1736500000,
+  "newestEventAt": 1736590000,
+  "running": false,
+  "paused": false,
+  "lastCleanupAt": 1736589600,
+  "lastCleanupDurationMs": 42,
+  "lastCleanupEvents": 100,
+  "lastCleanupSessions": 20,
+  "totalEventsDeleted": 100,
+  "totalSessionsDeleted": 20,
+  "lastVacuumAt": 0,
+  "vacuumCount": 0
+}
+```
+
+- `enabled` is true when `TRICKLE_RETENTION_DAYS` is greater than zero;
+  `retentionDays`, `intervalSeconds`, `batchSize`, and `vacuumThreshold` echo the
+  running configuration. They are read from the environment at startup and are
+  not writable through the API. `vacuumThreshold=0` means automatic `VACUUM` is
+  off.
+- `databaseBytes` is the SQLite file size; `walBytes` is the current WAL file
+  size and `totalBytes` their sum. `events`, `sessions`, `oldestEventAt`, and
+  `newestEventAt` are point-in-time values; the timestamps are Unix seconds and
+  `0` means there are no events.
+- `running` is true while a cleanup or `VACUUM` is executing; `paused` is the
+  persisted pause flag. `lastCleanupAt` is Unix seconds (`0` before the first
+  run), `lastCleanupDurationMs` is the wall time, and `lastCleanupEvents` /
+  `lastCleanupSessions` are the counts removed by that run.
+  `totalEventsDeleted` / `totalSessionsDeleted` accumulate since process start.
+  `lastVacuumAt` is Unix seconds (`0` if never) and `vacuumCount` counts
+  completed `VACUUM` runs in this process.
+- `lastCleanupError` is present only when the last cleanup or space reclaim
+  reported a failure; a context cancellation or pause is not an error.
+- A paused job starts no new cleanup, and an in-flight cleanup stops after its
+  current batch. Pausing is persisted in `app_setting` and survives restarts;
+  resuming schedules a cleanup shortly instead of waiting a full interval.
+- `401` without a session, `403` without the client header on `POST`, and `503`
+  if the server was started without a retention manager.
+- Cleanup removes expired events and sessions only. Soft-deleted websites are
+  not purged automatically, and backups are never modified.
+
+### 2.3 Websites
 
 | Method | Path | Description |
 |---|---|---|
@@ -357,8 +425,9 @@ starting at 00:00.
 updated `Website`.
 
 `DELETE` is a soft delete: the website disappears from the API and dashboard,
-but its rows remain in the database. This release does not include an automatic
-purge job.
+but its rows remain in the database. Automatic retention cleans up its events
+and sessions once they expire, but the website row itself is not purged
+automatically in this release.
 
 `POST /api/websites/{id}/reset` permanently deletes that website's events and
 sessions. It also flushes the analytics response cache.

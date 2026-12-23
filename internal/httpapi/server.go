@@ -22,6 +22,7 @@ import (
 	"github.com/Motues/trickle/internal/collect"
 	"github.com/Motues/trickle/internal/config"
 	"github.com/Motues/trickle/internal/ingest"
+	"github.com/Motues/trickle/internal/retention"
 	"github.com/Motues/trickle/internal/store"
 )
 
@@ -33,6 +34,9 @@ type Deps struct {
 	Ingester  *ingest.Ingester
 	Auth      *auth.Manager
 	Analytics *analytics.Service
+	// Retention serves the storage status and pause/resume controls. Nil makes
+	// those endpoints answer 503 instead of crashing older test servers.
+	Retention *retention.Manager
 	Logger    *slog.Logger
 	Version   string
 	// WebFS optionally serves the built Vue dashboard. Nil means the binary was
@@ -49,6 +53,7 @@ type Server struct {
 	ing       *ingest.Ingester
 	auth      *auth.Manager
 	analytics *analytics.Service
+	retention *retention.Manager
 	log       *slog.Logger
 	version   string
 	started   time.Time
@@ -110,6 +115,7 @@ func New(deps Deps) *Server {
 		ing:        deps.Ingester,
 		auth:       deps.Auth,
 		analytics:  deps.Analytics,
+		retention:  deps.Retention,
 		log:        deps.Logger,
 		version:    deps.Version,
 		started:    time.Now(),
@@ -180,6 +186,10 @@ func (s *Server) routes() http.Handler {
 			r.Post("/settings/geoip/local/download", s.handleDownloadLocalGeo)
 			r.Post("/settings/geoip/local/upload", s.handleUploadLocalGeo)
 			r.Post("/settings/geoip/local/remove", s.handleRemoveLocalGeo)
+
+			r.Get("/settings/system/storage", s.handleGetStorage)
+			r.Post("/settings/system/storage/pause", s.handlePauseRetention)
+			r.Post("/settings/system/storage/resume", s.handleResumeRetention)
 
 			r.Get("/websites", s.handleListWebsites)
 			r.Post("/websites", s.handleCreateWebsite)

@@ -20,6 +20,7 @@ import (
 	"github.com/Motues/trickle/internal/collect"
 	"github.com/Motues/trickle/internal/config"
 	"github.com/Motues/trickle/internal/ingest"
+	"github.com/Motues/trickle/internal/retention"
 	"github.com/Motues/trickle/internal/store"
 )
 
@@ -34,12 +35,13 @@ var testPasswordHash = func() string {
 }()
 
 type testServer struct {
-	ts   *httptest.Server
-	st   *store.Store
-	ing  *ingest.Ingester
-	site *store.Website
-	auth *auth.Manager
-	srv  *Server
+	ts        *httptest.Server
+	st        *store.Store
+	ing       *ingest.Ingester
+	site      *store.Website
+	auth      *auth.Manager
+	srv       *Server
+	retention *retention.Manager
 }
 
 func quietLogger() *slog.Logger {
@@ -120,6 +122,12 @@ func newTestServerWithOptions(t *testing.T, mutate func(*config.Config), log *sl
 
 	authMgr := auth.NewManager([]byte("test-secret"), auth.DefaultTTL, st)
 	analyticsSvc := analytics.New(st, analytics.Options{Logger: log})
+	ret := retention.New(st, retention.Options{
+		RetentionDays:   cfg.RetentionDays,
+		Interval:        cfg.RetentionInterval,
+		VacuumThreshold: cfg.RetentionVacuumThreshold,
+		Logger:          log,
+	})
 
 	return newTestServerWithDeps(t, testServerDeps{
 		config:    cfg,
@@ -128,6 +136,7 @@ func newTestServerWithOptions(t *testing.T, mutate func(*config.Config), log *sl
 		collector: col,
 		auth:      authMgr,
 		analytics: analyticsSvc,
+		retention: ret,
 		logger:    log,
 		site:      site,
 	})
@@ -140,6 +149,7 @@ type testServerDeps struct {
 	collector *collect.Collector
 	auth      *auth.Manager
 	analytics *analytics.Service
+	retention *retention.Manager
 	logger    *slog.Logger
 	site      *store.Website
 	webFS     fs.FS
@@ -155,6 +165,7 @@ func newTestServerWithDeps(t *testing.T, deps testServerDeps) *testServer {
 		Ingester:  deps.ingester,
 		Auth:      deps.auth,
 		Analytics: deps.analytics,
+		Retention: deps.retention,
 		Logger:    deps.logger,
 		Version:   "test",
 		WebFS:     deps.webFS,
@@ -169,7 +180,7 @@ func newTestServerWithDeps(t *testing.T, deps testServerDeps) *testServer {
 		_ = deps.store.Close()
 	})
 
-	return &testServer{ts: ts, st: deps.store, ing: deps.ingester, site: deps.site, auth: deps.auth, srv: srv}
+	return &testServer{ts: ts, st: deps.store, ing: deps.ingester, site: deps.site, auth: deps.auth, srv: srv, retention: deps.retention}
 }
 
 func (s *testServer) event(typ, url string) map[string]any {

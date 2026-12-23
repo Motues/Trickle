@@ -166,6 +166,9 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 | `TRICKLE_GEOIP_DIR` | 数据库同目录的 `geoip/` | 设置页下载的城市库存放目录 |
 | `TRICKLE_QUERY_PARAMS` | `all` | 页面 URL 查询串保留策略：`all` / `redact` / `strip`；公网建议 `redact` 或 `strip` |
 | `TRICKLE_QUERY_PARAM_ALLOWLIST` | 空 | 逗号分隔的查询参数白名单（大小写不敏感） |
+| `TRICKLE_MIGRATE_BACKUP` | `true` | 升级执行待执行迁移前自动快照数据库；快照失败会中止升级 |
+| `TRICKLE_MIGRATE_BACKUP_KEEP` | `3` | 数据库同目录保留的升级前快照份数 |
+| `TRICKLE_RETENTION_DAYS` | `0` | 删除超过该天数的过期事件与会话；`0` 表示不清理 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 
 完整参数（包括队列调优和数据生命周期说明）见[配置文档](docs/zh-CN/configuration.md)，
@@ -184,11 +187,32 @@ IP 归属地的在线来源（IPinfo、ip-api）和本地城市库都在仪表�
   数据库。
 - 数据库必须放在本地磁盘。WAL 依赖共享内存，不要放在 NFS 或 SMB 上。
 - 容器监听 `3000` 端口；只发布到可信网络，或者放在反向代理后面。
-- 定期备份 `/data` 卷。备份、恢复、反向代理、GeoIP 和升级步骤见
+- 服务运行时可用 `trickle -backup <path>` 在线备份，也可以停止容器后复制
+  `/data` 卷。备份、恢复、反向代理、GeoIP 和升级步骤见
   [部署文档](docs/zh-CN/deployment.md)。
 - 仪表盘会话保存在服务端 SQLite 中，可以撤销。怀疑登录 Cookie 泄露时，在
   **账户设置 → 退出所有设备** 中让所有会话立即失效；修改密码或用户名同样会使
   其他会话失效，且撤销状态在重启后仍然有效。
+
+## 备份、升级与数据保留
+
+- **在线备份：** `trickle -backup /path/to/backup.db` 不会执行迁移，而是通过
+  SQLite 的 `VACUUM INTO` 在服务继续写入的同时生成一致快照。成功时打印
+  `backup written: <path> (<bytes>)`；目标已存在或复制失败时以非零状态退出。
+  容器内可执行 `docker compose exec trickle trickle -backup /data/backups/data-<stamp>.db`，
+  再用 `docker compose cp` 复制出来。不要在进程运行时手工复制 `data.db`。
+- **升级前自动快照：** 对已存在且有待执行迁移的数据库，启动时会在数据库同目录写入
+  `<db>.pre-migrate-<当前 schema 版本>-<UTC 时间>.bak`，默认只保留最新 3 份。
+  新建空库和无待执行迁移的数据库不会生成快照。快照写入失败时启动会以明确的
+  `upgrade aborted` 错误中止，旧表结构保持不变。可用 `TRICKLE_MIGRATE_BACKUP=false`
+  关闭，或用 `TRICKLE_MIGRATE_BACKUP_KEEP` 调整保留份数。
+- **恢复：** 停止容器，用备份替换 `/data/data.db`（修正 uid 10001 的所有者），删除残留的
+  `data.db-wal` / `data.db-shm`，再用对应镜像启动。若用升级前快照回滚表结构，需要
+  同时使用旧镜像。完整步骤见[部署文档](docs/zh-CN/deployment.md#备份与恢复)。
+- **数据保留：** `TRICKLE_RETENTION_DAYS`（默认 `0`，不清理）会以后台分批方式删除超过
+  指定天数的事件与会话，累计删除量达到阈值后再执行 `VACUUM` 回收磁盘空间。软删除
+  站点本身不会自动清理。清理状态与暂停/恢复位于**系统设置 → 数据保留与存储**，
+  详见[配置文档](docs/zh-CN/configuration.md#数据生命周期)。
 
 ## 从源码构建
 
@@ -257,7 +281,7 @@ Trickle 仍处于 1.0 之前。核心采集和仪表盘流程已经完成，并�
 
 - 团队、角色和多用户权限
 - 漏斗、目标、热图、会话回放和错误监控
-- 自动数据保留策略和定时备份
+- 内置的定时备份（可在 cron 或 systemd timer 中调用 `trickle -backup`）
 - 水平扩展，或多个副本共享同一个 SQLite 文件
 - 简体中文与英文之外的更多界面语言
 

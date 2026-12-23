@@ -267,7 +267,66 @@ X-Trickle-Client: dashboard
 `POST /api/settings/geoip/local/remove`：删除托管文件并回退到内置库（若配置了
 `TRICKLE_GEOIP_DB` 则回退到该文件）。
 
-### 2.2 站点
+### 2.2 数据保留与存储
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/settings/system/storage` | 数据库大小、行数、事件时间范围与清理状态 |
+| POST | `/api/settings/system/storage/pause` | 暂停自动清理，返回更新后的状态 |
+| POST | `/api/settings/system/storage/resume` | 恢复自动清理，返回更新后的状态 |
+
+三个接口都需要仪表盘会话；`POST` 还需要 `X-Trickle-Client: dashboard`。响应只包含
+大小、行数、时间与清理状态，不返回任何文件系统路径。
+
+`GET` 返回如下结构（`pause` / `resume` 执行成功后返回同样结构）：
+
+```json
+{
+  "retentionDays": 30,
+  "enabled": true,
+  "intervalSeconds": 3600,
+  "batchSize": 2000,
+  "vacuumThreshold": 50000,
+  "databaseBytes": 892928,
+  "walBytes": 0,
+  "totalBytes": 892928,
+  "events": 1200,
+  "sessions": 340,
+  "oldestEventAt": 1736500000,
+  "newestEventAt": 1736590000,
+  "running": false,
+  "paused": false,
+  "lastCleanupAt": 1736589600,
+  "lastCleanupDurationMs": 42,
+  "lastCleanupEvents": 100,
+  "lastCleanupSessions": 20,
+  "totalEventsDeleted": 100,
+  "totalSessionsDeleted": 20,
+  "lastVacuumAt": 0,
+  "vacuumCount": 0
+}
+```
+
+- `enabled` 在 `TRICKLE_RETENTION_DAYS` 大于 0 时为 true；`retentionDays`、
+  `intervalSeconds`、`batchSize`、`vacuumThreshold` 是启动时读取的运行配置，不能通过
+  API 修改。`vacuumThreshold=0` 表示关闭自动 `VACUUM`。
+- `databaseBytes` 是 SQLite 文件大小，`walBytes` 是当前 WAL 大小，`totalBytes` 为两者
+  之和。`events`、`sessions`、`oldestEventAt`、`newestEventAt` 是某一时刻的统计；
+  时间戳为 Unix 秒，`0` 表示没有事件。
+- `running` 表示当前正在执行清理或 `VACUUM`；`paused` 是持久化的暂停标志。
+  `lastCleanupAt` 为 Unix 秒（首次运行前为 `0`），`lastCleanupDurationMs` 是耗时，
+  `lastCleanupEvents` / `lastCleanupSessions` 是上次清理删除的行数。
+  `totalEventsDeleted` / `totalSessionsDeleted` 是本次进程启动以来的累计值。
+  `lastVacuumAt` 为 Unix 秒（未执行为 `0`），`vacuumCount` 是本次进程内完成的
+  `VACUUM` 次数。
+- 只有上次清理或空间回收失败时才会出现 `lastCleanupError`；上下文取消或暂停不算错误。
+- 暂停后不会开始新的清理，进行中的清理会在当前批次后停止。暂停标志保存在
+  `app_setting` 中，重启后保持；恢复后会尽快安排一次清理，不必等满一个间隔。
+- 未登录返回 `401`，`POST` 缺少客户端头返回 `403`，服务端未配置保留管理器时返回
+  `503`。
+- 清理只删除过期事件与会话；软删除站点本身不会自动清理，备份文件也不会被修改。
+
+### 2.3 站点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -319,8 +378,8 @@ X-Trickle-Client: dashboard
 `PATCH` 只传要改的字段（`name` / `domain` / `timezone`），返回更新后的
 `Website`。
 
-`DELETE` 是软删除：站点立即从 API 和仪表盘消失，但数据库中的行仍然保留。当前
-版本没有自动清理任务。
+`DELETE` 是软删除：站点立即从 API 和仪表盘消失，但数据库中的行仍然保留。自动数据
+保留会清理其过期的事件和会话，但当前版本不会自动删除站点行本身。
 
 `POST /api/websites/{id}/reset` 会永久删除该站点的事件和会话，并清空分析响应
 缓存。

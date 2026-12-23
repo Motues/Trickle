@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, api } from '../api/client'
-import type { GeoIPLocalStatus, GeoIPProvider, GeoIPSettings, GeoIPTestResult } from '../api/types'
+import type {
+  GeoIPLocalStatus,
+  GeoIPProvider,
+  GeoIPSettings,
+  GeoIPTestResult,
+  StorageStatus,
+} from '../api/types'
 import ErrorState from '../components/ErrorState.vue'
 import FileDrop from '../components/FileDrop.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
@@ -10,7 +16,7 @@ import { localeTag, t } from '../i18n'
 import type { MessageKey } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
-import { formatBytes } from '../lib/format'
+import { formatBytes, formatDuration, formatNumber } from '../lib/format'
 import { toast } from '../lib/toast'
 import { useRoute } from '../router'
 import type { SettingsSection } from '../router'
@@ -64,6 +70,11 @@ const SECTIONS: readonly { id: SettingsSection; labelKey: MessageKey; hintKey: M
     labelKey: 'systemSettings.test.title',
     hintKey: 'systemSettings.sections.testHint',
   },
+  {
+    id: 'storage',
+    labelKey: 'systemSettings.storage.title',
+    hintKey: 'systemSettings.sections.storageHint',
+  },
 ]
 
 const section = computed<SettingsSection>(
@@ -110,6 +121,14 @@ const removeOpen = ref(false)
 let pollTimer: number | undefined
 let wasDownloading = false
 let uploadController: AbortController | null = null
+
+// -- data retention and storage --------------------------------------------
+
+const storage = ref<StorageStatus | null>(null)
+const storageLoading = ref(true)
+const storageLoadError = ref<string | null>(null)
+const storageActionError = ref<string | null>(null)
+const storageBusy = ref(false)
 
 const dirty = computed(() => {
   const current = settings.value
@@ -282,6 +301,116 @@ function sourceLabel(value: string): string {
       return t('systemSettings.provider.localLabel')
     default:
       return value || '—'
+  }
+}
+
+function timestampLabel(seconds: number): string {
+  if (!seconds) return '—'
+  return new Date(seconds * 1000).toLocaleString(localeTag(), { hour12: false })
+}
+
+const storageStatusLabel = computed(() => {
+  const current = storage.value
+  if (!current) return '—'
+  if (!current.enabled) return t('systemSettings.storage.statusDisabled')
+  if (current.paused) return t('systemSettings.storage.statusPaused')
+  if (current.running) return t('systemSettings.storage.statusRunning')
+  return t('systemSettings.storage.statusIdle')
+})
+
+const retentionLabel = computed(() => {
+  const current = storage.value
+  if (!current) return '—'
+  return current.enabled
+    ? t('systemSettings.storage.retentionDaysValue', { days: current.retentionDays })
+    : t('systemSettings.storage.disabled')
+})
+
+const vacuumThresholdLabel = computed(() => {
+  const current = storage.value
+  if (!current) return '—'
+  if (current.vacuumThreshold <= 0) return t('systemSettings.storage.vacuumDisabled')
+  return t('systemSettings.storage.vacuumThresholdValue', {
+    rows: formatNumber(current.vacuumThreshold),
+  })
+})
+
+const lastCleanupLabel = computed(() => {
+  const current = storage.value
+  if (!current?.lastCleanupAt) return t('systemSettings.storage.never')
+  return timestampLabel(current.lastCleanupAt)
+})
+
+const cleanupResultLabel = computed(() => {
+  const current = storage.value
+  if (!current?.lastCleanupAt) return '—'
+  return t('systemSettings.storage.cleanupCounts', {
+    events: formatNumber(current.lastCleanupEvents),
+    sessions: formatNumber(current.lastCleanupSessions),
+  })
+})
+
+const totalDeletedLabel = computed(() => {
+  const current = storage.value
+  if (!current) return '—'
+  return t('systemSettings.storage.cleanupCounts', {
+    events: formatNumber(current.totalEventsDeleted),
+    sessions: formatNumber(current.totalSessionsDeleted),
+  })
+})
+
+const lastVacuumLabel = computed(() => {
+  const current = storage.value
+  if (!current?.lastVacuumAt) return t('systemSettings.storage.vacuumNever')
+  return timestampLabel(current.lastVacuumAt)
+})
+
+const walSizeLabel = computed(() => {
+  const bytes = storage.value?.walBytes ?? 0
+  return bytes > 0 ? formatBytes(bytes) : '0 B'
+})
+
+const pauseButtonLabel = computed(() => {
+  const current = storage.value
+  if (!current) return t('systemSettings.storage.pause')
+  if (storageBusy.value) {
+    return current.paused
+      ? t('systemSettings.storage.resuming')
+      : t('systemSettings.storage.pausing')
+  }
+  return current.paused ? t('systemSettings.storage.resume') : t('systemSettings.storage.pause')
+})
+
+async function loadStorage(): Promise<void> {
+  storageLoading.value = true
+  storageLoadError.value = null
+  try {
+    storage.value = await api.storageStatus()
+  } catch (error) {
+    storageLoadError.value = errorMessage(error, 'systemSettings.storage.loadFailed')
+  } finally {
+    storageLoading.value = false
+  }
+}
+
+async function toggleRetention(): Promise<void> {
+  const current = storage.value
+  if (!current || storageBusy.value) return
+  storageBusy.value = true
+  storageActionError.value = null
+  try {
+    storage.value = current.paused ? await api.resumeRetention() : await api.pauseRetention()
+    toast.success(
+      t(
+        storage.value.paused
+          ? 'systemSettings.storage.toastPaused'
+          : 'systemSettings.storage.toastResumed',
+      ),
+    )
+  } catch (error) {
+    storageActionError.value = errorMessage(error, 'systemSettings.storage.actionFailed')
+  } finally {
+    storageBusy.value = false
   }
 }
 
@@ -561,6 +690,7 @@ onMounted(() => {
   void load()
   void loadLocal()
   void checkLatest(false)
+  void loadStorage()
 })
 
 onBeforeUnmount(() => {
@@ -968,6 +1098,119 @@ onBeforeUnmount(() => {
                 <dd class="num">{{ testResult.latencyMs }} ms</dd>
               </div>
             </dl>
+          </div>
+        </section>
+
+        <section v-show="section === 'storage'" class="settings-section">
+          <header class="settings-head">
+            <div>
+              <h2 class="section-title">{{ t('systemSettings.storage.title') }}</h2>
+              <p class="field-hint">{{ t('systemSettings.storage.description') }}</p>
+            </div>
+            <div class="settings-head-tools">
+              <span class="badge">{{ storageStatusLabel }}</span>
+              <button
+                class="btn btn-ghost btn-sm"
+                type="button"
+                :disabled="storageLoading"
+                @click="loadStorage"
+              >
+                {{ t('systemSettings.storage.refresh') }}
+              </button>
+            </div>
+          </header>
+
+          <div class="settings-body">
+            <ErrorState
+              v-if="storageLoadError"
+              :title="t('systemSettings.storage.loadErrorTitle')"
+              :message="storageLoadError"
+              @retry="loadStorage"
+            />
+
+            <div v-else-if="storageLoading" class="settings-loading">
+              <div class="skeleton skeleton-row" />
+            </div>
+
+            <template v-else-if="storage">
+              <dl class="detail-grid detail-grid-compact geoip-status">
+                <div>
+                  <dt>{{ t('systemSettings.storage.databaseSize') }}</dt>
+                  <dd class="num">{{ formatBytes(storage.databaseBytes) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.walSize') }}</dt>
+                  <dd class="num">{{ walSizeLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.events') }}</dt>
+                  <dd class="num">{{ formatNumber(storage.events) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.sessions') }}</dt>
+                  <dd class="num">{{ formatNumber(storage.sessions) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.oldestEvent') }}</dt>
+                  <dd>{{ timestampLabel(storage.oldestEventAt) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.newestEvent') }}</dt>
+                  <dd>{{ timestampLabel(storage.newestEventAt) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.retention') }}</dt>
+                  <dd>{{ retentionLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.interval') }}</dt>
+                  <dd>{{ formatDuration(storage.intervalSeconds) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.batchSize') }}</dt>
+                  <dd class="num">{{ formatNumber(storage.batchSize) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.vacuumThreshold') }}</dt>
+                  <dd>{{ vacuumThresholdLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.lastCleanup') }}</dt>
+                  <dd>{{ lastCleanupLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.lastCleanupResult') }}</dt>
+                  <dd>{{ cleanupResultLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.totalDeleted') }}</dt>
+                  <dd>{{ totalDeletedLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('systemSettings.storage.lastVacuum') }}</dt>
+                  <dd>{{ lastVacuumLabel }}</dd>
+                </div>
+              </dl>
+
+              <p v-if="storage.lastCleanupError" class="form-error" role="alert">
+                {{ t('systemSettings.storage.errorPrefix') }}{{ storage.lastCleanupError }}
+              </p>
+              <p v-if="storageActionError" class="form-error" role="alert">
+                {{ storageActionError }}
+              </p>
+
+              <div class="form-actions">
+                <button
+                  class="btn"
+                  type="button"
+                  :disabled="!storage.enabled || storageBusy"
+                  @click="toggleRetention"
+                >
+                  {{ pauseButtonLabel }}
+                </button>
+                <span class="field-hint">{{ t('systemSettings.storage.pauseHint') }}</span>
+              </div>
+            </template>
           </div>
         </section>
       </div>

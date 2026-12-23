@@ -32,6 +32,11 @@ flags perform one-off administrative actions and exit.
 | `TRICKLE_INGEST_RATE_PER_MIN` | `120` | Per-IP request budget for `/api/send` and `/api/batch`. `0` disables throttling. |
 | `TRICKLE_INGEST_BURST` | `60` | Token-bucket burst for the collection endpoints. `0` reuses the per-minute value. |
 | `TRICKLE_MAX_INFLIGHT` | `512` | Concurrent collection requests; excess requests get `503`. `0` disables the cap. |
+| `TRICKLE_MIGRATE_BACKUP` | `true` | Snapshot an existing database before pending migrations. A snapshot failure aborts the upgrade. |
+| `TRICKLE_MIGRATE_BACKUP_KEEP` | `3` | Pre-migration snapshots kept next to the database (minimum `1`). |
+| `TRICKLE_RETENTION_DAYS` | `0` | Delete events and sessions older than this many days. `0` disables cleanup; valid range `0`–`365000`. |
+| `TRICKLE_RETENTION_INTERVAL` | `1h` | How often cleanup runs, and how long after startup the first run happens. |
+| `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | Deleted rows since startup or the last `VACUUM` that trigger a space-reclaiming `VACUUM`. `0` disables automatic `VACUUM`. |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 
 Booleans accept the usual Go/strconv forms: `true`, `false`, `1`, `0`, `t`, `f`.
@@ -328,6 +333,7 @@ reverse proxy already limits the endpoint.
 | `-create-website <name>` | Create a website, print `website_id=<uuid>`, and exit. |
 | `-create-user <name>` | Create an admin user and exit. |
 | `-user-password <password>` | Password for `-create-user`; generated when omitted. |
+| `-backup <path>` | Write a consistent snapshot of the database to `<path>` and exit; the target must not exist. |
 | `-migrate-down` | Roll back **all** migrations and exit. Destructive. |
 
 Examples:
@@ -341,7 +347,17 @@ docker compose exec trickle trickle -version
 
 # Native binary with an explicit database and listen address.
 ./bin/trickle -db /var/lib/trickle/data.db -addr 127.0.0.1:3000
+
+# Online backup while the server is running (or before an upgrade).
+docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%S).db"
 ```
+
+The action flags `-backup`, `-create-website`, `-create-user`, and
+`-migrate-down` are mutually exclusive: each performs one action and exits.
+`-backup` opens the database without migrating, so it is safe against a live
+server and captures the schema the running process uses. The backup target must
+not exist; the command exits non-zero instead of overwriting it. A successful
+run prints `backup written: <path> (<bytes>)`.
 
 `-migrate-down` drops the schema. Back up the database first; there is no undo.
 
@@ -362,16 +378,53 @@ docker compose exec trickle trickle -version
 
 ## Data lifecycle
 
-- Schema migrations run automatically at startup. Back up before upgrading.
+- Schema migrations run automatically at startup. Before applying pending
+  migrations to an existing database, Trickle writes a snapshot next to it:
+  `<database>.pre-migrate-<current schema version>-<YYYYMMDD-HHMMSS>.bak` (the
+  timestamp is UTC). Only the newest `TRICKLE_MIGRATE_BACKUP_KEEP` snapshots
+  (default 3) are kept; older ones with the same database name are deleted.
+  New databases and databases with no pending migrations are never snapshotted.
+  If the snapshot cannot be written (read-only directory, disk full, or a
+  non-file at the target path), startup fails with a clear
+  `pre-migration backup ... failed (upgrade aborted)` error and the schema is
+  left unchanged; fix the cause and restart. Set
+  `TRICKLE_MIGRATE_BACKUP=false` to disable automatic snapshots.
+- Online backups use `trickle -backup <path>`: it writes a consistent snapshot
+  with `VACUUM INTO` while the server keeps writing, without running
+  migrations. Backups are standalone SQLite files; retention never modifies
+  them, and restoring an older backup brings back rows that were cleaned up
+  since it was taken. The backup file is created with mode `0600`.
 - Timestamps are UTC Unix seconds in SQLite; the dashboard displays them in the
   website's IANA timezone. Range presets such as Today/This month, the custom
   date picker, chart buckets, and export range labels all use that timezone
   instead of the browser's timezone.
 - Deleting a website is a soft delete: it disappears from the dashboard and API,
-  but its rows remain in the database. There is no automatic purge job in this
-  release.
-- There is no automatic event retention or scheduled backup in this release.
-  Plan external backups and, if required, periodic cleanup. See
+  but its rows remain in the database. Soft-deleted website rows are not purged
+  automatically; their events and sessions age out under the same retention
+  setting as every other row.
+- Automatic retention is off by default. With `TRICKLE_RETENTION_DAYS=N`, the
+  cleanup job deletes events older than N days (`created_at < now - N*24h`),
+  then sessions older than the same cutoff that are no longer referenced by a
+  remaining event. Rows are removed in short batches (2000 by default) with a
+  pause between batches so ingestion keeps getting turns on the single write
+  connection. It runs once shortly after startup and then every
+  `TRICKLE_RETENTION_INTERVAL` (default `1h`). Status, pause, and resume are
+  available under **System settings → Data retention and storage** and through
+  the API; the pause flag is stored in `app_setting` and survives restarts.
+  A paused job starts no new run, and an in-flight run stops after its current
+  batch. Cleanup never touches websites or backups.
+- Disk reclamation: SQLite keeps freed pages in the database file. When the
+  cumulative number of deleted rows since startup or the last `VACUUM` reaches
+  `TRICKLE_RETENTION_VACUUM_THRESHOLD` (default `50000`), the cleanup ends with
+  `VACUUM` plus a WAL-truncating checkpoint so the file shrinks. `VACUUM`
+  blocks the single write connection for its duration (ingest waits and very
+  large databases can take seconds), so it is deliberately threshold-based and
+  never runs after every cleanup. Set the threshold to `0` to disable
+  automatic `VACUUM` and run it yourself during a maintenance window if you
+  prefer. Backups are not affected by `VACUUM`.
+- There is no built-in scheduler for backups in this release. Run
+  `trickle -backup <path>` from cron or a systemd timer with a fresh
+  timestamped target, and copy the files off the host. See
   [Deployment](deployment.md#backup-and-restore).
 - Dashboard sessions live in `auth_session`. Expired rows are removed on the
   next login or logout; revoked rows stay until their original expiry. There
