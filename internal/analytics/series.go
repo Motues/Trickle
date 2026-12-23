@@ -19,7 +19,11 @@ type SeriesPoint struct {
 type SeriesResult struct {
 	Unit   Unit          `json:"unit"`
 	Series []SeriesPoint `json:"series"`
-	Range  RangeInfo     `json:"range"`
+	// Comparison is the immediately preceding equal-length period, present only
+	// when compare=prev was requested. Its buckets use the same unit and local
+	// timezone rules, so the dashboard aligns it bucket by bucket with Series.
+	Comparison *SeriesResult `json:"comparison,omitempty"`
+	Range      RangeInfo     `json:"range"`
 }
 
 // bucketLayout describes the buckets of a range. Starts are unix seconds in
@@ -112,19 +116,47 @@ func nextBucketStart(t time.Time, unit Unit, loc *time.Location) time.Time {
 
 // Pageviews returns the pageviews/sessions series with zero-filled buckets.
 func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error) {
-	s.noteQuery("pageviews")
-	q, err := q.normalized()
+	return s.PageviewsWithCompare(ctx, q, false)
+}
+
+// PageviewsWithCompare is Pageviews plus the previous equal-length period when
+// compare is true. The previous period uses the same duration shift as
+// Stats(compare=true), so the chart overlay and the KPI deltas describe the
+// same two windows.
+func (s *Service) PageviewsWithCompare(ctx context.Context, q Query, compare bool) (*SeriesResult, error) {
+	current, normalized, err := s.pageviewsOne(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	layout, err := newBucketLayout(q)
+	if !compare {
+		return current, nil
+	}
+	duration := normalized.End - normalized.Start
+	previous := normalized
+	previous.Start = normalized.Start - duration
+	previous.End = normalized.End - duration
+	comparison, _, err := s.pageviewsOne(ctx, previous)
 	if err != nil {
 		return nil, err
+	}
+	current.Comparison = comparison
+	return current, nil
+}
+
+func (s *Service) pageviewsOne(ctx context.Context, q Query) (*SeriesResult, Query, error) {
+	s.noteQuery("pageviews")
+	q, err := q.normalized()
+	if err != nil {
+		return nil, q, err
+	}
+	layout, err := newBucketLayout(q)
+	if err != nil {
+		return nil, q, err
 	}
 
 	w, needsSession, err := q.baseWhere()
 	if err != nil {
-		return nil, err
+		return nil, q, err
 	}
 	w.add("e.event_type NOT IN (2, 5)")
 	if search, args := eventSearchClause(q.Search); search != "" {
@@ -143,7 +175,7 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 	args := append(bucketArgs, w.args...)
 	rows, err := s.st.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("analytics: pageviews: %w", err)
+		return nil, q, fmt.Errorf("analytics: pageviews: %w", err)
 	}
 	defer rows.Close()
 
@@ -156,7 +188,7 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 		var idx int64
 		var pv, sessions int64
 		if err := rows.Scan(&idx, &pv, &sessions); err != nil {
-			return nil, fmt.Errorf("analytics: scan pageviews: %w", err)
+			return nil, q, fmt.Errorf("analytics: scan pageviews: %w", err)
 		}
 		if idx >= 0 && idx < int64(len(points)) {
 			points[idx].Pageviews = pv
@@ -164,10 +196,10 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("analytics: pageviews: %w", err)
+		return nil, q, fmt.Errorf("analytics: pageviews: %w", err)
 	}
 
-	return &SeriesResult{Unit: q.Unit, Series: points, Range: q.RangeInfo()}, nil
+	return &SeriesResult{Unit: q.Unit, Series: points, Range: q.RangeInfo()}, q, nil
 }
 
 // bucketExpr builds a parameterized binary-search CASE expression that maps

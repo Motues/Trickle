@@ -70,11 +70,8 @@ var filterFields = map[string]field{
 }
 
 func (f Filter) validate() error {
-	if _, ok := filterFields[f.Field]; !ok {
-		if f.Field == "entry" || f.Field == "exit" {
-			return fmt.Errorf("%w: %q cannot be used as a filter", ErrInvalid, f.Field)
-		}
-		return fmt.Errorf("%w: unknown filter field %q", ErrInvalid, f.Field)
+	if _, _, err := filterFieldExpr(f.Field); err != nil {
+		return err
 	}
 	switch f.Op {
 	case "eq", "neq", "contains":
@@ -144,22 +141,22 @@ func likePattern(v string) string {
 // need the session join.
 func filterClauses(filters []Filter) (clauses []string, args []any, needsSession bool, err error) {
 	for _, f := range filters {
-		def, ok := filterFields[f.Field]
-		if !ok {
-			return nil, nil, false, fmt.Errorf("%w: unknown filter field %q", ErrInvalid, f.Field)
+		expr, session, fieldErr := filterFieldExpr(f.Field)
+		if fieldErr != nil {
+			return nil, nil, false, fieldErr
 		}
-		if def.session {
+		if session {
 			needsSession = true
 		}
 		switch f.Op {
 		case "eq":
-			clauses = append(clauses, def.expr+" = ?")
+			clauses = append(clauses, expr+" = ?")
 			args = append(args, displayValue(f.Value))
 		case "neq":
-			clauses = append(clauses, def.expr+" <> ?")
+			clauses = append(clauses, expr+" <> ?")
 			args = append(args, displayValue(f.Value))
 		case "contains":
-			clauses = append(clauses, def.expr+` LIKE ? ESCAPE '\'`)
+			clauses = append(clauses, expr+` LIKE ? ESCAPE '\'`)
 			args = append(args, likePattern(f.Value))
 		case "in":
 			values := splitInValues(f.Value)
@@ -168,12 +165,63 @@ func filterClauses(filters []Filter) (clauses []string, args []any, needsSession
 				placeholders[i] = "?"
 				args = append(args, displayValue(v))
 			}
-			clauses = append(clauses, def.expr+" IN ("+strings.Join(placeholders, ", ")+")")
+			clauses = append(clauses, expr+" IN ("+strings.Join(placeholders, ", ")+")")
 		default:
 			return nil, nil, false, fmt.Errorf("%w: unknown filter operator %q", ErrInvalid, f.Op)
 		}
 	}
 	return clauses, args, needsSession, nil
+}
+
+// filterFieldExpr resolves a whitelisted field or a validated custom-property
+// path (`prop.<key>[.<key>][.<key>]`) to a safe SQL expression.
+func filterFieldExpr(name string) (expr string, session bool, err error) {
+	if def, ok := filterFields[name]; ok {
+		return def.expr, def.session, nil
+	}
+	if strings.HasPrefix(name, "prop.") {
+		path, ok := propJSONPath(name)
+		if !ok {
+			return "", false, fmt.Errorf("%w: invalid custom property filter %q (use prop.<key> with letters, digits or underscore, up to 3 levels)", ErrInvalid, name)
+		}
+		return `COALESCE(CAST(json_extract(e.props, '` + path + `') AS TEXT), '')`, false, nil
+	}
+	if name == "entry" || name == "exit" {
+		return "", false, fmt.Errorf("%w: %q cannot be used as a filter", ErrInvalid, name)
+	}
+	return "", false, fmt.Errorf("%w: unknown filter field %q", ErrInvalid, name)
+}
+
+// propJSONPath validates a custom property field and returns the SQLite JSON
+// path. Only bounded alphanumeric/underscore segments are accepted so the path
+// can never escape the JSON string literal or reach nested data unexpectedly.
+func propJSONPath(field string) (string, bool) {
+	const (
+		maxSegments = 3
+		maxSegment  = 40
+	)
+	if !strings.HasPrefix(field, "prop.") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(field, "prop.")
+	if rest == "" || len(rest) > maxSegments*(maxSegment+1) {
+		return "", false
+	}
+	segments := strings.Split(rest, ".")
+	if len(segments) > maxSegments {
+		return "", false
+	}
+	for _, segment := range segments {
+		if segment == "" || len(segment) > maxSegment {
+			return "", false
+		}
+		for _, r := range segment {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
+				return "", false
+			}
+		}
+	}
+	return "$." + strings.Join(segments, "."), true
 }
 
 // eventSearch matches the free-text query used by stats/series/metrics/events.
@@ -219,6 +267,14 @@ func (w *where) sql() string {
 		return ""
 	}
 	return strings.Join(w.clauses, " AND ")
+}
+
+// setArg replaces one bound argument in place. Used by keyset pagination to
+// tighten the range end without rebuilding the filter list.
+func (w *where) setArg(index int, arg any) {
+	if index >= 0 && index < len(w.args) {
+		w.args[index] = arg
+	}
 }
 
 func (w *where) addAll(clauses []string, args []any) {

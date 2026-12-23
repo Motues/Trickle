@@ -54,7 +54,7 @@ func TestOverviewMatchesDedicatedEndpoints(t *testing.T) {
 				t.Fatalf("stats = %+v, want %+v", got.Stats, wantStats)
 			}
 
-			wantSeries, err := d.svc.Pageviews(ctx, q)
+			wantSeries, err := d.svc.PageviewsWithCompare(ctx, q, true)
 			if err != nil {
 				t.Fatalf("Pageviews: %v", err)
 			}
@@ -120,7 +120,7 @@ func TestOverviewEmptyData(t *testing.T) {
 	}
 
 	// The sections must still agree with the dedicated endpoints on empty data.
-	wantSeries, err := d.svc.Pageviews(ctx, q)
+	wantSeries, err := d.svc.PageviewsWithCompare(ctx, q, true)
 	if err != nil {
 		t.Fatalf("Pageviews: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestOverviewCountryQueryIsNotDuplicated(t *testing.T) {
 	counts = map[string]int{}
 	mu.Unlock()
 
-	if _, err := d.svc.Overview(ctx, q, true); err != nil {
+	if _, err := d.svc.Overview(ctx, q, false); err != nil {
 		t.Fatalf("Overview: %v", err)
 	}
 	mu.Lock()
@@ -190,8 +190,8 @@ func TestOverviewCountryQueryIsNotDuplicated(t *testing.T) {
 	if totalBefore != 2+1+len(OverviewMetricTypes)+1 {
 		t.Fatalf("baseline queries = %d, expected 14", totalBefore)
 	}
-	if totalAfter != 2+1+len(OverviewMetricTypes) {
-		t.Errorf("overview queries = %d, want %d", totalAfter, 2+1+len(OverviewMetricTypes))
+	if totalAfter != 1+1+len(OverviewMetricTypes) {
+		t.Errorf("overview queries = %d, want %d", totalAfter, 1+1+len(OverviewMetricTypes))
 	}
 	if totalAfter >= totalBefore {
 		t.Errorf("overview queries = %d, want fewer than the old page's %d", totalAfter, totalBefore)

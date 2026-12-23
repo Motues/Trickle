@@ -91,7 +91,7 @@ func (s *Service) Overview(ctx context.Context, q Query, compare bool) (*Overvie
 		return func() { out.Stats = stats }, nil
 	})
 	run(func() (func(), error) {
-		pageviews, err := s.Pageviews(ctx, q)
+		pageviews, err := s.PageviewsWithCompare(ctx, q, compare)
 		if err != nil {
 			return nil, err
 		}

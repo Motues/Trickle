@@ -127,7 +127,7 @@ func (q Query) normalized() (Query, error) {
 		}
 	}
 	if len(q.Search) > 200 {
-		q.Search = q.Search[:200]
+		q.Search = truncateString(q.Search, 200)
 	}
 	return q, nil
 }
@@ -174,6 +174,15 @@ type Service struct {
 	// queryHook, when set by tests, observes each aggregate read query so the
 	// overview endpoint can assert it does not duplicate work.
 	queryHook func(string)
+	// sqlHook, when set by tests, observes the exact SQL and bound arguments of
+	// the events/sessions list queries for EXPLAIN QUERY PLAN regression tests.
+	sqlHook func(query string, args []any)
+}
+
+func (s *Service) noteSQL(query string, args []any) {
+	if s.sqlHook != nil {
+		s.sqlHook(query, args)
+	}
 }
 
 // noteQuery reports one aggregate read query to the test hook, when present.

@@ -13,7 +13,10 @@ import (
 type SessionsQuery struct {
 	Page     int
 	PageSize int
-	Search   string
+	// Cursor is the opaque keyset position from a previous response. When set,
+	// it takes precedence over Page and avoids OFFSET scans on deep pages.
+	Cursor string
+	Search string
 }
 
 // SessionRow is one visitor in the sessions table.
@@ -39,11 +42,12 @@ type SessionRow struct {
 
 // SessionsPage is a paginated visitor list.
 type SessionsPage struct {
-	Data     []SessionRow `json:"data"`
-	Page     int          `json:"page"`
-	PageSize int          `json:"pageSize"`
-	Total    int64        `json:"total"`
-	Range    RangeInfo    `json:"range"`
+	Data       []SessionRow `json:"data"`
+	Page       int          `json:"page"`
+	PageSize   int          `json:"pageSize"`
+	Total      int64        `json:"total"`
+	NextCursor string       `json:"nextCursor,omitempty"`
+	Range      RangeInfo    `json:"range"`
 }
 
 const (
@@ -96,20 +100,38 @@ func (s *Service) Sessions(ctx context.Context, q Query, sq SessionsQuery) (*Ses
 			COUNT(DISTINCT e.visit_id) AS visits
 		FROM session s` + join + `
 		WHERE ` + w.sql() + `
-		GROUP BY s.id
+		GROUP BY s.id`
+	args := append([]any{}, w.args...)
+	cursor := sq.Cursor != ""
+	if cursor {
+		pos, err := decodeSessionCursor(sq.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		// The cursor follows the grouped result order: last activity, then id.
+		query += `
+		HAVING (MAX(e.created_at) < ? OR (MAX(e.created_at) = ? AND s.id < ?))`
+		args = append(args, pos.LastAt, pos.LastAt, pos.ID)
+	}
+	limit := sq.PageSize + 1
+	query += `
 		ORDER BY last_at DESC, s.id DESC
-		LIMIT ? OFFSET ?`
+		LIMIT ?`
+	args = append(args, limit)
+	if !cursor {
+		offset := (sq.Page - 1) * sq.PageSize
+		query += ` OFFSET ?`
+		args = append(args, offset)
+	}
 
-	offset := (sq.Page - 1) * sq.PageSize
-	args := append(append([]any{}, w.args...), sq.PageSize, offset)
-
+	s.noteSQL(query, args)
 	rows, err := s.st.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("analytics: list sessions: %w", err)
 	}
 	defer rows.Close()
 
-	sessions := make([]SessionRow, 0, sq.PageSize)
+	sessions := make([]SessionRow, 0, limit)
 	for rows.Next() {
 		var r SessionRow
 		var firstAt int64
@@ -129,13 +151,20 @@ func (s *Service) Sessions(ctx context.Context, q Query, sq SessionsQuery) (*Ses
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("analytics: list sessions: %w", err)
 	}
+	nextCursor := ""
+	if len(sessions) > sq.PageSize {
+		sessions = sessions[:sq.PageSize]
+		last := sessions[len(sessions)-1]
+		nextCursor = encodeSessionCursor(last.LastAt, last.ID)
+	}
 
 	return &SessionsPage{
-		Data:     sessions,
-		Page:     sq.Page,
-		PageSize: sq.PageSize,
-		Total:    total,
-		Range:    q.RangeInfo(),
+		Data:       sessions,
+		Page:       sq.Page,
+		PageSize:   sq.PageSize,
+		Total:      total,
+		NextCursor: nextCursor,
+		Range:      q.RangeInfo(),
 	}, nil
 }
 

@@ -3,6 +3,8 @@ package analytics
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 // MetricValue is one row of a dimension breakdown.
@@ -36,6 +38,16 @@ type metricDef struct {
 }
 
 func metricSpec(typ string) (metricDef, error) {
+	if strings.HasPrefix(typ, "prop.") {
+		path, ok := propJSONPath(typ)
+		if !ok {
+			return metricDef{}, fmt.Errorf("%w: invalid custom property metric %q (use prop.<key> with letters, digits or underscore, up to 3 levels)", ErrInvalid, typ)
+		}
+		return metricDef{
+			expr:        `COALESCE(CAST(json_extract(e.props, '` + path + `') AS TEXT), '(not set)')`,
+			restriction: `e.event_type = 2 AND json_valid(e.props) = 1 AND e.props <> '{}'`,
+		}, nil
+	}
 	switch typ {
 	case "path", "entry", "exit":
 		return metricDef{expr: `COALESCE(NULLIF(e.url_path, ''), '(not set)')`, entryExit: typ != "path"}, nil
@@ -183,6 +195,11 @@ func (s *Service) Metrics(ctx context.Context, q Query, mq MetricsQuery) ([]Metr
 func truncateString(s string, max int) string {
 	if len(s) <= max {
 		return s
+	}
+	// Cut at a UTF-8 rune boundary instead of slicing through a multi-byte
+	// character; SQLite rejects invalid UTF-8 in text parameters.
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
 	}
 	return s[:max]
 }

@@ -5,7 +5,7 @@ IMAGE   ?= motues/trickle
 PNPM    ?= pnpm
 VERSION ?= dev
 
-.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e screenshots bench web-install web-build dashboard typecheck docker geoip world-map clean
+.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e screenshots bench bench-large web-install web-build dashboard typecheck docker geoip world-map clean
 
 all: vet test build
 
@@ -71,6 +71,10 @@ screenshots:
 ## bench: analytics query benchmarks over a 10k-event / 30-day fixture
 bench:
 	$(GO) test ./internal/analytics -run '^$$' -bench . -benchtime 10x
+
+## bench-large: 1M-event / 365-day keyset pagination benchmarks (slow fixture setup)
+bench-large:
+	TRICKLE_BENCH_LARGE=1 $(GO) test ./internal/analytics -run '^$$' -bench BenchmarkLargeEvents365d -benchtime 1x
 
 web-install:
 	$(PNPM) --dir web install --frozen-lockfile

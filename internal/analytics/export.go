@@ -7,7 +7,10 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Motues/trickle/internal/store"
 )
@@ -176,12 +179,74 @@ func csvSafe(value string) string {
 	if value == "" {
 		return value
 	}
-	switch value[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	// A leading tab, carriage return or line feed is itself a known formula
+	// injection prefix in spreadsheet importers, even without =/+/-/@ after it.
+	if value[0] == '\t' || value[0] == '\r' || value[0] == '\n' {
+		return "'" + value
+	}
+	// Spreadsheets may ignore leading whitespace, zero-width characters and a
+	// BOM before deciding that a cell is a formula. Inspect the first visible
+	// rune while keeping the original text (readability) if it is suspicious.
+	trimmed := strings.TrimLeftFunc(value, isLeadingCSVNoise)
+	if trimmed == "" {
+		return value
+	}
+	first, _ := utf8.DecodeRuneInString(trimmed)
+	switch first {
+	case '=', '+', '@':
+		return "'" + value
+	case '-':
+		// Ordinary negative numbers are data, not formulas; keep them numeric.
+		if isPlainNegativeNumber(trimmed) {
+			return value
+		}
 		return "'" + value
 	default:
 		return value
 	}
+}
+
+func isLeadingCSVNoise(r rune) bool {
+	return unicode.IsSpace(r) || r == '\uFEFF' || r == '\u200B' || r == '\u200C' || r == '\u200D'
+}
+
+// isPlainNegativeNumber accepts -12, -3.5 and -1e-3 but rejects anything that
+// could carry a formula after the minus sign (such as -1+1 or --cmd).
+func isPlainNegativeNumber(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	rest := s[1:]
+	i, digits := 0, 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+		digits++
+	}
+	if i < len(rest) && rest[i] == '.' {
+		i++
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+			digits++
+		}
+	}
+	if digits == 0 {
+		return false
+	}
+	if i < len(rest) && (rest[i] == 'e' || rest[i] == 'E') {
+		i++
+		if i < len(rest) && (rest[i] == '+' || rest[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+			expDigits++
+		}
+		if expDigits == 0 {
+			return false
+		}
+	}
+	return i == len(rest)
 }
 
 func eventTypeName(eventType int) string {

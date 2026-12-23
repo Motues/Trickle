@@ -12,6 +12,9 @@ import (
 type EventsQuery struct {
 	Page     int
 	PageSize int
+	// Cursor is the opaque keyset position from a previous response. When set,
+	// it takes precedence over Page and avoids OFFSET scans on deep pages.
+	Cursor string
 	// Event restricts to one exact custom event name.
 	Event  string
 	Type   string // all (default), pageview, custom, performance
@@ -20,11 +23,12 @@ type EventsQuery struct {
 
 // EventsPage is a paginated event list.
 type EventsPage struct {
-	Data     []store.Event `json:"data"`
-	Page     int           `json:"page"`
-	PageSize int           `json:"pageSize"`
-	Total    int64         `json:"total"`
-	Range    RangeInfo     `json:"range"`
+	Data       []store.Event `json:"data"`
+	Page       int           `json:"page"`
+	PageSize   int           `json:"pageSize"`
+	Total      int64         `json:"total"`
+	NextCursor string        `json:"nextCursor,omitempty"`
+	Range      RangeInfo     `json:"range"`
 }
 
 const (
@@ -81,7 +85,25 @@ func (s *Service) Events(ctx context.Context, q Query, eq EventsQuery) (*EventsP
 		return nil, fmt.Errorf("analytics: count events: %w", err)
 	}
 
-	offset := (eq.Page - 1) * eq.PageSize
+	cursor := eq.Cursor != ""
+	offset := 0
+	if cursor {
+		pos, err := decodeEventCursor(eq.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		// baseWhere always places the range bounds at indexes 1 and 2. Tighten
+		// the upper bound to the cursor's timestamp so the index scan stops at
+		// the last returned page instead of scanning the whole range; the id
+		// tie-breaker narrows rows sharing that timestamp.
+		if pos.CreatedAt < q.End {
+			w.setArg(2, pos.CreatedAt+1)
+			w.add("(e.created_at < ? OR e.id < ?)", pos.CreatedAt, pos.ID)
+		}
+	} else {
+		offset = (eq.Page - 1) * eq.PageSize
+	}
+	limit := eq.PageSize + 1
 	listQuery := `SELECT e.id, e.website_id, e.session_id, e.visit_id, e.created_at, e.event_type,
 			e.url_path, e.url_query, e.page_title, e.hostname, e.referrer_path, e.referrer_domain,
 			e.utm_source, e.utm_medium, e.utm_campaign, e.utm_content, e.utm_term,
@@ -89,16 +111,21 @@ func (s *Service) Events(ctx context.Context, q Query, eq EventsQuery) (*EventsP
 		FROM event e` + join + `
 		WHERE ` + w.sql() + `
 		ORDER BY e.created_at DESC, e.id DESC
-		LIMIT ? OFFSET ?`
-	args := append(append([]any{}, w.args...), eq.PageSize, offset)
+		LIMIT ?`
+	args := append(append([]any{}, w.args...), limit)
+	if !cursor {
+		listQuery += ` OFFSET ?`
+		args = append(args, offset)
+	}
 
+	s.noteSQL(listQuery, args)
 	rows, err := s.st.Reader().QueryContext(ctx, listQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("analytics: list events: %w", err)
 	}
 	defer rows.Close()
 
-	events := make([]store.Event, 0, eq.PageSize)
+	events := make([]store.Event, 0, limit)
 	for rows.Next() {
 		e, err := scanEvent(rows)
 		if err != nil {
@@ -109,13 +136,20 @@ func (s *Service) Events(ctx context.Context, q Query, eq EventsQuery) (*EventsP
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("analytics: list events: %w", err)
 	}
+	nextCursor := ""
+	if len(events) > eq.PageSize {
+		events = events[:eq.PageSize]
+		last := events[len(events)-1]
+		nextCursor = encodeEventCursor(last.CreatedAt, last.ID)
+	}
 
 	return &EventsPage{
-		Data:     events,
-		Page:     eq.Page,
-		PageSize: eq.PageSize,
-		Total:    total,
-		Range:    q.RangeInfo(),
+		Data:       events,
+		Page:       eq.Page,
+		PageSize:   eq.PageSize,
+		Total:      total,
+		NextCursor: nextCursor,
+		Range:      q.RangeInfo(),
 	}, nil
 }
 
