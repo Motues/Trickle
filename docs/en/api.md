@@ -738,6 +738,100 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 - `date` is RFC3339 in the website timezone.
 - Streaming output; no row limit.
 
+### 3.9 `GET /api/websites/{id}/vitals`
+
+Core Web Vitals aggregates over performance events (`event_type = 5`) in the
+range. It accepts the common range, `filter`, and `search` parameters plus:
+
+| Parameter | Description |
+|---|---|
+| `limit` | Number of pages returned; default 10, max 50 |
+| `minSamples` | Minimum performance samples for a page to be listed; default 5, max 1000 |
+
+```json
+{
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  },
+  "overall": {
+    "lcp": {"p75": 2150, "samples": 42, "rating": "good"},
+    "inp": {"p75": 250, "samples": 38, "rating": "needs-improvement"},
+    "cls": {"p75": 0.3, "samples": 42, "rating": "poor"},
+    "fcp": {"p75": 1400, "samples": 42, "rating": "good"},
+    "ttfb": {"p75": 900, "samples": 44, "rating": "needs-improvement"}
+  },
+  "pages": [
+    {
+      "value": "/",
+      "samples": 30,
+      "metrics": {
+        "lcp": {"p75": 2100, "samples": 30, "rating": "good"},
+        "inp": {"p75": 180, "samples": 26, "rating": "good"},
+        "cls": {"p75": 0.05, "samples": 30, "rating": "good"},
+        "fcp": {"p75": 1200, "samples": 30, "rating": "good"},
+        "ttfb": {"p75": 600, "samples": 30, "rating": "good"}
+      }
+    }
+  ],
+  "devices": [
+    {
+      "value": "desktop",
+      "samples": 40,
+      "metrics": {
+        "lcp": {"p75": 2050, "samples": 40, "rating": "good"},
+        "inp": {"p75": 210, "samples": 36, "rating": "needs-improvement"},
+        "cls": {"p75": 0.04, "samples": 40, "rating": "good"},
+        "fcp": {"p75": 1300, "samples": 40, "rating": "good"},
+        "ttfb": {"p75": 620, "samples": 40, "rating": "good"}
+      }
+    }
+  ],
+  "browsers": [
+    {
+      "value": "Chrome",
+      "samples": 35,
+      "metrics": {
+        "lcp": {"p75": 2100, "samples": 35, "rating": "good"},
+        "inp": {"p75": 230, "samples": 31, "rating": "needs-improvement"},
+        "cls": {"p75": 0.05, "samples": 35, "rating": "good"},
+        "fcp": {"p75": 1250, "samples": 35, "rating": "good"},
+        "ttfb": {"p75": 650, "samples": 35, "rating": "good"}
+      }
+    }
+  ]
+}
+```
+
+- Every metric is `{"p75": number|null, "samples": number, "rating": string|null}`.
+  `samples` counts non-null values for that metric only; each metric has its
+  own sample set, so an event missing LCP still contributes to INP.
+- `p75` is the nearest-rank 75th percentile: with `n` non-null samples sorted
+  ascending, it is the value at 1-based rank `ceil(0.75 * n)` (0-based index
+  `ceil(0.75 * n) - 1`). `p75` and `rating` are `null` when `samples` is 0.
+- Units are the tracker units: LCP, INP, FCP, and TTFB in milliseconds; CLS is
+  unitless.
+- Ratings use the Core Web Vitals thresholds:
+  - LCP: good `<= 2500` ms, poor `> 4000` ms
+  - INP: good `<= 200` ms, poor `> 500` ms
+  - CLS: good `<= 0.10`, poor `> 0.25`
+  - FCP: good `<= 1800` ms, poor `> 3000` ms
+  - TTFB: good `<= 800` ms, poor `> 1800` ms
+
+  Values outside the good and poor bounds are `needs-improvement`.
+- `overall` covers every filtered performance event. `pages` keeps pages with
+  at least `minSamples` performance samples (events with at least one non-null
+  metric), ordered by sample count descending then path ascending, and returns
+  at most `limit` rows. `devices` and `browsers` return every group with at
+  least one sample in the same order; empty values are grouped as `(not set)`.
+- A group row `samples` counts events with at least one non-null metric; each
+  metric inside `metrics` has its own independent `samples`.
+- Only performance events (`event_type = 5`) contribute. `filter` and `search`
+  narrow every breakdown the same way as the other analytics endpoints.
+- Cached for 30 seconds like `stats`, `pageviews`, and `metrics`.
+
 ## 4. Collection and health endpoints
 
 | Method | Path | Description |
@@ -1081,8 +1175,9 @@ does not expose usable tokens.
 
 ## 6. Caching and performance
 
-- Successful `stats`, `pageviews`, and `metrics` responses are cached in memory
-  for **30 seconds**. The key is the full path plus query string. Website
-  create/update/delete/reset operations flush the cache; other writes do not.
+- Successful `stats`, `pageviews`, `metrics`, and `vitals` responses are cached
+  in memory for **30 seconds**. The key is the full path plus query string.
+  Website create/update/delete/reset operations flush the cache; other writes do
+  not.
 - `events`, `sessions`, `realtime`, and `export` are not cached.
 - Target: 30-day range with ~10k events, P95 under 400 ms.

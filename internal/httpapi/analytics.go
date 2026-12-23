@@ -220,6 +220,37 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// handleVitals serves the Core Web Vitals panel. The page cap and minimum
+// sample threshold default in the analytics service; explicit zero or negative
+// values also select those defaults.
+func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+
+	limit, err := queryInt(r, "limit", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	minSamples, err := queryInt(r, "minSamples", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	result, err := s.analytics.Vitals(r.Context(), q, analytics.VitalsQuery{
+		PageLimit:  limit,
+		MinSamples: minSamples,
+	})
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	s.writeCachedJSON(w, r, result)
+}
+
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	_, q, ok := s.analyticsQuery(w, r)
 	if !ok {
@@ -343,7 +374,7 @@ func (s *Server) writeAnalyticsError(w http.ResponseWriter, err error) {
 	}
 }
 
-// writeCachedJSON serves stats/pageviews/metrics from the 30 s cache when
+// writeCachedJSON serves stats/pageviews/metrics/vitals from the 30 s cache when
 // possible and stores a freshly built payload otherwise.
 func (s *Server) writeCachedJSON(w http.ResponseWriter, r *http.Request, payload any) {
 	key := r.URL.RequestURI()

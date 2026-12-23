@@ -11,6 +11,7 @@ import { errorMessage } from '../lib/errors'
 import { formatDateTime, formatDateTimeShort, formatEventTime, formatNumber } from '../lib/format'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
+import { formatVitalValue } from '../lib/vitals'
 import { websites } from '../stores/websites'
 
 const { id, timezone, detailError } = useSite()
@@ -132,14 +133,12 @@ const eventUtm = computed(() => {
 const performanceFields = computed(() => {
   const event = selected.value
   if (!event) return []
-  const format = (value: number | null, unit: string): string =>
-    value === null || !Number.isFinite(value) ? '—' : `${value}${unit}`
   return [
-    { label: 'LCP', value: format(event.lcp, ' s') },
-    { label: 'INP', value: format(event.inp, ' ms') },
-    { label: 'CLS', value: event.cls === null ? '—' : String(event.cls) },
-    { label: 'FCP', value: format(event.fcp, ' s') },
-    { label: 'TTFB', value: format(event.ttfb, ' s') },
+    { label: 'LCP', value: formatVitalValue('lcp', event.lcp) },
+    { label: 'INP', value: formatVitalValue('inp', event.inp) },
+    { label: 'CLS', value: formatVitalValue('cls', event.cls) },
+    { label: 'FCP', value: formatVitalValue('fcp', event.fcp) },
+    { label: 'TTFB', value: formatVitalValue('ttfb', event.ttfb) },
   ]
 })
 

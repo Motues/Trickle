@@ -45,6 +45,7 @@
   --danger-soft: #fee2e2;
   --danger-border: #fecaca;
   --warning: #b45309;
+  --warning-soft: #fef3c7;
 
   --chart-sessions: #2563eb;
   --chart-views: #93c5fd;
@@ -91,6 +92,7 @@
   --danger-soft: rgba(248, 113, 113, 0.14);
   --danger-border: rgba(248, 113, 113, 0.3);
   --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.15);
 
   --chart-sessions: #3b82f6;
   --chart-views: #60a5fa;
@@ -2353,6 +2355,216 @@ select.input {
   font-size: 13px;
 }
 
+/* -------------------------------- vitals -------------------------------- */
+
+.vitals-overall {
+  padding-bottom: 8px;
+}
+
+.vitals-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+  padding: 4px 0 20px;
+}
+
+.vital-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.vital-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vital-label {
+  color: var(--base800);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.vital-name {
+  overflow: hidden;
+  color: var(--text-subtle);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vital-value {
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.vital-value[data-rating='good'],
+.vital-cell-value[data-rating='good'] {
+  color: var(--success);
+}
+
+.vital-value[data-rating='needs-improvement'],
+.vital-cell-value[data-rating='needs-improvement'] {
+  color: var(--warning);
+}
+
+.vital-value[data-rating='poor'],
+.vital-cell-value[data-rating='poor'] {
+  color: var(--danger);
+}
+
+.vital-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 22px;
+}
+
+.vital-rating {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--base100);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vital-rating[data-rating='good'] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.vital-rating[data-rating='needs-improvement'] {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.vital-rating[data-rating='poor'] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.vital-samples {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.vital-samples.is-small {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.vital-small-flag {
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vital-threshold {
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.vitals-table-section .list-header {
+  padding-bottom: 12px;
+}
+
+.vitals-table th,
+.vitals-table td {
+  padding-right: 10px;
+  padding-left: 10px;
+}
+
+.vital-dim {
+  max-width: 280px;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vital-col-samples,
+.vital-row-samples {
+  width: 72px;
+  color: var(--text-muted);
+}
+
+.vital-col-metric {
+  min-width: 150px;
+}
+
+.vital-cell {
+  vertical-align: top;
+}
+
+.vital-cell-value {
+  display: block;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vital-cell-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.vitals-table-empty {
+  padding: 18px 2px 22px;
+}
+
+.vitals-snippet {
+  width: 100%;
+  max-width: 520px;
+  margin: 0;
+  text-align: left;
+}
+
+.vitals-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(520px, calc(100vw - 64px));
+}
+
+.vital-skeleton-label {
+  width: 46%;
+  height: 14px;
+}
+
+.vital-skeleton-value {
+  width: 72%;
+  height: 30px;
+  margin: 4px 0;
+}
+
+.vital-skeleton-meta {
+  width: 56%;
+  height: 14px;
+}
+
 /* ------------------------------- pagination ----------------------------- */
 
 .pagination {
@@ -3894,6 +4106,10 @@ select.input {
   .kpi-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .vitals-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 1020px) {
@@ -3940,6 +4156,10 @@ select.input {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px 24px;
+  }
+
+  .vitals-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .kpi-value,
@@ -4170,6 +4390,10 @@ select.input {
 @media (max-width: 520px) {
   .kpi-grid {
     gap: 14px 18px;
+  }
+
+  .vitals-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .kpi-value,

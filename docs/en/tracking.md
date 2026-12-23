@@ -101,6 +101,26 @@ window.umami.track()
 `identify` does not create a dashboard user; it only adds a distinct ID to the
 session payload.
 
+## Core Web Vitals
+
+Set `data-performance="true"` on the script tag to collect Core Web Vitals:
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-performance="true"></script>
+```
+
+When the page is hidden or left, the tracker sends a separate `performance`
+event with the readings it observed: `lcp`, `inp`, `cls`, `fcp`, and `ttfb`.
+LCP, INP, FCP, and TTFB are in milliseconds; CLS is unitless. Metrics the
+browser does not report are omitted instead of being sent as zero.
+
+The dashboard **Vitals** page aggregates these samples into p75 values by page,
+device, and browser, coloured by Core Web Vitals rating. Only pages with at
+least five performance samples appear in the page breakdown by default, and
+metrics with fewer than five samples are flagged so a single visit is not
+overinterpreted.
+
 ## Tracker options
 
 All options are attributes on the script tag, or fields on

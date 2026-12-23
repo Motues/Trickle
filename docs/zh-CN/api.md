@@ -684,6 +684,98 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 - `date` 是站点时区的 RFC3339 时间。
 - 流式输出，不设行数上限。
 
+### 3.9 `GET /api/websites/{id}/vitals`
+
+按范围聚合性能事件（`event_type = 5`）中的 Core Web Vitals。除公共范围、`filter`、
+`search` 参数外，还接受：
+
+| 参数 | 说明 |
+|---|---|
+| `limit` | 返回的页面数，默认 10，最大 50 |
+| `minSamples` | 页面进入列表所需的最少性能样本数，默认 5，最大 1000 |
+
+```json
+{
+  "range": {
+    "startAt": 1736500000000,
+    "endAt": 1736586400000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  },
+  "overall": {
+    "lcp": {"p75": 2150, "samples": 42, "rating": "good"},
+    "inp": {"p75": 250, "samples": 38, "rating": "needs-improvement"},
+    "cls": {"p75": 0.3, "samples": 42, "rating": "poor"},
+    "fcp": {"p75": 1400, "samples": 42, "rating": "good"},
+    "ttfb": {"p75": 900, "samples": 44, "rating": "needs-improvement"}
+  },
+  "pages": [
+    {
+      "value": "/",
+      "samples": 30,
+      "metrics": {
+        "lcp": {"p75": 2100, "samples": 30, "rating": "good"},
+        "inp": {"p75": 180, "samples": 26, "rating": "good"},
+        "cls": {"p75": 0.05, "samples": 30, "rating": "good"},
+        "fcp": {"p75": 1200, "samples": 30, "rating": "good"},
+        "ttfb": {"p75": 600, "samples": 30, "rating": "good"}
+      }
+    }
+  ],
+  "devices": [
+    {
+      "value": "desktop",
+      "samples": 40,
+      "metrics": {
+        "lcp": {"p75": 2050, "samples": 40, "rating": "good"},
+        "inp": {"p75": 210, "samples": 36, "rating": "needs-improvement"},
+        "cls": {"p75": 0.04, "samples": 40, "rating": "good"},
+        "fcp": {"p75": 1300, "samples": 40, "rating": "good"},
+        "ttfb": {"p75": 620, "samples": 40, "rating": "good"}
+      }
+    }
+  ],
+  "browsers": [
+    {
+      "value": "Chrome",
+      "samples": 35,
+      "metrics": {
+        "lcp": {"p75": 2100, "samples": 35, "rating": "good"},
+        "inp": {"p75": 230, "samples": 31, "rating": "needs-improvement"},
+        "cls": {"p75": 0.05, "samples": 35, "rating": "good"},
+        "fcp": {"p75": 1250, "samples": 35, "rating": "good"},
+        "ttfb": {"p75": 650, "samples": 35, "rating": "good"}
+      }
+    }
+  ]
+}
+```
+
+- 每个指标的结构为 `{"p75": number|null, "samples": number, "rating": string|null}`。
+  `samples` 只统计该指标的非空值；每个指标有独立的样本集合，缺少 LCP 的事件仍会
+  计入 INP。
+- `p75` 采用 nearest-rank（最近秩）计算：将 `n` 个非空样本升序排列后，取 1-based
+  排名 `ceil(0.75 * n)` 的值（即 0-based 下标 `ceil(0.75 * n) - 1`）。`samples` 为 0
+  时 `p75` 与 `rating` 均为 `null`。
+- 单位与 tracker 上报一致：LCP、INP、FCP、TTFB 为毫秒，CLS 无量纲。
+- 质量分级采用 Core Web Vitals 阈值：
+  - LCP：良好 `<= 2500` ms，较差 `> 4000` ms
+  - INP：良好 `<= 200` ms，较差 `> 500` ms
+  - CLS：良好 `<= 0.10`，较差 `> 0.25`
+  - FCP：良好 `<= 1800` ms，较差 `> 3000` ms
+  - TTFB：良好 `<= 800` ms，较差 `> 1800` ms
+
+  介于良好与较差之间为 `needs-improvement`。
+- `overall` 覆盖筛选后的全部性能事件。`pages` 只保留性能样本数（至少含一个非空
+  指标的事件数）不少于 `minSamples` 的页面，按样本数降序、路径升序排列，最多返回
+  `limit` 行。`devices` 与 `browsers` 返回所有至少有一个样本的分组，排序规则相同；
+  空值统一归为 `(not set)`。
+- 分组行的 `samples` 统计至少含一个非空指标的事件数；`metrics` 内每个指标各自
+  拥有独立的 `samples`。
+- 只有性能事件（`event_type = 5`）参与统计。`filter` 与 `search` 的匹配方式与
+  其他分析端点一致，并同时作用于所有分组。
+- 与 `stats`、`pageviews`、`metrics` 一样缓存 30 秒。
+
 ## 4. 采集与健康检查
 
 | 方法 | 路径 | 说明 |
@@ -992,7 +1084,8 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 
 ## 6. 缓存与性能
 
-- `stats` / `pageviews` / `metrics` 的 200 响应在内存中缓存 **30 秒**，key 为
-  完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动失效。
+- `stats` / `pageviews` / `metrics` / `vitals` 的 200 响应在内存中缓存 **30 秒**，
+  key 为完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动
+  失效。
 - `events` / `sessions` / `realtime` / `export` 不缓存。
 - 目标：30 天范围、1 万事件量级，P95 < 400 ms。

@@ -21,6 +21,8 @@ import type {
   StatsResponse,
   StorageStatus,
   User,
+  VitalsQuery,
+  VitalsResponse,
   Website,
   WebsiteInput,
   WebsiteWithStats,
@@ -357,6 +359,16 @@ export const api = {
         type,
         limit: query.limit,
         offset: query.offset,
+        search: query.search || undefined,
+      },
+    })
+  },
+  vitals(id: string, query: VitalsQuery): Promise<VitalsResponse> {
+    return request<VitalsResponse>(sitePath(id, '/vitals'), {
+      query: {
+        ...analyticsQuery(query),
+        limit: query.limit,
+        minSamples: query.minSamples,
         search: query.search || undefined,
       },
     })

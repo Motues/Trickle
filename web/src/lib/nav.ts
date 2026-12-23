@@ -12,6 +12,7 @@ export interface SiteNavItem {
 export const SITE_NAV: readonly SiteNavItem[] = [
   { name: 'overview', labelKey: 'nav.overview', path: '' },
   { name: 'realtime', labelKey: 'nav.realtime', path: '/realtime' },
+  { name: 'vitals', labelKey: 'nav.vitals', path: '/vitals' },
   { name: 'events', labelKey: 'nav.events', path: '/events' },
   { name: 'sessions', labelKey: 'nav.sessions', path: '/sessions' },
   { name: 'settings', labelKey: 'nav.settings', path: '/settings' },
@@ -19,7 +20,13 @@ export const SITE_NAV: readonly SiteNavItem[] = [
 
 /** Pages whose queries are driven by the shared date range picker. */
 export function usesDateRange(name: RouteName): boolean {
-  return name === 'overview' || name === 'events' || name === 'sessions' || name === 'settings'
+  return (
+    name === 'overview' ||
+    name === 'vitals' ||
+    name === 'events' ||
+    name === 'sessions' ||
+    name === 'settings'
+  )
 }
 
 /** Built lazily so the Beijing label follows the active language. */

@@ -245,6 +245,7 @@ func (s *Server) routes() http.Handler {
 				{"/websites/{websiteID}/stats", s.handleStats},
 				{"/websites/{websiteID}/pageviews", s.handlePageviews},
 				{"/websites/{websiteID}/metrics", s.handleMetrics},
+				{"/websites/{websiteID}/vitals", s.handleVitals},
 				{"/websites/{websiteID}/events", s.handleEvents},
 				{"/websites/{websiteID}/sessions", s.handleSessions},
 				{"/websites/{websiteID}/sessions/{sessionID}", s.handleSession},

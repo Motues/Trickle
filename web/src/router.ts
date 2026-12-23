@@ -6,6 +6,7 @@ export type RouteName =
   | 'websites'
   | 'overview'
   | 'realtime'
+  | 'vitals'
   | 'events'
   | 'sessions'
   | 'settings'
@@ -20,7 +21,7 @@ export interface RouteLocation {
   params: Readonly<Record<string, string>>
 }
 
-const SITE_SECTIONS: readonly RouteName[] = ['realtime', 'events', 'sessions', 'settings']
+const SITE_SECTIONS: readonly RouteName[] = ['realtime', 'vitals', 'events', 'sessions', 'settings']
 
 /** The instance settings page is split into one address per section. */
 export const SETTINGS_SECTIONS = ['provider', 'local', 'test', 'storage', 'tokens'] as const

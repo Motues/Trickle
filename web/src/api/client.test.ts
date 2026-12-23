@@ -158,6 +158,28 @@ describe('query strings', () => {
     expect(url.searchParams.has('unit')).toBe(false)
   })
 
+  it('builds the vitals query with page limits, filters, and search', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}))
+
+    await api.vitals('site', {
+      startAt: 100,
+      endAt: 200,
+      limit: 5,
+      minSamples: 3,
+      search: 'pricing',
+      filters: [{ field: 'path', op: 'eq', value: '/pricing' }],
+    })
+
+    const url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/vitals')
+    expect(url.searchParams.get('startAt')).toBe('100')
+    expect(url.searchParams.get('endAt')).toBe('200')
+    expect(url.searchParams.get('limit')).toBe('5')
+    expect(url.searchParams.get('minSamples')).toBe('3')
+    expect(url.searchParams.get('search')).toBe('pricing')
+    expect(url.searchParams.getAll('filter')).toEqual(['path:eq:/pricing'])
+  })
+
   it('omits empty optional filters and passes zero-valued options', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ data: [] }))
 

@@ -93,6 +93,23 @@ window.umami.track()
 
 `identify` 不会创建仪表盘用户，只是把 distinct ID 写入会话载荷。
 
+## Core Web Vitals
+
+在 script 标签上设置 `data-performance="true"` 即可采集 Core Web Vitals：
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-performance="true"></script>
+```
+
+页面隐藏或离开时，tracker 会发送一条独立的 `performance` 事件，携带观测到的
+`lcp`、`inp`、`cls`、`fcp`、`ttfb`。LCP、INP、FCP、TTFB 的单位是毫秒，CLS
+无量纲；浏览器未上报的指标会省略，而不是发送 0。
+
+仪表盘的**性能**页面会按页面、设备、浏览器聚合这些样本，给出 p75 与 Core Web
+Vitals 分级。默认只有样本数不少于 5 的页面会出现在页面分组中；样本不足 5 的
+指标会标记提示，避免根据单次访问误判。
+
 ## Tracker 参数
 
 所有参数都写在 script 标签上，或者在使用 `window.umamiConfig` 手动初始化时作为

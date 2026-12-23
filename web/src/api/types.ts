@@ -342,6 +342,45 @@ export interface RealtimeResponse {
   updatedAt: number
 }
 
+/** One Core Web Vitals metric; also the JSON/event column name. */
+export type VitalMetric = 'lcp' | 'inp' | 'cls' | 'fcp' | 'ttfb'
+
+export type VitalRating = 'good' | 'needs-improvement' | 'poor'
+
+/**
+ * p75 and its independent sample count. Both p75 and rating are null when the
+ * metric has no non-null samples.
+ */
+export interface VitalStat {
+  p75: number | null
+  samples: number
+  rating: VitalRating | null
+}
+
+export interface VitalMetrics {
+  lcp: VitalStat
+  inp: VitalStat
+  cls: VitalStat
+  fcp: VitalStat
+  ttfb: VitalStat
+}
+
+/** One row of a page, device, or browser breakdown. */
+export interface VitalGroup {
+  value: string
+  /** Performance events with at least one non-null metric. */
+  samples: number
+  metrics: VitalMetrics
+}
+
+export interface VitalsResponse {
+  range: RangeInfo
+  overall: VitalMetrics
+  pages: VitalGroup[]
+  devices: VitalGroup[]
+  browsers: VitalGroup[]
+}
+
 /** The filter field whitelist from docs/api.md §3. */
 export type FilterField =
   | 'path'
@@ -437,4 +476,12 @@ export interface APITokenInput {
 /** Creation and rotation responses carry the plaintext token exactly once. */
 export interface APITokenSecret extends APIToken {
   token: string
+}
+
+export interface VitalsQuery extends AnalyticsQuery {
+  /** Number of pages returned (API default 10, max 50). */
+  limit?: number
+  /** Minimum performance samples for a page to be listed (API default 5). */
+  minSamples?: number
+  search?: string
 }

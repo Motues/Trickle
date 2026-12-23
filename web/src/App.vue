@@ -16,6 +16,7 @@ import RealtimeView from './views/RealtimeView.vue'
 import SessionsView from './views/SessionsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import SystemSettingsView from './views/SystemSettingsView.vue'
+import VitalsView from './views/VitalsView.vue'
 import WebsitesView from './views/WebsitesView.vue'
 
 const route = useRoute()
@@ -30,6 +31,8 @@ const currentView = computed(() => {
       return OverviewView
     case 'realtime':
       return RealtimeView
+    case 'vitals':
+      return VitalsView
     case 'events':
       return EventsView
     case 'sessions':
