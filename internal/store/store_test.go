@@ -64,7 +64,7 @@ func TestOpenCreatesSchema(t *testing.T) {
 		t.Fatalf("schema version = %d, want %d", version, wantSchemaVersion)
 	}
 
-	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "goose_db_version"} {
+	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "goose_db_version"} {
 		if !tableExists(t, st, table) {
 			t.Errorf("table %q was not created", table)
 		}
@@ -151,7 +151,7 @@ func TestMigrateDownAndUp(t *testing.T) {
 	if err := st.MigrateDown(ctx); err != nil {
 		t.Fatalf("MigrateDown: %v", err)
 	}
-	for _, table := range []string{"app_user", "website", "session", "event", "auth_session"} {
+	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token"} {
 		if tableExists(t, st, table) {
 			t.Errorf("table %q still exists after MigrateDown", table)
 		}

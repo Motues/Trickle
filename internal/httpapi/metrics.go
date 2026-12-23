@@ -285,7 +285,7 @@ func (s *Server) observeRequests(next http.Handler) http.Handler {
 // the session is accepted; there is no unauthenticated loopback exception.
 func (s *Server) metricsAuthorized(r *http.Request) bool {
 	if s.cfg.MetricsToken != "" {
-		if token, ok := bearerToken(r.Header.Get("Authorization")); ok && tokensEqual(token, s.cfg.MetricsToken) {
+		if token, ok := parseBearerHeader(r.Header.Get("Authorization")); ok && tokensEqual(token, s.cfg.MetricsToken) {
 			return true
 		}
 	}
@@ -293,7 +293,7 @@ func (s *Server) metricsAuthorized(r *http.Request) bool {
 	return err == nil && user != nil && user.Role == "admin"
 }
 
-func bearerToken(header string) (string, bool) {
+func parseBearerHeader(header string) (string, bool) {
 	const prefix = "Bearer "
 	header = strings.TrimSpace(header)
 	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {

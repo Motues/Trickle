@@ -28,6 +28,17 @@ func (s *Server) handleListWebsites(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
+	// A website-scoped read-only token only sees its own website in the
+	// list, matching the per-website scope enforced by requireReadAuth.
+	if token := readTokenFrom(r.Context()); token != nil && token.WebsiteID != "" {
+		filtered := make([]store.Website, 0, 1)
+		for i := range sites {
+			if sites[i].ID == token.WebsiteID {
+				filtered = append(filtered, sites[i])
+			}
+		}
+		sites = filtered
+	}
 
 	// A fixed two queries per request regardless of site count: the list above
 	// and one grouped "today" aggregate across every site below.

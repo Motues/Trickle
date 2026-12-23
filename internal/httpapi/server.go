@@ -66,9 +66,14 @@ type Server struct {
 	inflight chan struct{}
 	// geoLib owns the city database downloaded or uploaded from the settings
 	// page.
-	geoLib  *collect.GeoLibrary
-	web     fs.FS
-	handler http.Handler
+	geoLib *collect.GeoLibrary
+	// badgeLimit throttles public badge requests per client IP. Nil disables
+	// throttling (tests replace it to exercise 429 responses cheaply).
+	badgeLimit *tokenLimiter
+	// tokenUsage throttles last_used_at writes for read-only API tokens.
+	tokenUsage *usageTracker
+	web        fs.FS
+	handler    http.Handler
 	// exportStream is overridden by tests to inject a mid-stream failure.
 	exportStream func(io.Writer, *analytics.ExportPlan) error
 	// ioTimeouts are the per-route read/write deadlines. The HTTP server leaves
@@ -98,6 +103,14 @@ const (
 	exportTimeout       = 30 * time.Minute
 )
 
+// Public badge requests are throttled per client IP. A README badge is loaded
+// by GitHub's image proxy and by readers' browsers, so 120/min with one minute
+// of burst absorbs normal traffic while bounding a flood.
+const (
+	badgeRatePerMin = 120
+	badgeBurst      = 120
+)
+
 func defaultIOTimeouts() ioTimeouts {
 	return ioTimeouts{
 		DefaultRead:  defaultReadTimeout,
@@ -124,6 +137,8 @@ func New(deps Deps) *Server {
 		started:    time.Now(),
 		cache:      newResponseCache(30*time.Second, 256),
 		limiter:    newLoginLimiter(5, 15*time.Minute),
+		badgeLimit: newTokenLimiter(badgeRatePerMin, badgeBurst),
+		tokenUsage: newUsageTracker(),
 		web:        deps.WebFS,
 		ioTimeouts: defaultIOTimeouts(),
 	}
@@ -171,11 +186,16 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("/api/send", s.withCORS(s.limitInflight(s.limitCollection(s.handleSend))))
 	mux.Handle("/api/batch", s.withCORS(s.limitInflight(s.limitCollection(s.handleBatch))))
 
+	mux.Get("/badge/{websiteID}.svg", s.handleBadge)
+	mux.Head("/badge/{websiteID}.svg", s.handleBadge)
+
 	mux.Route("/api", func(r chi.Router) {
 		r.Get("/auth/status", s.handleAuthStatus)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
 
+		// Administrative endpoints: cookie session only. A read-only Bearer
+		// token is never accepted here, including for token management.
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
 
@@ -199,26 +219,48 @@ func (s *Server) routes() http.Handler {
 			r.Post("/settings/system/storage/pause", s.handlePauseRetention)
 			r.Post("/settings/system/storage/resume", s.handleResumeRetention)
 
-			r.Get("/websites", s.handleListWebsites)
 			r.Post("/websites", s.handleCreateWebsite)
-			r.Get("/websites/{websiteID}", s.handleGetWebsite)
 			r.Patch("/websites/{websiteID}", s.handleUpdateWebsite)
 			r.Delete("/websites/{websiteID}", s.handleDeleteWebsite)
 			r.Post("/websites/{websiteID}/reset", s.handleResetWebsite)
 
-			r.Get("/websites/{websiteID}/stats", s.handleStats)
-			r.Get("/websites/{websiteID}/pageviews", s.handlePageviews)
-			r.Get("/websites/{websiteID}/metrics", s.handleMetrics)
-			r.Get("/websites/{websiteID}/events", s.handleEvents)
-			r.Get("/websites/{websiteID}/sessions", s.handleSessions)
-			r.Get("/websites/{websiteID}/sessions/{sessionID}", s.handleSession)
-			r.Get("/websites/{websiteID}/realtime", s.handleRealtime)
-			r.Get("/websites/{websiteID}/export", s.handleExport)
+			r.Get("/tokens", s.handleListTokens)
+			r.Post("/tokens", s.handleCreateToken)
+			r.Post("/tokens/{tokenID}/rotate", s.handleRotateToken)
+			r.Delete("/tokens/{tokenID}", s.handleRevokeToken)
+		})
+
+		// Read-only endpoints: accept a dashboard session cookie or a
+		// read-only API token. requireReadAuth enforces GET/HEAD and scopes
+		// tokens to their configured website.
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireReadAuth)
+
+			readRoutes := []struct {
+				pattern string
+				handler http.HandlerFunc
+			}{
+				{"/websites", s.handleListWebsites},
+				{"/websites/{websiteID}", s.handleGetWebsite},
+				{"/websites/{websiteID}/stats", s.handleStats},
+				{"/websites/{websiteID}/pageviews", s.handlePageviews},
+				{"/websites/{websiteID}/metrics", s.handleMetrics},
+				{"/websites/{websiteID}/events", s.handleEvents},
+				{"/websites/{websiteID}/sessions", s.handleSessions},
+				{"/websites/{websiteID}/sessions/{sessionID}", s.handleSession},
+				{"/websites/{websiteID}/realtime", s.handleRealtime},
+				{"/websites/{websiteID}/export", s.handleExport},
+			}
+			for _, route := range readRoutes {
+				r.Get(route.pattern, route.handler)
+				r.Head(route.pattern, route.handler)
+			}
 		})
 	})
 
 	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") ||
+			strings.HasPrefix(r.URL.Path, "/badge/") ||
 			r.URL.Path == "/healthz" ||
 			r.URL.Path == "/readyz" ||
 			r.URL.Path == "/metrics" ||
