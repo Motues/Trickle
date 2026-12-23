@@ -398,6 +398,11 @@ func TestPersistentBatchFailureDropsAndLogs(t *testing.T) {
 		}
 	}
 	waitFor(t, func() bool { return ing.Stats().BatchFailed == 1 })
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ing.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
 
 	stats := ing.Stats()
 	if stats.Dropped != 5 || stats.Failed != 1 || stats.BatchFailed != 1 || stats.Retries != 2 || stats.Written != 0 {
@@ -422,6 +427,11 @@ func TestNonRetryableErrorIsNotRetried(t *testing.T) {
 		return errors.New("constraint failed: NOT NULL")
 	}
 	ing.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = ing.Stop(ctx)
+	}()
 
 	for i := 0; i < 3; i++ {
 		if err := ing.Submit(context.Background(), Item{Event: &store.Event{
@@ -461,6 +471,11 @@ func TestIdentifyFailureIsSeparate(t *testing.T) {
 		t.Fatalf("Submit: %v", err)
 	}
 	waitFor(t, func() bool { return ing.Stats().IdentifyFailed == 1 })
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ing.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
 	stats := ing.Stats()
 	if stats.BatchFailed != 0 || stats.Dropped != 0 || stats.Failed != 1 || stats.Retries != 1 || stats.Batches != 1 {
 		t.Fatalf("stats = %+v", stats)

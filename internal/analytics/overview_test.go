@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -134,8 +135,13 @@ func TestOverviewCountryQueryIsNotDuplicated(t *testing.T) {
 	q.Unit = UnitDay
 	ctx := context.Background()
 
+	var mu sync.Mutex
 	counts := map[string]int{}
-	d.svc.queryHook = func(label string) { counts[label]++ }
+	d.svc.queryHook = func(label string) {
+		mu.Lock()
+		counts[label]++
+		mu.Unlock()
+	}
 
 	// What the old overview page produced: separate stats/pageviews requests,
 	// ten top-10 metric cards, and an eleventh country query for the map.
@@ -153,16 +159,23 @@ func TestOverviewCountryQueryIsNotDuplicated(t *testing.T) {
 	if _, err := d.svc.Metrics(ctx, q, MetricsQuery{Type: "country", Limit: overviewCountryLimit}); err != nil {
 		t.Fatalf("Metrics(country, 100): %v", err)
 	}
+	mu.Lock()
 	before := map[string]int{}
 	for k, v := range counts {
 		before[k] = v
 	}
-
 	counts = map[string]int{}
+	mu.Unlock()
+
 	if _, err := d.svc.Overview(ctx, q, true); err != nil {
 		t.Fatalf("Overview: %v", err)
 	}
-	after := counts
+	mu.Lock()
+	after := map[string]int{}
+	for k, v := range counts {
+		after[k] = v
+	}
+	mu.Unlock()
 
 	if after["metrics:country"] != 1 {
 		t.Errorf("overview queried country %d times, want 1", after["metrics:country"])
