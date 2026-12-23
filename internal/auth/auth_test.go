@@ -331,6 +331,9 @@ func TestEnsureAdminWithPassword(t *testing.T) {
 	if !VerifyPassword(user.PasswordHash, "bootstrap-password") {
 		t.Fatal("bootstrap password does not verify")
 	}
+	if user.MustChangePassword {
+		t.Fatal("explicit TRICKLE_ADMIN_PASSWORD set MustChangePassword")
+	}
 
 	// Second call is a no-op, including when a different password is passed.
 	if err := EnsureAdmin(ctx, st, "another-password", nil); err != nil {
@@ -370,6 +373,9 @@ func TestEnsureAdminGeneratesPassword(t *testing.T) {
 	}
 	if !VerifyPassword(user.PasswordHash, password) {
 		t.Fatal("logged password does not verify")
+	}
+	if !user.MustChangePassword {
+		t.Fatal("generated bootstrap password did not set MustChangePassword")
 	}
 }
 

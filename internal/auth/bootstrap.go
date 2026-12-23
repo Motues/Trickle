@@ -43,7 +43,7 @@ func EnsureAdmin(ctx context.Context, st *store.Store, password string, log *slo
 		return fmt.Errorf("bootstrap admin: %w", err)
 	}
 
-	_, err = st.CreateUser(ctx, BootstrapUsername, hash, "admin")
+	_, err = st.CreateUserWithPasswordChange(ctx, BootstrapUsername, hash, "admin", generated)
 	if err != nil {
 		// Another process won the race; that is fine.
 		if errors.Is(err, store.ErrConflict) {
@@ -53,7 +53,7 @@ func EnsureAdmin(ctx context.Context, st *store.Store, password string, log *slo
 	}
 
 	if generated {
-		log.Warn("created first-run admin; save this password and change it after login",
+		log.Warn("created first-run admin with a generated password; a password change is required after login",
 			"username", BootstrapUsername, "password", password)
 	} else {
 		log.Info("created first-run admin from TRICKLE_ADMIN_PASSWORD", "username", BootstrapUsername)
