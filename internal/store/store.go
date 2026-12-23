@@ -34,9 +34,13 @@ type Options struct {
 	ReadConns int
 	// BusyTimeout bounds how long SQLite waits on a locked database.
 	BusyTimeout time.Duration
-	// CacheSizeKiB is the page cache per connection, in KiB. SQLite's
-	// cache_size pragma is negative to express KiB.
+	// CacheSizeKiB is the writer connection's page cache, in KiB. SQLite's
+	// cache_size pragma is negative to express KiB. Readers use
+	// ReadCacheSizeKiB so a small instance does not pay for a large cache on
+	// every reporting connection.
 	CacheSizeKiB int
+	// ReadCacheSizeKiB is the page cache of each read-only connection, in KiB.
+	ReadCacheSizeKiB int
 	// SkipMigrate is useful for tests that want to exercise migration steps
 	// explicitly.
 	SkipMigrate bool
@@ -56,7 +60,15 @@ type Options struct {
 	Now func() time.Time
 	// Logger receives migration snapshot notices; nil means slog.Default().
 	Logger *slog.Logger
+	// SkipLock lets short-lived maintenance commands (backup and one-off admin
+	// flags) open a database that a live server is serving. Server instances
+	// leave this false so a second instance fails instead of sharing state.
+	SkipLock bool
 }
+
+// ErrDatabaseLocked is returned when another process already holds the
+// database's instance lock.
+var ErrDatabaseLocked = errors.New("store: database is already in use by another Trickle instance")
 
 // DefaultMigrateBackupKeep is how many pre-migration snapshots are retained
 // unless TRICKLE_MIGRATE_BACKUP_KEEP says otherwise.
@@ -67,7 +79,8 @@ func DefaultOptions() Options {
 	return Options{
 		ReadConns:         4,
 		BusyTimeout:       5 * time.Second,
-		CacheSizeKiB:      64 * 1024, // 64 MiB
+		CacheSizeKiB:      16 * 1024, // 16 MiB
+		ReadCacheSizeKiB:  4 * 1024,  // 4 MiB per reader (4 readers = 16 MiB)
 		MigrateBackupKeep: DefaultMigrateBackupKeep,
 	}
 }
@@ -83,6 +96,9 @@ func (o Options) withDefaults() Options {
 	if o.CacheSizeKiB <= 0 {
 		o.CacheSizeKiB = d.CacheSizeKiB
 	}
+	if o.ReadCacheSizeKiB <= 0 {
+		o.ReadCacheSizeKiB = d.ReadCacheSizeKiB
+	}
 	if o.MigrateBackupKeep <= 0 {
 		o.MigrateBackupKeep = d.MigrateBackupKeep
 	}
@@ -93,6 +109,7 @@ func (o Options) withDefaults() Options {
 type Store struct {
 	path string
 	opts Options
+	lock *fileLock
 
 	// w is the single write connection. All writes must go through it.
 	w *sql.DB
@@ -132,8 +149,23 @@ func Open(path string, opts Options) (*Store, error) {
 
 	s := &Store{path: path, opts: opts}
 
+	if !opts.SkipLock {
+		lock, err := lockDatabaseFile(path + ".lock")
+		if err != nil {
+			return nil, err
+		}
+		s.lock = lock
+	}
+	releaseLock := func() {
+		if s.lock != nil {
+			_ = s.lock.release()
+			s.lock = nil
+		}
+	}
+
 	w, err := sql.Open("sqlite", writeDSN(path, opts))
 	if err != nil {
+		releaseLock()
 		return nil, fmt.Errorf("store: open writer: %w", err)
 	}
 	w.SetMaxOpenConns(1)
@@ -145,6 +177,7 @@ func Open(path string, opts Options) (*Store, error) {
 	defer cancel()
 	if err := w.PingContext(ctx); err != nil {
 		_ = w.Close()
+		releaseLock()
 		return nil, fmt.Errorf("store: ping writer: %w", err)
 	}
 	// Best effort: SQLite creates the file with the process umask, which is
@@ -155,6 +188,7 @@ func Open(path string, opts Options) (*Store, error) {
 	if !opts.SkipMigrate {
 		if err := s.Migrate(ctx); err != nil {
 			_ = w.Close()
+			releaseLock()
 			return nil, err
 		}
 	}
@@ -162,6 +196,7 @@ func Open(path string, opts Options) (*Store, error) {
 	r, err := sql.Open("sqlite", readDSN(path, opts))
 	if err != nil {
 		_ = w.Close()
+		releaseLock()
 		return nil, fmt.Errorf("store: open reader: %w", err)
 	}
 	r.SetMaxOpenConns(opts.ReadConns)
@@ -194,7 +229,7 @@ func readDSN(path string, opts Options) string {
 	pragmas := []string{
 		fmt.Sprintf("busy_timeout(%d)", opts.BusyTimeout.Milliseconds()),
 		"foreign_keys(1)",
-		"cache_size(-8192)",
+		fmt.Sprintf("cache_size(-%d)", opts.ReadCacheSizeKiB),
 		"temp_store(MEMORY)",
 		"query_only(1)",
 	}
@@ -209,9 +244,25 @@ func dsn(path string, pragmas []string, extra string) string {
 	if extra != "" {
 		q.Add("mode", extra)
 	}
-	// SQLite URI filenames are slash separated on every platform.
-	p := strings.ReplaceAll(filepath.ToSlash(path), " ", "%20")
-	return "file:" + p + "?" + q.Encode()
+	// SQLite URI filenames are slash separated on every platform and use
+	// percent-encoding for reserved characters. Escape the whole path instead
+	// of hand-replacing spaces so '#', '?', '%' and non-ASCII bytes survive the
+	// URI parser unchanged.
+	slash := filepath.ToSlash(path)
+	var base string
+	if filepath.IsAbs(path) || strings.HasPrefix(slash, "/") {
+		// A Windows drive path such as C:/dir/data.db needs a leading slash in
+		// the URI (file:///C:/dir/data.db), while Unix absolute paths already
+		// start with one.
+		if !strings.HasPrefix(slash, "/") {
+			slash = "/" + slash
+		}
+		base = "file://" + (&url.URL{Path: slash}).EscapedPath()
+	} else {
+		// Relative paths must not gain a "//" authority: file:data.db.
+		base = "file:" + (&url.URL{Path: slash}).EscapedPath()
+	}
+	return base + "?" + q.Encode()
 }
 
 // Path returns the database file path.
@@ -245,6 +296,12 @@ func (s *Store) Close() error {
 			if err := s.w.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("store: close writer: %w", err))
 			}
+		}
+		if s.lock != nil {
+			if err := s.lock.release(); err != nil {
+				errs = append(errs, fmt.Errorf("store: release database lock: %w", err))
+			}
+			s.lock = nil
 		}
 		s.closeErr = errors.Join(errs...)
 	})

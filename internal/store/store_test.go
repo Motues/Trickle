@@ -2,15 +2,17 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 // wantSchemaVersion is bumped whenever a migration is added.
-const wantSchemaVersion = 6
+const wantSchemaVersion = 12
 
 // newTestStore opens a store on a fresh temporary file. When migrate is true
 // the schema is applied before the store is returned.
@@ -64,7 +66,7 @@ func TestOpenCreatesSchema(t *testing.T) {
 		t.Fatalf("schema version = %d, want %d", version, wantSchemaVersion)
 	}
 
-	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "share_link", "goose_db_version"} {
+	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "share_link", "saved_segment", "annotation", "webhook", "import_checkpoint", "error_event", "filter_rule", "goose_db_version"} {
 		if !tableExists(t, st, table) {
 			t.Errorf("table %q was not created", table)
 		}
@@ -217,6 +219,156 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 	if err := st.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestOpenDBPathSpecialCharacters(t *testing.T) {
+	names := []string{
+		"with space.db",
+		"hash#tag.db",
+		"question?mark.db",
+		"percent%20name.db",
+		"plus+and&ampersand.db",
+		"semi;colon.db",
+		"unicode-中文.db",
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.ContainsAny(name, "<>:\"/\\|?*") {
+				t.Skip("characters are not valid in Windows file names")
+			}
+			dir := filepath.Join(t.TempDir(), "dir with space")
+			path := filepath.Join(dir, name)
+			st, err := Open(path, DefaultOptions())
+			if err != nil {
+				t.Fatalf("Open(%q): %v", path, err)
+			}
+			defer st.Close()
+
+			ctx := context.Background()
+			if _, err := st.CreateWebsite(ctx, "example", "example.com", "UTC"); err != nil {
+				t.Fatalf("CreateWebsite: %v", err)
+			}
+			sites, err := st.ListWebsites(ctx)
+			if err != nil {
+				t.Fatalf("ListWebsites: %v", err)
+			}
+			if len(sites) != 1 || sites[0].Name != "example" {
+				t.Fatalf("websites = %+v, want one example site", sites)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("database was not created at %q: %v", path, err)
+			}
+		})
+	}
+}
+
+func TestDSNEscapesPathAndKeepsRelativePaths(t *testing.T) {
+	rel := dsn(filepath.Join("relative dir", "a#b?c%d.db"), nil, "")
+	if !strings.HasPrefix(rel, "file:relative%20dir/a%23b%3Fc%25d.db?") {
+		t.Fatalf("relative DSN = %q", rel)
+	}
+	abs := dsn("/tmp/a b#c?d%e.db", nil, "")
+	if !strings.HasPrefix(abs, "file:///tmp/a%20b%23c%3Fd%25e.db?") {
+		t.Fatalf("absolute DSN = %q", abs)
+	}
+}
+
+func TestConnectionTuningAppliesCachesAndPoolSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tuned.db")
+	opts := DefaultOptions()
+	opts.CacheSizeKiB = 2048
+	opts.ReadCacheSizeKiB = 1024
+	opts.ReadConns = 2
+	st, err := Open(path, opts)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	var writerCache int
+	if err := st.Writer().QueryRowContext(ctx, "PRAGMA cache_size").Scan(&writerCache); err != nil {
+		t.Fatalf("writer PRAGMA cache_size: %v", err)
+	}
+	if writerCache != -2048 {
+		t.Errorf("writer cache_size = %d, want -2048", writerCache)
+	}
+	var readerCache int
+	if err := st.Reader().QueryRowContext(ctx, "PRAGMA cache_size").Scan(&readerCache); err != nil {
+		t.Fatalf("reader PRAGMA cache_size: %v", err)
+	}
+	if readerCache != -1024 {
+		t.Errorf("reader cache_size = %d, want -1024", readerCache)
+	}
+	if got := st.Reader().Stats().MaxOpenConnections; got != 2 {
+		t.Errorf("reader MaxOpenConnections = %d, want 2", got)
+	}
+}
+
+func TestDefaultOptionsFitsMemoryTarget(t *testing.T) {
+	o := DefaultOptions()
+	totalMiB := (o.CacheSizeKiB + o.ReadConns*o.ReadCacheSizeKiB) / 1024
+	if totalMiB > 32 {
+		t.Errorf("default page cache total = %d MiB, want at most 32 MiB", totalMiB)
+	}
+}
+
+func TestSingleInstanceLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "locked.db")
+	st1, err := Open(path, DefaultOptions())
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+
+	st2, err := Open(path, DefaultOptions())
+	if err == nil {
+		_ = st2.Close()
+		t.Fatal("second Open succeeded while the first instance held the lock")
+	}
+	if !errors.Is(err, ErrDatabaseLocked) {
+		t.Fatalf("second Open error = %v, want ErrDatabaseLocked", err)
+	}
+	if !strings.Contains(err.Error(), "another Trickle instance") || !strings.Contains(err.Error(), path) {
+		t.Fatalf("lock error = %q, want a clear message naming the database", err)
+	}
+	if _, statErr := os.Stat(path + ".lock"); statErr != nil {
+		t.Fatalf("lock file missing: %v", statErr)
+	}
+
+	if err := st1.Close(); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+	st3, err := Open(path, DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open after first Close: %v", err)
+	}
+	if _, err := st3.CreateWebsite(context.Background(), "after-lock", "example.com", "UTC"); err != nil {
+		t.Fatalf("write after lock release: %v", err)
+	}
+	if err := st3.Close(); err != nil {
+		t.Fatalf("Close third: %v", err)
+	}
+}
+
+func TestSkipLockAllowsMaintenanceOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance.db")
+	st1, err := Open(path, DefaultOptions())
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	defer st1.Close()
+
+	opts := DefaultOptions()
+	opts.SkipMigrate = true
+	opts.SkipLock = true
+	st2, err := Open(path, opts)
+	if err != nil {
+		t.Fatalf("maintenance Open: %v", err)
+	}
+	defer st2.Close()
+	if _, err := st2.ListWebsites(context.Background()); err != nil {
+		t.Fatalf("read through maintenance connection: %v", err)
 	}
 }
 

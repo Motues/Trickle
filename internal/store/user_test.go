@@ -116,3 +116,42 @@ func TestUpdateUsername(t *testing.T) {
 		t.Errorf("missing user = %v, want ErrNotFound", err)
 	}
 }
+
+func TestMustChangePasswordFlag(t *testing.T) {
+	st := newTestStore(t, true)
+	ctx := context.Background()
+
+	flagged, err := st.CreateUserWithPasswordChange(ctx, "first", "hash-1", "admin", true)
+	if err != nil {
+		t.Fatalf("CreateUserWithPasswordChange: %v", err)
+	}
+	if !flagged.MustChangePassword {
+		t.Fatal("created user did not report MustChangePassword")
+	}
+	got, err := st.GetUserByUsername(ctx, "first")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	if !got.MustChangePassword {
+		t.Fatal("persisted user lost MustChangePassword")
+	}
+
+	normal, err := st.CreateUser(ctx, "normal", "hash-2", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if normal.MustChangePassword {
+		t.Fatal("normal CreateUser set MustChangePassword")
+	}
+
+	if err := st.UpdateUserPassword(ctx, flagged.ID, "hash-3"); err != nil {
+		t.Fatalf("UpdateUserPassword: %v", err)
+	}
+	after, err := st.GetUserByID(ctx, flagged.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if after.MustChangePassword || after.PasswordHash != "hash-3" {
+		t.Fatalf("after password update = %+v, want flag cleared", after)
+	}
+}

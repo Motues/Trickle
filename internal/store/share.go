@@ -14,13 +14,16 @@ import (
 // never persisted. Filters is the canonical JSON array of field:op:value
 // conditions applied to every public query.
 type ShareLink struct {
-	ID           string
-	WebsiteID    string
-	Name         string
-	TokenHash    string
-	TokenPrefix  string
-	Filters      []string
-	PasswordHash string
+	ID          string
+	WebsiteID   string
+	Name        string
+	TokenHash   string
+	TokenPrefix string
+	Filters     []string
+	// IncludeAnnotations controls whether the website's annotations are exposed
+	// on the public share dashboard. It is false by default.
+	IncludeAnnotations bool
+	PasswordHash       string
 	// ExpiresAt is a unix millisecond timestamp (the API's expiresAt unit);
 	// the other share timestamps are unix seconds like the rest of the schema.
 	ExpiresAt  *int64
@@ -41,13 +44,14 @@ func (l *ShareLink) Expired(now int64) bool {
 // ShareLinkInput carries the fields needed to create a share link. The caller
 // generates the token, its prefix and the password hash (see internal/auth).
 type ShareLinkInput struct {
-	WebsiteID    string
-	Name         string
-	TokenHash    string
-	TokenPrefix  string
-	Filters      []string
-	PasswordHash string
-	ExpiresAt    *int64
+	WebsiteID          string
+	Name               string
+	TokenHash          string
+	TokenPrefix        string
+	Filters            []string
+	IncludeAnnotations bool
+	PasswordHash       string
+	ExpiresAt          *int64
 }
 
 // maxShareLinkFilters mirrors the HTTP API and analytics.Query limit.
@@ -59,6 +63,7 @@ const shareLinkTouchInterval = int64(60)
 
 // shareLinkColumns is the shared SELECT list so scans stay in sync.
 const shareLinkColumns = `id, website_id, name, token_hash, token_prefix, filters,
+	include_annotations,
 	password_hash, expires_at, created_at, last_used_at, revoked_at`
 
 type shareLinkScanner interface {
@@ -76,7 +81,7 @@ func scanShareLink(row shareLinkScanner) (*ShareLink, error) {
 	)
 	if err := row.Scan(
 		&link.ID, &link.WebsiteID, &link.Name, &link.TokenHash, &link.TokenPrefix,
-		&rawFilters, &password, &expiresAt, &link.CreatedAt, &lastUsedAt, &revokedAt,
+		&rawFilters, &link.IncludeAnnotations, &password, &expiresAt, &link.CreatedAt, &lastUsedAt, &revokedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -162,14 +167,15 @@ func (s *Store) CreateShareLink(ctx context.Context, in ShareLinkInput) (*ShareL
 
 	now := nowUnix()
 	link := &ShareLink{
-		ID:           NewID(),
-		WebsiteID:    in.WebsiteID,
-		Name:         in.Name,
-		TokenHash:    in.TokenHash,
-		TokenPrefix:  in.TokenPrefix,
-		Filters:      append([]string{}, filters...),
-		PasswordHash: in.PasswordHash,
-		CreatedAt:    now,
+		ID:                 NewID(),
+		WebsiteID:          in.WebsiteID,
+		Name:               in.Name,
+		TokenHash:          in.TokenHash,
+		TokenPrefix:        in.TokenPrefix,
+		Filters:            append([]string{}, filters...),
+		IncludeAnnotations: in.IncludeAnnotations,
+		PasswordHash:       in.PasswordHash,
+		CreatedAt:          now,
 	}
 	if in.ExpiresAt != nil {
 		at := *in.ExpiresAt
@@ -187,11 +193,11 @@ func (s *Store) CreateShareLink(ctx context.Context, in ShareLinkInput) (*ShareL
 
 	_, err = s.w.ExecContext(ctx,
 		`INSERT INTO share_link
-			(id, website_id, name, token_hash, token_prefix, filters, password_hash,
-			 expires_at, created_at, last_used_at, revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+			(id, website_id, name, token_hash, token_prefix, filters, include_annotations,
+			 password_hash, expires_at, created_at, last_used_at, revoked_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
 		link.ID, link.WebsiteID, link.Name, link.TokenHash, link.TokenPrefix,
-		string(rawFilters), password, expiresAt, link.CreatedAt,
+		string(rawFilters), link.IncludeAnnotations, password, expiresAt, link.CreatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -200,6 +206,34 @@ func (s *Store) CreateShareLink(ctx context.Context, in ShareLinkInput) (*ShareL
 		return nil, fmt.Errorf("store: create share link: %w", err)
 	}
 	return link, nil
+}
+
+// UpdateShareAnnotations toggles whether a share exposes website annotations.
+// Revoked shares return ErrConflict; missing or foreign rows return ErrNotFound.
+func (s *Store) UpdateShareAnnotations(ctx context.Context, websiteID, id string, include bool) (*ShareLink, error) {
+	res, err := s.w.ExecContext(ctx,
+		`UPDATE share_link SET include_annotations = ?
+		 WHERE id = ? AND website_id = ? AND revoked_at IS NULL`,
+		include, id, websiteID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: update share annotations: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("store: update share annotations: %w", err)
+	}
+	if affected == 0 {
+		link, err := s.getShareLink(ctx, s.w, id)
+		if err != nil {
+			return nil, err
+		}
+		if link.WebsiteID != websiteID {
+			return nil, fmt.Errorf("%w: share link %s", ErrNotFound, id)
+		}
+		return nil, fmt.Errorf("%w: share link is revoked", ErrConflict)
+	}
+	return s.getShareLink(ctx, s.w, id)
 }
 
 // GetShareLink returns one share link by ID. It reads through the read-only

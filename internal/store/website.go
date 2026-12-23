@@ -114,6 +114,154 @@ func (s *Store) ListWebsites(ctx context.Context) ([]Website, error) {
 	return websites, nil
 }
 
+// ListDeletedWebsites returns soft-deleted websites (the recycle bin), newest
+// deletion first. Their events and sessions are retained until PurgeWebsite.
+func (s *Store) ListDeletedWebsites(ctx context.Context) ([]Website, error) {
+	rows, err := s.r.QueryContext(ctx,
+		`SELECT id, name, domain, timezone, created_at, updated_at, deleted_at
+		 FROM website WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list deleted websites: %w", err)
+	}
+	defer rows.Close()
+
+	websites := make([]Website, 0, 4)
+	for rows.Next() {
+		var w Website
+		var deletedAt sql.NullInt64
+		if err := rows.Scan(&w.ID, &w.Name, &w.Domain, &w.Timezone, &w.CreatedAt, &w.UpdatedAt, &deletedAt); err != nil {
+			return nil, fmt.Errorf("store: scan deleted website: %w", err)
+		}
+		if deletedAt.Valid {
+			w.DeletedAt = &deletedAt.Int64
+		}
+		websites = append(websites, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list deleted websites: %w", err)
+	}
+	return websites, nil
+}
+
+// WebsiteUsage is one website row with aggregate row counts for the operator
+// CLI. Deleted websites are included (DeletedAt is set).
+type WebsiteUsage struct {
+	Website
+	Events   int64 `json:"events"`
+	Sessions int64 `json:"sessions"`
+}
+
+// ListWebsiteUsage returns every website (live and in the recycle bin) with
+// its event and session counts, newest first, for `trickle -list-websites`.
+func (s *Store) ListWebsiteUsage(ctx context.Context) ([]WebsiteUsage, error) {
+	rows, err := s.r.QueryContext(ctx,
+		`SELECT w.id, w.name, w.domain, w.timezone, w.created_at, w.updated_at, w.deleted_at,
+		        (SELECT COUNT(*) FROM event e WHERE e.website_id = w.id),
+		        (SELECT COUNT(*) FROM session se WHERE se.website_id = w.id)
+		 FROM website w
+		 ORDER BY (w.deleted_at IS NOT NULL) ASC, w.created_at DESC, w.id DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list website usage: %w", err)
+	}
+	defer rows.Close()
+	out := make([]WebsiteUsage, 0, 8)
+	for rows.Next() {
+		var u WebsiteUsage
+		var deletedAt sql.NullInt64
+		if err := rows.Scan(&u.ID, &u.Name, &u.Domain, &u.Timezone, &u.CreatedAt, &u.UpdatedAt, &deletedAt, &u.Events, &u.Sessions); err != nil {
+			return nil, fmt.Errorf("store: scan website usage: %w", err)
+		}
+		if deletedAt.Valid {
+			u.DeletedAt = &deletedAt.Int64
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list website usage: %w", err)
+	}
+	return out, nil
+}
+
+// RestoreWebsite moves a soft-deleted website back to the live list. All of
+// its retained events, sessions and share links remain usable.
+func (s *Store) RestoreWebsite(ctx context.Context, id string) (*Website, error) {
+	res, err := s.w.ExecContext(ctx,
+		`UPDATE website SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL`,
+		nowUnix(), id,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: restore website: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("store: restore website: %w", err)
+	}
+	if affected == 0 {
+		return nil, fmt.Errorf("%w: deleted website %s", ErrNotFound, id)
+	}
+	return s.getWebsite(ctx, s.w, id)
+}
+
+// PurgeResult reports what a permanent website deletion removed.
+type PurgeResult struct {
+	EventsDeleted   int64 `json:"eventsDeleted"`
+	SessionsDeleted int64 `json:"sessionsDeleted"`
+	TokensDeleted   int64 `json:"tokensDeleted"`
+}
+
+// PurgeWebsite permanently deletes a website that is currently in the recycle
+// bin, its events, sessions, share links and website-scoped API tokens in one
+// transaction. Callers may follow with ReclaimSpace to shrink the database file.
+// Live websites are not purged: soft-delete first so a direct call cannot
+// cascade unexpectedly.
+func (s *Store) PurgeWebsite(ctx context.Context, id string) (PurgeResult, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return PurgeResult{}, fmt.Errorf("store: purge website: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM website WHERE id = ? AND deleted_at IS NOT NULL`, id,
+	).Scan(&exists); err != nil {
+		return PurgeResult{}, fmt.Errorf("store: purge website check: %w", err)
+	}
+	if exists == 0 {
+		return PurgeResult{}, fmt.Errorf("%w: website %s", ErrNotFound, id)
+	}
+
+	var result PurgeResult
+	rowCount := func(query string, dst *int64) error {
+		return tx.QueryRowContext(ctx, query, id).Scan(dst)
+	}
+	if err := rowCount(`SELECT COUNT(*) FROM event WHERE website_id = ?`, &result.EventsDeleted); err != nil {
+		return PurgeResult{}, fmt.Errorf("store: purge website count events: %w", err)
+	}
+	if err := rowCount(`SELECT COUNT(*) FROM session WHERE website_id = ?`, &result.SessionsDeleted); err != nil {
+		return PurgeResult{}, fmt.Errorf("store: purge website count sessions: %w", err)
+	}
+	if err := rowCount(`SELECT COUNT(*) FROM api_token WHERE website_id = ?`, &result.TokensDeleted); err != nil {
+		return PurgeResult{}, fmt.Errorf("store: purge website count tokens: %w", err)
+	}
+
+	for _, stmt := range []string{
+		`DELETE FROM api_token WHERE website_id = ?`,
+		`DELETE FROM event WHERE website_id = ?`,
+		`DELETE FROM session WHERE website_id = ?`,
+		`DELETE FROM share_link WHERE website_id = ?`,
+		`DELETE FROM website WHERE id = ? AND deleted_at IS NOT NULL`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, id); err != nil {
+			return PurgeResult{}, fmt.Errorf("store: purge website: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return PurgeResult{}, fmt.Errorf("store: purge website commit: %w", err)
+	}
+	return result, nil
+}
+
 // UpdateWebsite applies the non-nil fields and returns the updated website.
 func (s *Store) UpdateWebsite(ctx context.Context, id string, in WebsiteUpdate) (*Website, error) {
 	w, err := s.getWebsite(ctx, s.w, id)

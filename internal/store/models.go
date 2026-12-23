@@ -35,7 +35,7 @@ type Website struct {
 	Timezone  string `json:"timezone"`
 	CreatedAt int64  `json:"createdAt"`
 	UpdatedAt int64  `json:"updatedAt"`
-	DeletedAt *int64 `json:"-"`
+	DeletedAt *int64 `json:"deletedAt,omitempty"`
 }
 
 // WebsiteUpdate carries optional fields for a partial update.
@@ -48,12 +48,13 @@ type WebsiteUpdate struct {
 // User is a dashboard account. Trickle ships with a single admin by default,
 // but the role column leaves room for more.
 type User struct {
-	ID           string `json:"id"`
-	Username     string `json:"username"`
-	PasswordHash string `json:"-"`
-	Role         string `json:"role"`
-	CreatedAt    int64  `json:"createdAt"`
-	UpdatedAt    int64  `json:"updatedAt"`
+	ID                 string `json:"id"`
+	Username           string `json:"username"`
+	PasswordHash       string `json:"-"`
+	Role               string `json:"role"`
+	MustChangePassword bool   `json:"mustChangePassword"`
+	CreatedAt          int64  `json:"createdAt"`
+	UpdatedAt          int64  `json:"updatedAt"`
 }
 
 // AuthSession is a server-side dashboard login session. The signed cookie
@@ -113,6 +114,9 @@ type Event struct {
 	CLS            *float64 `json:"cls"`
 	FCP            *float64 `json:"fcp"`
 	TTFB           *float64 `json:"ttfb"`
+	// SourceKey is non-empty only for events created by an external import; it
+	// makes repeated imports idempotent and is never exposed by the API.
+	SourceKey string `json:"-"`
 }
 
 // NewID returns a random RFC 4122 version 4 UUID. Website IDs are exposed in
