@@ -437,7 +437,8 @@ corrupt database, and a schema newer than the binary are failures.
 - Timestamps are UTC Unix seconds in SQLite; the dashboard displays them in the
   website's IANA timezone. Range presets such as Today/This month, the custom
   date picker, chart buckets, and export range labels all use that timezone
-  instead of the browser's timezone.
+  instead of the browser's timezone. The exception is `share_link.expires_at`,
+  which is stored in Unix milliseconds to match the share API contract.
 - Deleting a website is a soft delete: it disappears from the dashboard and API,
   but its rows remain in the database. Soft-deleted website rows are not purged
   automatically; their events and sessions age out under the same retention
@@ -473,6 +474,35 @@ corrupt database, and a schema newer than the binary are failures.
   network block device that does not provide shared-memory semantics.
 - Run exactly one Trickle process per database. Multiple writers are not
   supported.
+
+## Read-only share links
+
+Share links (`/api/websites/{id}/shares`, public `/api/public/share/{token}`
+routes) are a read-only projection of one website's aggregate analytics.
+
+- **Scope and data boundary.** Public share endpoints return only aggregate
+  stats, time-series buckets and grouped metric values. They never expose
+  event or session detail, custom event properties, visitor/session IDs, IP
+  clues or CSV export, and none of the admin detail endpoints exist under the
+  public prefix. Saved filters are validated at creation and enforced
+  server-side on every query; callers cannot pass their own filters to widen
+  the scope. A password grant is bound to one share and lasts one hour.
+- **Secrets.** The token is `trickle_sh_` + 32 random bytes; only its SHA-256
+  hash is stored. The full URL is returned once on create/rotate and is never
+  retrievable again. Password hashes use the same PBKDF2-SHA256 scheme as the
+  admin account. Rotating replaces the token hash, so the old URL stops
+  resolving immediately, and the list UI shows only a display prefix.
+- **Revocation and expiry.** Revocation and expiry are checked on every public
+  request without a response cache, so both take effect immediately (`410`).
+  Revoked and expired rows remain in the share list for auditing until the
+  website is physically deleted (the foreign key cascades). There is no
+  automatic purge job for old share rows. `last_used_at` is recorded on
+  successful access with at most one write per link per minute.
+- **Transport.** Public share requests use no dashboard cookie; links contain
+  the bearer token, so serve Trickle over HTTPS and avoid logging full URLs at
+  the reverse proxy. Behind a TLS-terminating proxy, set
+  `TRICKLE_COOKIE_SECURE=true` and forward `X-Forwarded-Proto` so generated
+  share URLs use `https`.
 
 ## Logging
 

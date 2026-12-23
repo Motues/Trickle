@@ -1173,7 +1173,153 @@ Bearer` for scripts, serve Trickle over HTTPS, and rotate or revoke the token
 if a badge URL leaks. Each token stores only its hash, so a leaked database
 does not expose usable tokens.
 
-## 6. Caching and performance
+## 6. Read-only share links
+
+Share links expose a public, read-only aggregate dashboard for one website.
+They never require the dashboard cookie, never expose event or session detail,
+custom event properties, visitor identifiers or CSV export, and enforce the
+creator's filters on the server for every query.
+
+### 6.1 Management endpoints
+
+All management endpoints require a signed-in dashboard session and the
+`X-Trickle-Client: dashboard` header (plus a matching `Origin` when present).
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/websites/{id}/shares` | List share links (`{"data":[...]}`) |
+| POST | `/api/websites/{id}/shares` | Create a share link; returns the URL once |
+| POST | `/api/websites/{id}/shares/{shareId}/rotate` | Replace the token; old URL fails immediately |
+| DELETE | `/api/websites/{id}/shares/{shareId}` | Revoke the link (`204`, idempotent) |
+
+Share object:
+
+```json
+{
+  "id": "...",
+  "name": "Weekly report",
+  "prefix": "trickle_sh_AbCdEf12",
+  "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "expiresAt": 1736586400000,
+  "hasPassword": true,
+  "createdAt": 1736500000000,
+  "lastUsedAt": null,
+  "revokedAt": null
+}
+```
+
+`createdAt`, `expiresAt`, `lastUsedAt` and `revokedAt` are Unix
+milliseconds; `expiresAt`, `lastUsedAt` and `revokedAt` are `null` when
+absent. The token, its hash and the password hash are never returned by the
+list endpoint. `prefix` is a display-only token prefix. Tokens are
+`trickle_sh_` followed by 32 random bytes encoded as base64url; only the
+SHA-256 hex hash is stored.
+
+Create request:
+
+```json
+{
+  "name": "Weekly report",
+  "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "expiresAt": 1736586400000,
+  "password": "at-least-8-bytes"
+}
+```
+
+- `name`: required, trimmed, at most 100 bytes.
+- `filters`: optional array of up to 10 `field:op:value` strings using the
+  same fields and operators as §3. They are validated by the analytics parser
+  and stored canonically; every public query ANDs them in.
+- `expiresAt`: optional Unix milliseconds, strictly in the future (stored as
+  Unix milliseconds).
+- `password`: optional; 8 to 1024 bytes (the dashboard password policy).
+  Stored as a PBKDF2-SHA256 hash. Empty or omitted means no password.
+- Response: `201` with the share object plus one-time `token` and `link`
+  (`http(s)://<host>/#/share/<token>`). The plaintext token and full URL are
+  returned only here and from rotate; they cannot be retrieved again.
+- Errors: `400` for validation (empty/too-long name, invalid filter, more than
+  10 filters, expiry not in the future, password too short/long, invalid
+  body), `401` without a dashboard session, `403` without the client header,
+  `404` for an unknown or soft-deleted website, or a share belonging to
+  another website.
+- Rotate returns `200` with the updated share object plus a fresh one-time
+  `token` and `link`; the old URL stops resolving immediately. Rotating a
+  revoked or expired share returns `409`; an unknown share returns `404`.
+- Revoke returns `204` even when the share was already revoked; later public
+  requests get `410`. Revoking an unknown share returns `404`.
+
+### 6.2 Public endpoints
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/public/share/{token}` | link (+ grant if password) | Minimal metadata |
+| POST | `/api/public/share/{token}/unlock` | link | Exchange password for a grant |
+| GET | `/api/public/share/{token}/stats` | link (+ grant if password) | Headline totals |
+| GET | `/api/public/share/{token}/pageviews` | link (+ grant if password) | Time series |
+| GET | `/api/public/share/{token}/metrics` | link (+ grant if password) | Aggregate breakdown |
+
+These routes are unauthenticated and never use the dashboard session. Only
+`POST .../unlock` is exempt from the CSRF client header; every other non-GET
+path keeps the normal CSRF rules. None of `/events`, `/sessions`, `/export`,
+`/realtime`, `/reset` or any write operation exists under the public prefix.
+
+Link state and errors:
+
+- Missing, malformed or unknown token, or a share whose website was
+  soft-deleted: `404` with code `share_not_found`.
+- Revoked link: `410` code `share_revoked`. Expired link: `410` code
+  `share_expired`. Both are checked on every request (public responses are
+  not cached), so they take effect immediately.
+- Password-protected link without a valid grant: `401` code
+  `password_required` from every public endpoint, including metadata; no
+  statistics are returned.
+- Every public response sets `Cache-Control: no-store`.
+
+Metadata response; it never contains the token/hash or admin fields:
+
+```json
+{
+  "websiteName": "Example",
+  "timezone": "Asia/Shanghai",
+  "filters": ["path:eq:/pricing"],
+  "hasPassword": true,
+  "expiresAt": 1736586400000
+}
+```
+
+Password flow:
+
+1. `POST /api/public/share/{token}/unlock` with `{"password":"..."}`.
+2. Success: `200` `{"grant":"sg1....","expiresAt":1736503600000}` (Unix
+   milliseconds, one hour). Send the grant on every following public request
+   as `X-Trickle-Share-Grant: <grant>`. Grants are HMAC-SHA256 signed with the
+   server secret, bound to one share ID, and expire after one hour (or when the
+   link is revoked or expired); a grant is not accepted for another share.
+3. Wrong password: `401` code `invalid_password`. Empty password: `400`.
+   Unlocking a link without a password: `400` code `password_not_required`.
+4. Failed unlocks are throttled per client IP like dashboard logins: after 5
+   failures that IP receives `429` with `Retry-After` and is blocked for 15
+   minutes (using a limiter separate from dashboard login).
+
+Public analytics query parameters: `startAt`/`endAt` (Unix milliseconds;
+default the last 24 hours; `endAt > startAt`; range at most 5 years),
+`unit` (`hour`, `day`, `week` or `month`), `compare=prev`, and `search`
+(at most 200 characters). The share's saved filters are always ANDed in; a
+caller-supplied `filter` parameter is rejected with `400` (`filter is fixed
+by the share link`) so the scope cannot be widened. `compare` only accepts
+`prev`. Buckets use the website timezone.
+
+Responses use the same aggregate shapes as §3.1–§3.3. Public `metrics`
+accepts only aggregate metric types (`path`, `entry`, `exit`, `referrer`,
+`channel`, `country`, `region`, `city`, `browser`, `os`, `device`,
+`screen`, `language`, `hostname`, `event`, `tag` and `utm_*`), with
+`limit` 1–100 and `offset >= 0`; unknown types or out-of-range paging return
+`400`. Responses contain aggregate values, counts and visitors only — no
+event/session rows, `sessionId`, `props`, IP data or export. Successful
+public access records `last_used_at` on the link (at most one write per link
+per minute; the first use is always recorded).
+
+## 7. Caching and performance
 
 - Successful `stats`, `pageviews`, `metrics`, and `vitals` responses are cached
   in memory for **30 seconds**. The key is the full path plus query string.

@@ -1082,7 +1082,136 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 `Authorization: Bearer`，Trickle 应部署在 HTTPS 之后；徽章 URL 泄露时应轮换或撤销
 对应令牌。每个令牌只保存哈希，因此数据库泄露也不会直接暴露可用令牌。
 
-## 6. 缓存与性能
+## 6. 只读分享链接
+
+分享链接为单个站点提供公开、只读的聚合仪表盘。它不需要管理端会话，不返回事件或
+会话明细、自定义事件属性、访客标识或 CSV 导出，并在服务端对每次查询强制执行创建者
+保存的筛选条件。
+
+### 6.1 管理端点
+
+所有管理端点都需要已登录的管理端会话和 `X-Trickle-Client: dashboard` 请求头
+（带 `Origin` 时还需同源）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/websites/{id}/shares` | 列出分享链接（`{"data":[...]}`） |
+| POST | `/api/websites/{id}/shares` | 创建分享链接；一次性返回完整链接 |
+| POST | `/api/websites/{id}/shares/{shareId}/rotate` | 轮换令牌；旧链接立即失效 |
+| DELETE | `/api/websites/{id}/shares/{shareId}` | 撤销链接（`204`，幂等） |
+
+分享对象：
+
+```json
+{
+  "id": "...",
+  "name": "Weekly report",
+  "prefix": "trickle_sh_AbCdEf12",
+  "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "expiresAt": 1736586400000,
+  "hasPassword": true,
+  "createdAt": 1736500000000,
+  "lastUsedAt": null,
+  "revokedAt": null
+}
+```
+
+`createdAt`、`expiresAt`、`lastUsedAt`、`revokedAt` 均为 Unix 毫秒；
+`expiresAt`、`lastUsedAt`、`revokedAt` 缺省时为 `null`。列表接口绝不返回令牌、
+令牌哈希或密码哈希；`prefix` 仅用于展示。令牌格式为 `trickle_sh_` + 32 字节随机数
+的 base64url 编码，数据库只保存其 SHA-256 十六进制哈希。
+
+创建请求：
+
+```json
+{
+  "name": "Weekly report",
+  "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "expiresAt": 1736586400000,
+  "password": "at-least-8-bytes"
+}
+```
+
+- `name`：必填，去除首尾空白，最长 100 字节。
+- `filters`：可选，最多 10 条 `field:op:value`，字段与操作符同 §3。由分析解析器
+  校验后按规范形式存储，并在每次公开查询中以 AND 强制应用。
+- `expiresAt`：可选 Unix 毫秒，必须严格晚于当前时间（数据库以 Unix 毫秒保存）。
+- `password`：可选，8–1024 字节（与改密规则一致），以 PBKDF2-SHA256 哈希保存；留空
+  或省略表示无密码。
+- 响应：`201`，返回分享对象以及一次性的 `token` 与 `link`
+  （`http(s)://<host>/#/share/<token>`）。明文令牌和完整 URL 仅在创建和轮换响应中
+  出现一次，之后无法再次获取。
+- 错误：校验失败（名称为空/过长、非法筛选、筛选超过 10 条、过期时间不在未来、密码
+  过短/过长、请求体非法）返回 `400`；未登录返回 `401`；缺少客户端头返回
+  `403`；站点不存在、已软删除或分享属于其他站点返回 `404`。
+- 轮换返回 `200`、更新后的分享对象和新的 `token`/`link`，旧链接立即无法解析；
+  轮换已撤销或已过期的分享返回 `409`；分享不存在返回 `404`。
+- 撤销返回 `204`（已撤销时同样幂等成功），之后公开请求返回 `410`；撤销不存在的
+  分享返回 `404`。
+
+### 6.2 公开端点
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| GET | `/api/public/share/{token}` | 链接（有密码时需 grant） | 最小元数据 |
+| POST | `/api/public/share/{token}/unlock` | 链接 | 用密码换取 grant |
+| GET | `/api/public/share/{token}/stats` | 链接（有密码时需 grant） | 汇总指标 |
+| GET | `/api/public/share/{token}/pageviews` | 链接（有密码时需 grant） | 时间序列 |
+| GET | `/api/public/share/{token}/metrics` | 链接（有密码时需 grant） | 聚合维度 |
+
+这些路由无需登录，也不读取管理端会话。只有 `POST .../unlock` 豁免 CSRF 客户端头，
+其它非 GET 路径仍按常规 CSRF 规则校验。公开前缀下不存在 `/events`、`/sessions`、
+`/export`、`/realtime`、`/reset` 或任何写操作。
+
+链接状态与错误：
+
+- 令牌缺失、格式错误、未知，或分享所属站点已软删除：`404`，错误码
+  `share_not_found`。
+- 已撤销：`410`，错误码 `share_revoked`；已过期：`410`，错误码
+  `share_expired`。每次请求都重新检查状态（公开响应不缓存），因此立即生效。
+- 受密码保护但未携带有效 grant：所有公开端点（包括元数据）都返回 `401`，错误码
+  `password_required`，不会泄露任何统计。
+- 所有公开响应均带 `Cache-Control: no-store`。
+
+元数据响应（不含令牌/哈希或管理字段）：
+
+```json
+{
+  "websiteName": "Example",
+  "timezone": "Asia/Shanghai",
+  "filters": ["path:eq:/pricing"],
+  "hasPassword": true,
+  "expiresAt": 1736586400000
+}
+```
+
+密码流程：
+
+1. `POST /api/public/share/{token}/unlock`，请求体 `{"password":"..."}`。
+2. 成功返回 `200`：`{"grant":"sg1....","expiresAt":1736503600000}`（Unix 毫秒，
+   有效期 1 小时）。后续公开请求需携带请求头 `X-Trickle-Share-Grant: <grant>`。
+   grant 使用服务端密钥做 HMAC-SHA256 签名，绑定单个分享 ID，1 小时后失效（或链接
+   撤销/过期时一并失效），不能用于其他分享。
+3. 密码错误返回 `401` 错误码 `invalid_password`；空密码返回 `400`；对无密码链接
+   调用解锁返回 `400` 错误码 `password_not_required`。
+4. 解锁失败按客户端 IP 限流（与登录同类的独立限流器）：同一 IP 连续失败 5 次后
+   被封锁 15 分钟，期间返回 `429` 和 `Retry-After`。
+
+公开分析查询参数：`startAt`/`endAt`（Unix 毫秒，默认最近 24 小时，要求
+`endAt > startAt`，范围最多 5 年）、`unit`（`hour`/`day`/`week`/`month`）、
+`compare=prev`、`search`（最多 200 个字符）。分享保存的筛选条件始终以 AND 生效；
+调用方传入的 `filter` 参数会被直接拒绝（`400`，`filter is fixed by the share
+link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时区计算。
+
+响应结构与 §3.1–§3.3 的聚合结构一致。公开 `metrics` 只接受聚合维度类型
+（`path`、`entry`、`exit`、`referrer`、`channel`、`country`、`region`、
+`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、
+`event`、`tag` 以及 `utm_*`），`limit` 范围 1–100，`offset >= 0`；
+未知类型或越界分页返回 `400`。响应只包含聚合值、计数与访客数，不包含事件/会话
+明细、`sessionId`、`props`、IP 信息或导出。成功公开访问会更新链接的
+`last_used_at`（每个链接每分钟最多写入一次；首次使用必定记录）。
+
+## 7. 缓存与性能
 
 - `stats` / `pageviews` / `metrics` / `vitals` 的 200 响应在内存中缓存 **30 秒**，
   key 为完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动
