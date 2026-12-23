@@ -1,6 +1,7 @@
 /** Locale-aware formatting helpers. */
 
 import { localeTag } from '../i18n'
+import { zonedParts } from './timezone'
 
 const numberFormatters = new Map<string, Intl.NumberFormat>()
 const compactFormatters = new Map<string, Intl.NumberFormat>()
@@ -105,66 +106,20 @@ interface DateParts {
   second: string
 }
 
-const formatterCache = new Map<string, Intl.DateTimeFormat>()
-
-function formatterFor(timeZone: string): Intl.DateTimeFormat {
-  const cached = formatterCache.get(timeZone)
-  if (cached) return cached
-  const options: Intl.DateTimeFormatOptions = {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }
-  let formatter: Intl.DateTimeFormat
-  try {
-    formatter = new Intl.DateTimeFormat('en-US', { ...options, timeZone })
-  } catch {
-    // Invalid / missing IANA zone: fall back to the browser's zone so the UI
-    // still renders instead of throwing inside a computed property.
-    formatter = new Intl.DateTimeFormat('en-US', options)
-  }
-  formatterCache.set(timeZone, formatter)
-  return formatter
+function pad(value: number, width = 2): string {
+  return String(value).padStart(width, '0')
 }
 
 function partsOf(milliseconds: number, timeZone: string): DateParts {
-  const result: DateParts = {
-    year: '1970',
-    month: '01',
-    day: '01',
-    hour: '00',
-    minute: '00',
-    second: '00',
+  const parts = zonedParts(milliseconds, timeZone)
+  return {
+    year: String(parts.year),
+    month: pad(parts.month),
+    day: pad(parts.day),
+    hour: pad(parts.hour),
+    minute: pad(parts.minute),
+    second: pad(parts.second),
   }
-  for (const part of formatterFor(timeZone).formatToParts(milliseconds)) {
-    switch (part.type) {
-      case 'year':
-        result.year = part.value
-        break
-      case 'month':
-        result.month = part.value
-        break
-      case 'day':
-        result.day = part.value
-        break
-      case 'hour':
-        result.hour = part.value
-        break
-      case 'minute':
-        result.minute = part.value
-        break
-      case 'second':
-        result.second = part.value
-        break
-      default:
-        break
-    }
-  }
-  return result
 }
 
 /** "2026-12-11 12:30:45" in the site timezone. */
@@ -200,6 +155,11 @@ export function formatDateTimeMinute(milliseconds: number, timeZone: string): st
   if (!Number.isFinite(milliseconds)) return '—'
   const p = partsOf(milliseconds, timeZone)
   return `${p.month}-${p.day} ${p.hour}:${p.minute}`
+}
+
+/** "12-11 12:30 – 12-12 12:30" — shared picker and export range label. */
+export function formatRangeLabel(startAt: number, endAt: number, timeZone: string): string {
+  return `${formatDateTimeMinute(startAt, timeZone)} – ${formatDateTimeMinute(endAt, timeZone)}`
 }
 
 /** Axis label for a series bucket. `long` includes the date for hour buckets. */

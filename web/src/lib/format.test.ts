@@ -12,6 +12,7 @@ import {
   formatDuration,
   formatEventTime,
   formatNumber,
+  formatRangeLabel,
   formatRatio,
   formatTime,
 } from './format'
@@ -194,6 +195,23 @@ describe('timezone-aware date formatting', () => {
   it('formats event timestamps from unix seconds', () => {
     expect(formatEventTime(winter / 1000, 'Asia/Shanghai')).toBe('12-11 12:30:45')
     expect(formatEventTime(summer / 1000, 'America/New_York')).toBe('07-11 00:30:45')
+  })
+
+  it('formats the shared picker/export range label in the site timezone', () => {
+    // 2026-12-12 16:05 UTC is Dec 13 00:05 in Shanghai and Dec 12 11:05 in
+    // New York; the same helper feeds the range picker and export label.
+    const startAt = Date.UTC(2026, 11, 12, 16, 5)
+    const endAt = Date.UTC(2026, 11, 13, 15, 30)
+
+    expect(formatRangeLabel(startAt, endAt, 'Asia/Shanghai')).toBe('12-13 00:05 – 12-13 23:30')
+    expect(formatRangeLabel(startAt, endAt, 'America/New_York')).toBe('12-12 11:05 – 12-13 10:30')
+    expect(formatRangeLabel(startAt, endAt, 'Asia/Shanghai')).toBe(
+      `${formatDateTimeMinute(startAt, 'Asia/Shanghai')} – ${formatDateTimeMinute(
+        endAt,
+        'Asia/Shanghai',
+      )}`,
+    )
+    expect(formatRangeLabel(Number.NaN, endAt, 'UTC')).toBe('— – 12-13 15:30')
   })
 
   it('returns an em dash for non-finite milliseconds', () => {

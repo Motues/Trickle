@@ -364,7 +364,9 @@ docker compose exec trickle trickle -version
 
 - Schema migrations run automatically at startup. Back up before upgrading.
 - Timestamps are UTC Unix seconds in SQLite; the dashboard displays them in the
-  website's IANA timezone.
+  website's IANA timezone. Range presets such as Today/This month, the custom
+  date picker, chart buckets, and export range labels all use that timezone
+  instead of the browser's timezone.
 - Deleting a website is a soft delete: it disappears from the dashboard and API,
   but its rows remain in the database. There is no automatic purge job in this
   release.

@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import type { MessageKey } from '../i18n'
 import { t } from '../i18n'
+import { startOfZonedDay, startOfZonedMonth } from './timezone'
 
 export type RangePreset = 'today' | '24h' | '7d' | '30d' | 'month' | 'custom'
 
@@ -50,37 +51,47 @@ const state = reactive<RangeState>({
 /** Bumped by `refreshRange()`; the computed below reads it for invalidation. */
 const nowTick = ref(Date.now())
 
-function startOfDay(milliseconds: number): number {
-  const date = new Date(milliseconds)
-  date.setHours(0, 0, 0, 0)
-  return date.getTime()
-}
+/**
+ * IANA zone used for calendar boundaries ("今日"/"本月"). Site pages sync it
+ * from `useSite().timezone`; the default only covers callers before a site is
+ * resolved.
+ */
+const activeTimezone = ref('UTC')
 
-function startOfMonth(milliseconds: number): number {
-  const date = new Date(milliseconds)
-  date.setDate(1)
-  date.setHours(0, 0, 0, 0)
-  return date.getTime()
+/** The site timezone currently driving calendar-based presets. */
+export const rangeTimezone = computed(() => activeTimezone.value)
+
+/**
+ * Points the shared range at the active site's IANA timezone. Relative presets
+ * re-anchor on the current clock; absolute custom ranges keep their instants.
+ */
+export function setRangeTimezone(timezone: string): void {
+  const next = timezone.trim() || 'UTC'
+  if (next === activeTimezone.value) return
+  activeTimezone.value = next
+  nowTick.value = Date.now()
 }
 
 /**
- * The active range in unix milliseconds. "今日" uses the browser's local
- * midnight (the backend buckets by site timezone, so no conversion is needed).
+ * The active range in unix milliseconds. "今日" and "本月" use the site
+ * timezone's local midnight and month start, matching the chart and table
+ * labels; the backend receives plain UTC millisecond boundaries.
  *
  * `now` is re-read on every recomputation so switching presets after the page
  * has been open for a while still anchors on the real current time.
  */
 export const currentRange = computed<ResolvedRange>(() => {
   const now = Math.max(nowTick.value, Date.now())
+  const timezone = activeTimezone.value
   switch (state.preset) {
     case 'today':
-      return { startAt: startOfDay(now), endAt: now, preset: state.preset }
+      return { startAt: startOfZonedDay(now, timezone), endAt: now, preset: state.preset }
     case '7d':
       return { startAt: now - 7 * DAY, endAt: now, preset: state.preset }
     case '30d':
       return { startAt: now - 30 * DAY, endAt: now, preset: state.preset }
     case 'month':
-      return { startAt: startOfMonth(now), endAt: now, preset: state.preset }
+      return { startAt: startOfZonedMonth(now, timezone), endAt: now, preset: state.preset }
     case 'custom':
       return { startAt: state.customStartAt, endAt: state.customEndAt, preset: state.preset }
     case '24h':

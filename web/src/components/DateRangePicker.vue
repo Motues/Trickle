@@ -6,18 +6,19 @@ import {
   combineDayAndMinutes,
   dateFieldValue,
   dateKey,
-  dateTimeFieldValue,
   minutesOfDay,
   monthMatrix,
   monthTitle,
+  parseDateKey,
   parseTimeInput,
   shiftDay,
-  startOfDay,
   startOfMonth,
   timeFieldValue,
   weekdayLabels,
+  zonedCalendarDate,
+  zonedDateKey,
 } from '../lib/date-picker'
-import { formatDateTimeMinute } from '../lib/format'
+import { formatRangeLabel } from '../lib/format'
 import type { RangePreset } from '../lib/range'
 import {
   currentRange,
@@ -30,7 +31,7 @@ import {
 import { locale, localeTag, t } from '../i18n'
 import SelectMenu from './SelectMenu.vue'
 
-const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const props = defineProps<{ timezone: string }>()
 const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
 const popoverId = `range-calendar-${uid}`
 const narrowQuery =
@@ -45,44 +46,45 @@ const popoverStyle = ref<Record<string, string>>({})
 
 const draftStart = ref(customRange.value.startAt)
 const draftEnd = ref(customRange.value.endAt)
-const startTimeInput = ref(timeFieldValue(draftStart.value))
-const endTimeInput = ref(timeFieldValue(draftEnd.value))
+const startTimeInput = ref(timeFieldValue(draftStart.value, props.timezone))
+const endTimeInput = ref(timeFieldValue(draftEnd.value, props.timezone))
 const activeEndpoint = ref<'start' | 'end'>('start')
-const viewMonth = ref(startOfMonth(draftStart.value))
-const focusedKey = ref(dateKey(new Date(draftStart.value)))
+const viewMonth = ref(startOfMonth(draftStart.value, props.timezone))
+const focusedKey = ref(zonedDateKey(draftStart.value, props.timezone))
 const error = ref<string | null>(null)
 
-const summary = computed(
-  () =>
-    `${formatDateTimeMinute(currentRange.value.startAt, browserZone)} – ${formatDateTimeMinute(
-      currentRange.value.endAt,
-      browserZone,
-    )}`,
+const summary = computed(() =>
+  formatRangeLabel(currentRange.value.startAt, currentRange.value.endAt, props.timezone),
 )
 
-const rangeText = computed(
-  () =>
-    `${dateTimeFieldValue(customRange.value.startAt)} – ${dateTimeFieldValue(customRange.value.endAt)}`,
+const rangeText = computed(() =>
+  formatRangeLabel(customRange.value.startAt, customRange.value.endAt, props.timezone),
 )
 
 const visibleMonths = computed(() =>
   narrow.value ? [viewMonth.value] : [viewMonth.value, addMonths(viewMonth.value, 1)],
 )
-const monthGrids = computed(() => visibleMonths.value.map((month) => monthMatrix(month)))
-const startKey = computed(() => dateKey(new Date(draftStart.value)))
-const endKey = computed(() => dateKey(new Date(draftEnd.value)))
+const monthGrids = computed(() =>
+  visibleMonths.value.map((month) => monthMatrix(month, props.timezone)),
+)
+const startKey = computed(() => zonedDateKey(draftStart.value, props.timezone))
+const endKey = computed(() => zonedDateKey(draftEnd.value, props.timezone))
 const rangeTitle = computed(() => {
   const first = visibleMonths.value[0]
   if (visibleMonths.value.length === 1) return monthTitle(first)
   const second = visibleMonths.value[1]
-  if (first.getFullYear() === second.getFullYear()) {
+  if (first.getUTCFullYear() === second.getUTCFullYear()) {
     const tag = localeTag()
     try {
       const firstLabel = new Intl.DateTimeFormat(tag, {
         year: 'numeric',
         month: 'long',
+        timeZone: 'UTC',
       }).format(first)
-      const secondLabel = new Intl.DateTimeFormat(tag, { month: 'long' }).format(second)
+      const secondLabel = new Intl.DateTimeFormat(tag, {
+        month: 'long',
+        timeZone: 'UTC',
+      }).format(second)
       return `${firstLabel} – ${secondLabel}`
     } catch {
       return `${monthTitle(first)} – ${monthTitle(second)}`
@@ -92,8 +94,8 @@ const rangeTitle = computed(() => {
 })
 
 function syncTimeInputs(): void {
-  startTimeInput.value = timeFieldValue(draftStart.value)
-  endTimeInput.value = timeFieldValue(draftEnd.value)
+  startTimeInput.value = timeFieldValue(draftStart.value, props.timezone)
+  endTimeInput.value = timeFieldValue(draftEnd.value, props.timezone)
 }
 
 function syncDraft(startAt: number, endAt: number): void {
@@ -136,8 +138,8 @@ function updatePosition(): void {
 function openPicker(): void {
   syncDraft(customRange.value.startAt, customRange.value.endAt)
   activeEndpoint.value = 'start'
-  viewMonth.value = startOfMonth(draftStart.value)
-  focusedKey.value = dateKey(new Date(draftStart.value))
+  viewMonth.value = startOfMonth(draftStart.value, props.timezone)
+  focusedKey.value = zonedDateKey(draftStart.value, props.timezone)
   error.value = null
   updatePosition()
   open.value = true
@@ -183,14 +185,17 @@ function commitTime(endpoint: 'start' | 'end'): boolean {
     return false
   }
 
-  const base = new Date(endpoint === 'start' ? draftStart.value : draftEnd.value)
-  const next = combineDayAndMinutes(base, minutes)
+  const base = zonedCalendarDate(
+    endpoint === 'start' ? draftStart.value : draftEnd.value,
+    props.timezone,
+  )
+  const next = combineDayAndMinutes(base, minutes, props.timezone)
   if (endpoint === 'start') {
     draftStart.value = next
-    startTimeInput.value = timeFieldValue(next)
+    startTimeInput.value = timeFieldValue(next, props.timezone)
   } else {
     draftEnd.value = next
-    endTimeInput.value = timeFieldValue(next)
+    endTimeInput.value = timeFieldValue(next, props.timezone)
   }
   error.value = null
   return true
@@ -199,20 +204,21 @@ function commitTime(endpoint: 'start' | 'end'): boolean {
 function activeMinutes(endpoint: 'start' | 'end'): number {
   const raw = endpoint === 'start' ? startTimeInput.value : endTimeInput.value
   return (
-    parseTimeInput(raw) ?? minutesOfDay(endpoint === 'start' ? draftStart.value : draftEnd.value)
+    parseTimeInput(raw) ??
+    minutesOfDay(endpoint === 'start' ? draftStart.value : draftEnd.value, props.timezone)
   )
 }
 
 function selectDay(day: Date): void {
   const endpoint = activeEndpoint.value
-  const value = combineDayAndMinutes(day, activeMinutes(endpoint))
+  const value = combineDayAndMinutes(day, activeMinutes(endpoint), props.timezone)
   if (endpoint === 'start') {
     draftStart.value = value
-    startTimeInput.value = timeFieldValue(value)
+    startTimeInput.value = timeFieldValue(value, props.timezone)
     activeEndpoint.value = 'end'
   } else {
     draftEnd.value = value
-    endTimeInput.value = timeFieldValue(value)
+    endTimeInput.value = timeFieldValue(value, props.timezone)
     activeEndpoint.value = 'start'
   }
   focusedKey.value = dateKey(day)
@@ -223,28 +229,29 @@ function selectDay(day: Date): void {
 function setEndNow(): void {
   const now = Date.now()
   draftEnd.value = now
-  endTimeInput.value = timeFieldValue(now)
+  endTimeInput.value = timeFieldValue(now, props.timezone)
   activeEndpoint.value = 'end'
-  focusedKey.value = dateKey(new Date(now))
-  ensureVisible(new Date(now))
+  focusedKey.value = zonedDateKey(now, props.timezone)
+  ensureVisible(zonedCalendarDate(now, props.timezone))
   error.value = null
 }
 
 function ensureVisible(date: Date): void {
-  const index = date.getFullYear() * 12 + date.getMonth()
-  const firstIndex = viewMonth.value.getFullYear() * 12 + viewMonth.value.getMonth()
+  const month = addMonths(date, 0)
+  const index = month.getUTCFullYear() * 12 + month.getUTCMonth()
+  const firstIndex = viewMonth.value.getUTCFullYear() * 12 + viewMonth.value.getUTCMonth()
   const lastIndex = firstIndex + visibleMonths.value.length - 1
   if (index < firstIndex) {
-    viewMonth.value = startOfMonth(date.getTime())
+    viewMonth.value = month
   } else if (index > lastIndex) {
-    viewMonth.value = addMonths(startOfMonth(date.getTime()), -(visibleMonths.value.length - 1))
+    viewMonth.value = addMonths(month, -(visibleMonths.value.length - 1))
   }
 }
 
 function onNarrowChange(event: MediaQueryListEvent): void {
   narrow.value = event.matches
   if (event.matches) {
-    ensureVisible(new Date(`${focusedKey.value}T00:00:00`))
+    ensureVisible(parseDateKey(focusedKey.value))
   }
   void nextTick(() => {
     if (open.value) updatePosition()
@@ -266,7 +273,7 @@ function focusDate(date: Date): void {
 }
 
 function onDayKeydown(event: KeyboardEvent, day: Date): void {
-  const mondayOffset = (day.getDay() + 6) % 7
+  const mondayOffset = (day.getUTCDay() + 6) % 7
   let target: Date
 
   switch (event.key) {
@@ -309,8 +316,7 @@ function onDayKeydown(event: KeyboardEvent, day: Date): void {
 
 function inRange(cellKey: string): boolean {
   if (draftEnd.value <= draftStart.value) return false
-  const milliseconds = new Date(`${cellKey}T00:00:00`).getTime()
-  return milliseconds > startOfDay(draftStart.value) && milliseconds < startOfDay(draftEnd.value)
+  return cellKey > startKey.value && cellKey < endKey.value
 }
 
 function dayLabel(day: Date): string {
@@ -321,14 +327,15 @@ function dayLabel(day: Date): string {
       year: 'numeric',
       month: 'long',
       day: 'numeric',
+      timeZone: 'UTC',
     }).format(day)
   } catch {
-    dayText = dateFieldValue(day.getTime())
+    dayText = dateKey(day)
   }
   const parts = [dayText]
   if (key === startKey.value) parts.push(t('dateRange.start'))
   if (key === endKey.value) parts.push(t('dateRange.end'))
-  if (key === dateKey(new Date())) parts.push(t('dateRange.today'))
+  if (key === zonedDateKey(Date.now(), props.timezone)) parts.push(t('dateRange.today'))
   return parts.join(locale.value === 'en' ? ', ' : '，')
 }
 
@@ -364,6 +371,20 @@ function onPopoverKeydown(event: KeyboardEvent): void {
 watch(customRange, (value) => {
   if (!open.value) syncDraft(value.startAt, value.endAt)
 })
+
+watch(
+  () => props.timezone,
+  () => {
+    error.value = null
+    if (!open.value) {
+      syncDraft(customRange.value.startAt, customRange.value.endAt)
+      return
+    }
+    syncTimeInputs()
+    viewMonth.value = startOfMonth(draftStart.value, props.timezone)
+    focusedKey.value = zonedDateKey(draftStart.value, props.timezone)
+  },
+)
 
 watch(
   open,
@@ -557,7 +578,9 @@ onBeforeUnmount(() => {
               <div class="calendar-endpoint" :class="{ 'is-active': activeEndpoint === 'start' }">
                 <button type="button" class="calendar-endpoint-main" @click="setActive('start')">
                   <span class="calendar-endpoint-label">{{ t('dateRange.start') }}</span>
-                  <span class="calendar-endpoint-date num">{{ dateFieldValue(draftStart) }}</span>
+                  <span class="calendar-endpoint-date num">{{
+                    dateFieldValue(draftStart, timezone)
+                  }}</span>
                 </button>
                 <label class="calendar-time-field">
                   <span class="sr-only">{{ t('dateRange.startLabel') }}</span>
@@ -578,7 +601,9 @@ onBeforeUnmount(() => {
               <div class="calendar-endpoint" :class="{ 'is-active': activeEndpoint === 'end' }">
                 <button type="button" class="calendar-endpoint-main" @click="setActive('end')">
                   <span class="calendar-endpoint-label">{{ t('dateRange.end') }}</span>
-                  <span class="calendar-endpoint-date num">{{ dateFieldValue(draftEnd) }}</span>
+                  <span class="calendar-endpoint-date num">{{
+                    dateFieldValue(draftEnd, timezone)
+                  }}</span>
                 </button>
                 <label class="calendar-time-field">
                   <span class="sr-only">{{ t('dateRange.endLabel') }}</span>
@@ -600,7 +625,7 @@ onBeforeUnmount(() => {
             <div class="calendar-months">
               <section
                 v-for="(month, index) in visibleMonths"
-                :key="month.getFullYear() * 12 + month.getMonth()"
+                :key="month.getUTCFullYear() * 12 + month.getUTCMonth()"
                 class="calendar-month"
                 :class="{ 'calendar-month--secondary': index === 1 }"
               >
@@ -649,7 +674,7 @@ onBeforeUnmount(() => {
               </button>
               <p v-if="error" class="calendar-error" role="alert">{{ error }}</p>
               <p v-else class="calendar-hint">
-                {{ t('dateRange.browserZone', { zone: browserZone }) }}
+                {{ t('dateRange.timezone', { zone: timezone }) }}
               </p>
             </div>
             <div class="calendar-actions">

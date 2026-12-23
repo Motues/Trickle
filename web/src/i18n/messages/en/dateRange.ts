@@ -20,7 +20,7 @@ export const dateRangeEn = {
   'dateRange.endLabel': 'End time',
   'dateRange.setEndNow': 'Set the end time to now',
   'dateRange.now': 'Now',
-  'dateRange.browserZone': 'Times are shown in the browser time zone {zone}',
+  'dateRange.timezone': 'Times are calculated and shown in the site time zone {zone}',
   'dateRange.cancel': 'Cancel',
   'dateRange.apply': 'Apply',
   'dateRange.today': 'Today',

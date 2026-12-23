@@ -3,6 +3,7 @@ import type { ComputedRef } from 'vue'
 import type { Website } from '../api/types'
 import { useRoute } from '../router'
 import { websites } from '../stores/websites'
+import { setRangeTimezone } from './range'
 
 export interface SiteContext {
   id: ComputedRef<string>
@@ -30,6 +31,9 @@ export function useSite(): SiteContext {
   watch(id, (value) => {
     void websites.ensure(value)
   })
+  // Calendar presets ("今日"/"本月"), the custom picker, and the shared range
+  // picker must follow the site's IANA timezone, not the browser's.
+  watch(timezone, (value) => setRangeTimezone(value), { immediate: true })
 
   return { id, website, timezone, detailError }
 }

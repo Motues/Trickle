@@ -20,7 +20,7 @@ export const dateRangeZh = {
   'dateRange.endLabel': '结束时间',
   'dateRange.setEndNow': '将结束时间设为现在',
   'dateRange.now': '现在',
-  'dateRange.browserZone': '时间按浏览器时区 {zone} 显示',
+  'dateRange.timezone': '时间按站点时区 {zone} 计算与显示',
   'dateRange.cancel': '取消',
   'dateRange.apply': '应用',
   'dateRange.today': '今天',

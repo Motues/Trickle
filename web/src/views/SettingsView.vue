@@ -8,7 +8,7 @@ import SelectMenu from '../components/SelectMenu.vue'
 import { t } from '../i18n'
 import { copyText } from '../lib/clipboard'
 import { errorMessage } from '../lib/errors'
-import { formatDateTime, formatDateTimeMinute } from '../lib/format'
+import { formatDateTime, formatRangeLabel } from '../lib/format'
 import { timezones } from '../lib/nav'
 import { currentRange } from '../lib/range'
 import { toast } from '../lib/toast'
@@ -17,8 +17,6 @@ import { navigate } from '../router'
 import { websites } from '../stores/websites'
 
 const { id, website, timezone, detailError } = useSite()
-
-const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 const form = reactive({ name: '', domain: '', timezone: 'Asia/Shanghai' })
 const saving = ref(false)
@@ -120,10 +118,7 @@ const exportHref = computed(() => {
 
 const exportRangeLabel = computed(() => {
   const range = currentRange.value
-  return `${formatDateTimeMinute(range.startAt, browserZone)} – ${formatDateTimeMinute(
-    range.endAt,
-    browserZone,
-  )}`
+  return formatRangeLabel(range.startAt, range.endAt, timezone.value)
 })
 
 type DangerAction = 'reset' | 'delete'

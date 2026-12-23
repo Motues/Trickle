@@ -25,6 +25,7 @@ const currentId = computed(() => route.value.params.id ?? '')
 const currentSite = computed(() =>
   currentId.value ? (websites.find(currentId.value) ?? websites.get(currentId.value)) : undefined,
 )
+const siteTimezone = computed(() => currentSite.value?.timezone || 'UTC')
 const showRange = computed(() => usesDateRange(route.value.name) && currentId.value !== '')
 /** Routes that belong to a website, i.e. everything the "网站" tab covers. */
 const SITE_ROUTES: readonly RouteName[] = [
@@ -229,7 +230,7 @@ async function handleLogout(): Promise<void> {
             <span v-if="currentSite?.domain" class="site-domain">{{ currentSite.domain }}</span>
           </div>
           <div class="site-head-actions">
-            <DateRangePicker v-if="showRange" />
+            <DateRangePicker v-if="showRange" :timezone="siteTimezone" />
           </div>
         </header>
 
