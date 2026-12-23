@@ -240,6 +240,10 @@ func (s *Server) requireReadAuth(next http.Handler) http.Handler {
 		}
 
 		if user, err := s.currentUser(r); err == nil {
+			if user.MustChangePassword {
+				writeErrorCode(w, http.StatusForbidden, "password_change_required", "password change required")
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey{}, user)))
 			return
 		}

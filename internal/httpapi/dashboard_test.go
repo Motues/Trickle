@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -432,9 +433,10 @@ func TestAnalyticsEndpoints(t *testing.T) {
 		t.Fatalf("events = %d, body = %s", status, body)
 	}
 	var events struct {
-		Data  []store.Event `json:"data"`
-		Total int64         `json:"total"`
-		Page  int           `json:"page"`
+		Data       []store.Event `json:"data"`
+		Total      int64         `json:"total"`
+		Page       int           `json:"page"`
+		NextCursor string        `json:"nextCursor"`
 	}
 	if err := json.Unmarshal(body, &events); err != nil {
 		t.Fatalf("decode events: %v", err)
@@ -444,6 +446,24 @@ func TestAnalyticsEndpoints(t *testing.T) {
 	}
 	if events.Data[0].URLPath != "/" || events.Data[0].SessionID != "dash-s2" || events.Data[1].EventName != "signup" {
 		t.Fatalf("event order = %+v", events.Data)
+	}
+	if events.NextCursor == "" {
+		t.Fatal("events page has no nextCursor")
+	}
+	status, body = get("/api/websites/" + s.site.ID + "/events?" + rng + "&pageSize=2&cursor=" + url.QueryEscape(events.NextCursor))
+	if status != http.StatusOK {
+		t.Fatalf("events cursor = %d, body = %s", status, body)
+	}
+	var nextEvents struct {
+		Data       []store.Event `json:"data"`
+		Total      int64         `json:"total"`
+		NextCursor string        `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(body, &nextEvents); err != nil {
+		t.Fatalf("decode next events: %v", err)
+	}
+	if len(nextEvents.Data) != 2 || nextEvents.Total != 4 || nextEvents.NextCursor != "" {
+		t.Fatalf("next events = %+v", nextEvents)
 	}
 
 	status, body = get("/api/websites/" + s.site.ID + "/sessions?" + rng)
@@ -546,6 +566,8 @@ func TestAnalyticsValidation(t *testing.T) {
 		"/api/websites/" + s.site.ID + "/metrics?" + rng,
 		"/api/websites/" + s.site.ID + "/metrics?type=bogus&" + rng,
 		"/api/websites/" + s.site.ID + "/events?type=bogus&" + rng,
+		"/api/websites/" + s.site.ID + "/events?cursor=not-a-cursor&" + rng,
+		"/api/websites/" + s.site.ID + "/sessions?cursor=not-a-cursor&" + rng,
 		"/api/websites/does-not-exist/stats?" + rng,
 	}
 	for _, path := range cases {

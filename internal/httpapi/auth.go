@@ -72,8 +72,28 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		if user.MustChangePassword && !passwordChangeRequestAllowed(r) {
+			writeErrorCode(w, http.StatusForbidden, "password_change_required", "password change required")
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey{}, user)))
 	})
+}
+
+// passwordChangeRequestAllowed lists the only authenticated endpoints a user
+// flagged for a forced password change may call (besides the public logout
+// route): read their own identity, change the password, or sign out everywhere.
+func passwordChangeRequestAllowed(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/api/auth/password":
+		return r.Method == http.MethodPost
+	case "/api/auth/logout-all":
+		return r.Method == http.MethodPost
+	case "/api/auth/me":
+		return r.Method == http.MethodGet
+	default:
+		return false
+	}
 }
 
 // csrfProtection requires the dashboard client header on every state-changing

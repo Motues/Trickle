@@ -38,6 +38,9 @@ func TestGeoIPSettingsDefaults(t *testing.T) {
 	if resp.TokenConfigured || resp.TokenHint != "" {
 		t.Errorf("token state = %v/%q", resp.TokenConfigured, resp.TokenHint)
 	}
+	if resp.AllowInsecure {
+		t.Error("AllowInsecure default = true, want false")
+	}
 	if resp.LocalSource != "none" || resp.LocalCityAvailable {
 		t.Errorf("local source = %q city=%v", resp.LocalSource, resp.LocalCityAvailable)
 	}
@@ -172,6 +175,7 @@ func TestGeoIPSettingsValidation(t *testing.T) {
 		{name: "unknown provider", body: map[string]any{"provider": "maxmind"}},
 		{name: "missing provider", body: map[string]any{"token": "x"}},
 		{name: "ipinfo without token", body: map[string]any{"provider": "ipinfo"}},
+		{name: "ipapi without confirmation", body: map[string]any{"provider": "ipapi"}},
 		{name: "token too long", body: map[string]any{"provider": "ipinfo", "token": strings.Repeat("a", collect.MaxGeoTokenBytes+1)}},
 	}
 	for _, tt := range tests {
@@ -251,9 +255,16 @@ func TestGeoIPTestOnline(t *testing.T) {
 
 	// Save ipapi first; no token is needed.
 	status, _, body := doClientJSON(t, client, http.MethodPut, s.ts.URL+"/api/settings/geoip",
-		map[string]any{"provider": "ipapi"}, csrf())
+		map[string]any{"provider": "ipapi", "allowInsecure": true}, csrf())
 	if status != http.StatusOK {
 		t.Fatalf("PUT ipapi status = %d, body = %s", status, body)
+	}
+	var saved geoIPSettingsResponse
+	if err := json.Unmarshal(body, &saved); err != nil {
+		t.Fatalf("decode saved ipapi: %v", err)
+	}
+	if !saved.AllowInsecure {
+		t.Fatal("ipapi response did not record allowInsecure confirmation")
 	}
 
 	// A failing provider is reported as 502 with a readable message.

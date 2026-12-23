@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/Motues/trickle/internal/ingest"
 	"github.com/Motues/trickle/internal/retention"
 	"github.com/Motues/trickle/internal/store"
+	"github.com/Motues/trickle/internal/webhook"
 )
 
 // Deps are the dependencies shared by all handlers.
@@ -37,8 +39,11 @@ type Deps struct {
 	// Retention serves the storage status and pause/resume controls. Nil makes
 	// those endpoints answer 503 instead of crashing older test servers.
 	Retention *retention.Manager
-	Logger    *slog.Logger
-	Version   string
+	// Webhooks delivers outbound notifications and runs the summary/anomaly
+	// scheduler. Nil makes the webhook test endpoint answer 503.
+	Webhooks *webhook.Manager
+	Logger   *slog.Logger
+	Version  string
 	// WebFS optionally serves the built Vue dashboard. Nil means the binary was
 	// built without web/dist (or the checkout has no build); `/` then returns a
 	// helpful 404 instead of the SPA.
@@ -54,6 +59,7 @@ type Server struct {
 	auth      *auth.Manager
 	analytics *analytics.Service
 	retention *retention.Manager
+	webhooks  *webhook.Manager
 	log       *slog.Logger
 	version   string
 	started   time.Time
@@ -136,6 +142,7 @@ func New(deps Deps) *Server {
 		auth:         deps.Auth,
 		analytics:    deps.Analytics,
 		retention:    deps.Retention,
+		webhooks:     deps.Webhooks,
 		log:          deps.Logger,
 		version:      deps.Version,
 		started:      time.Now(),
@@ -155,16 +162,32 @@ func New(deps Deps) *Server {
 	// elsewhere. Building the library here keeps the collector the only party
 	// that swaps the live database.
 	s.geoLib = collect.NewGeoLibrary(collect.GeoLibraryOptions{
-		Dir:          deps.Config.GeoIPStorageDir(),
-		Store:        deps.Store,
-		Swapper:      deps.Collector,
-		FallbackFile: deps.Config.GeoIPDB,
-		Embedded:     deps.Config.GeoIPEmbedded,
-		Logger:       deps.Logger,
+		Dir:            deps.Config.GeoIPStorageDir(),
+		Store:          deps.Store,
+		Swapper:        deps.Collector,
+		FallbackFile:   deps.Config.GeoIPDB,
+		Embedded:       deps.Config.GeoIPEmbedded,
+		Logger:         deps.Logger,
+		AutoUpdate:     deps.Config.GeoIPAutoUpdate,
+		UpdateInterval: deps.Config.GeoIPUpdateInterval,
+		ExpectedSHA256: deps.Config.GeoIPChecksumSHA256,
+		OnUpdateFailure: func(err error) {
+			if s.webhooks != nil && err != nil {
+				s.webhooks.EmitGeoIPFailure(context.Background(), err)
+			}
+		},
 	})
 	s.obs = newObservability()
 	s.handler = s.routes()
 	return s
+}
+
+// StartGeoAutoUpdate starts the managed city-database update loop when
+// TRICKLE_GEOIP_AUTO_UPDATE is enabled. It returns immediately.
+func (s *Server) StartGeoAutoUpdate(ctx context.Context) {
+	if s != nil && s.geoLib != nil {
+		s.geoLib.StartAutoUpdate(ctx)
+	}
 }
 
 // Handler returns the root http.Handler.
@@ -208,6 +231,7 @@ func (s *Server) routes() http.Handler {
 		r.Get("/public/share/{token}/stats", s.handlePublicShareStats)
 		r.Get("/public/share/{token}/pageviews", s.handlePublicSharePageviews)
 		r.Get("/public/share/{token}/metrics", s.handlePublicShareMetrics)
+		r.Get("/public/share/{token}/annotations", s.handlePublicShareAnnotations)
 
 		// Administrative endpoints: cookie session only. A read-only Bearer
 		// token is never accepted here, including for token management.
@@ -234,10 +258,20 @@ func (s *Server) routes() http.Handler {
 			r.Post("/settings/system/storage/pause", s.handlePauseRetention)
 			r.Post("/settings/system/storage/resume", s.handleResumeRetention)
 
+			r.Get("/settings/webhooks", s.handleListWebhooks)
+			r.Post("/settings/webhooks", s.handleCreateWebhook)
+			r.Patch("/settings/webhooks/{webhookID}", s.handleUpdateWebhook)
+			r.Delete("/settings/webhooks/{webhookID}", s.handleDeleteWebhook)
+			r.Post("/settings/webhooks/{webhookID}/rotate-secret", s.handleRotateWebhookSecret)
+			r.Post("/settings/webhooks/{webhookID}/test", s.handleTestWebhook)
+
 			r.Post("/websites", s.handleCreateWebsite)
+			r.Get("/websites/deleted", s.handleListDeletedWebsites)
 			r.Patch("/websites/{websiteID}", s.handleUpdateWebsite)
 			r.Delete("/websites/{websiteID}", s.handleDeleteWebsite)
 			r.Post("/websites/{websiteID}/reset", s.handleResetWebsite)
+			r.Post("/websites/{websiteID}/restore", s.handleRestoreWebsite)
+			r.Post("/websites/{websiteID}/purge", s.handlePurgeWebsite)
 
 			r.Get("/tokens", s.handleListTokens)
 			r.Post("/tokens", s.handleCreateToken)
@@ -246,8 +280,24 @@ func (s *Server) routes() http.Handler {
 
 			r.Get("/websites/{websiteID}/shares", s.handleListShares)
 			r.Post("/websites/{websiteID}/shares", s.handleCreateShare)
+			r.Patch("/websites/{websiteID}/shares/{shareID}", s.handleUpdateShare)
 			r.Post("/websites/{websiteID}/shares/{shareID}/rotate", s.handleRotateShare)
 			r.Delete("/websites/{websiteID}/shares/{shareID}", s.handleRevokeShare)
+
+			r.Get("/segments", s.handleListSegments)
+			r.Post("/segments", s.handleCreateSegment)
+			r.Patch("/segments/{segmentID}", s.handleUpdateSegment)
+			r.Delete("/segments/{segmentID}", s.handleDeleteSegment)
+
+			r.Get("/filter-rules", s.handleListFilterRules)
+			r.Post("/filter-rules", s.handleCreateFilterRule)
+			r.Patch("/filter-rules/{ruleID}", s.handleUpdateFilterRule)
+			r.Delete("/filter-rules/{ruleID}", s.handleDeleteFilterRule)
+			r.Post("/filter-rules/preview", s.handlePreviewFilterRule)
+
+			r.Post("/websites/{websiteID}/annotations", s.handleCreateAnnotation)
+			r.Patch("/websites/{websiteID}/annotations/{annotationID}", s.handleUpdateAnnotation)
+			r.Delete("/websites/{websiteID}/annotations/{annotationID}", s.handleDeleteAnnotation)
 		})
 
 		// Read-only endpoints: accept a dashboard session cookie or a
@@ -271,7 +321,12 @@ func (s *Server) routes() http.Handler {
 				{"/websites/{websiteID}/sessions", s.handleSessions},
 				{"/websites/{websiteID}/sessions/{sessionID}", s.handleSession},
 				{"/websites/{websiteID}/realtime", s.handleRealtime},
+				{"/websites/{websiteID}/realtime/stream", s.handleRealtimeStream},
+				{"/websites/{websiteID}/properties", s.handleEventProperties},
 				{"/websites/{websiteID}/export", s.handleExport},
+				{"/websites/{websiteID}/annotations", s.handleListAnnotations},
+				{"/websites/{websiteID}/errors", s.handleErrors},
+				{"/websites/{websiteID}/errors/{fingerprint}", s.handleErrorDetail},
 			}
 			for _, route := range readRoutes {
 				r.Get(route.pattern, route.handler)
@@ -382,6 +437,8 @@ func (s *Server) requestDeadlines(next http.Handler) http.Handler {
 func (s *Server) timeoutsFor(path string) (read, write time.Duration) {
 	t := s.ioTimeouts
 	switch {
+	case strings.HasPrefix(path, "/api/websites/") && strings.HasSuffix(path, "/realtime/stream"):
+		return 0, 0
 	case path == "/api/settings/geoip/local/upload":
 		return t.UploadRead, t.UploadWrite
 	case strings.HasPrefix(path, "/api/websites/") && strings.HasSuffix(path, "/export"):

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -90,6 +91,85 @@ func TestLogoutRevokesSessionAndOldCookie(t *testing.T) {
 	}
 	if session.RevokedAt == nil {
 		t.Fatal("logout did not persist revoked_at")
+	}
+}
+
+func TestMustChangePasswordFlow(t *testing.T) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	hash, err := auth.HashPassword("initial-password")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if _, err := s.st.CreateUserWithPasswordChange(ctx, "first", hash, "admin", true); err != nil {
+		t.Fatalf("CreateUserWithPasswordChange: %v", err)
+	}
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar: %v", err)
+	}
+	client := &http.Client{Jar: jar}
+	status, _, body := doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/auth/login",
+		map[string]string{"username": "first", "password": "initial-password"}, csrf())
+	if status != http.StatusNoContent {
+		t.Fatalf("login = %d, body = %s", status, body)
+	}
+
+	// Auth status exposes the flag so the dashboard can force the change form.
+	status, _, body = doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/auth/status", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("auth status = %d, body = %s", status, body)
+	}
+	var authStatus authStatusResponse
+	if err := json.Unmarshal(body, &authStatus); err != nil {
+		t.Fatalf("decode auth status: %v", err)
+	}
+	if !authStatus.Authenticated || authStatus.User == nil || !authStatus.User.MustChangePassword {
+		t.Fatalf("auth status = %+v, want authenticated must-change user", authStatus)
+	}
+
+	for _, path := range []string{"/api/websites", "/api/tokens", "/api/settings/geoip", "/api/websites/" + s.site.ID + "/stats"} {
+		status, _, body = doClientJSON(t, client, http.MethodGet, s.ts.URL+path, nil, nil)
+		if status != http.StatusForbidden || !strings.Contains(string(body), "password_change_required") {
+			t.Fatalf("GET %s before password change = %d, body = %s; want 403 password_change_required", path, status, body)
+		}
+	}
+
+	// Reading own identity is still allowed so the forced form can render.
+	status, _, body = doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/auth/me", nil, nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"mustChangePassword":true`) {
+		t.Fatalf("GET /api/auth/me before change = %d, body = %s", status, body)
+	}
+
+	status, _, body = doClientJSON(t, client, http.MethodPost, s.ts.URL+"/api/auth/password",
+		map[string]string{"currentPassword": "initial-password", "newPassword": "new-password-123"}, csrf())
+	if status != http.StatusNoContent {
+		t.Fatalf("change password = %d, body = %s", status, body)
+	}
+
+	status, _, body = doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/auth/status", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("auth status after change = %d, body = %s", status, body)
+	}
+	authStatus = authStatusResponse{}
+	if err := json.Unmarshal(body, &authStatus); err != nil {
+		t.Fatalf("decode auth status: %v", err)
+	}
+	if authStatus.User == nil || authStatus.User.MustChangePassword {
+		t.Fatalf("auth status after change = %+v, want flag cleared", authStatus)
+	}
+	status, _, body = doClientJSON(t, client, http.MethodGet, s.ts.URL+"/api/websites", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/websites after password change = %d, body = %s", status, body)
+	}
+
+	// The old password no longer signs in.
+	oldClient := &http.Client{Jar: jar}
+	status, _, _ = doClientJSON(t, oldClient, http.MethodPost, s.ts.URL+"/api/auth/login",
+		map[string]string{"username": "first", "password": "initial-password"}, csrf())
+	if status != http.StatusUnauthorized {
+		t.Fatalf("login with old password = %d, want 401", status)
 	}
 }
 

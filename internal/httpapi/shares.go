@@ -41,15 +41,16 @@ const (
 // token, token hash and password hash: the plaintext token is only returned
 // once from create/rotate.
 type shareLinkResponse struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Prefix      string   `json:"prefix"`
-	Filters     []string `json:"filters"`
-	ExpiresAt   *int64   `json:"expiresAt"`
-	HasPassword bool     `json:"hasPassword"`
-	CreatedAt   int64    `json:"createdAt"`
-	LastUsedAt  *int64   `json:"lastUsedAt"`
-	RevokedAt   *int64   `json:"revokedAt"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Prefix             string   `json:"prefix"`
+	Filters            []string `json:"filters"`
+	IncludeAnnotations bool     `json:"includeAnnotations"`
+	ExpiresAt          *int64   `json:"expiresAt"`
+	HasPassword        bool     `json:"hasPassword"`
+	CreatedAt          int64    `json:"createdAt"`
+	LastUsedAt         *int64   `json:"lastUsedAt"`
+	RevokedAt          *int64   `json:"revokedAt"`
 }
 
 // shareCreatedResponse adds the one-time secrets returned by create and
@@ -86,15 +87,16 @@ func shareLinkToResponse(link *store.ShareLink) shareLinkResponse {
 		filters = []string{}
 	}
 	return shareLinkResponse{
-		ID:          link.ID,
-		Name:        link.Name,
-		Prefix:      link.TokenPrefix,
-		Filters:     append([]string{}, filters...),
-		ExpiresAt:   millisPtr(link.ExpiresAt),
-		HasPassword: link.HasPassword(),
-		CreatedAt:   link.CreatedAt * 1000,
-		LastUsedAt:  unixSecondsPtrToMillis(link.LastUsedAt),
-		RevokedAt:   unixSecondsPtrToMillis(link.RevokedAt),
+		ID:                 link.ID,
+		Name:               link.Name,
+		Prefix:             link.TokenPrefix,
+		Filters:            append([]string{}, filters...),
+		IncludeAnnotations: link.IncludeAnnotations,
+		ExpiresAt:          millisPtr(link.ExpiresAt),
+		HasPassword:        link.HasPassword(),
+		CreatedAt:          link.CreatedAt * 1000,
+		LastUsedAt:         unixSecondsPtrToMillis(link.LastUsedAt),
+		RevokedAt:          unixSecondsPtrToMillis(link.RevokedAt),
 	}
 }
 
@@ -187,10 +189,11 @@ func canonicalShareFilters(raw []string) ([]string, error) {
 }
 
 type createShareRequest struct {
-	Name      string   `json:"name"`
-	Filters   []string `json:"filters"`
-	ExpiresAt *int64   `json:"expiresAt"`
-	Password  string   `json:"password"`
+	Name               string   `json:"name"`
+	Filters            []string `json:"filters"`
+	IncludeAnnotations bool     `json:"includeAnnotations"`
+	ExpiresAt          *int64   `json:"expiresAt"`
+	Password           string   `json:"password"`
 }
 
 func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
@@ -277,13 +280,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	link, err := s.st.CreateShareLink(r.Context(), store.ShareLinkInput{
-		WebsiteID:    websiteID,
-		Name:         name,
-		TokenHash:    tokenHash,
-		TokenPrefix:  tokenPrefix,
-		Filters:      filters,
-		PasswordHash: passwordHash,
-		ExpiresAt:    expiresAt,
+		WebsiteID:          websiteID,
+		Name:               name,
+		TokenHash:          tokenHash,
+		TokenPrefix:        tokenPrefix,
+		Filters:            filters,
+		IncludeAnnotations: req.IncludeAnnotations,
+		PasswordHash:       passwordHash,
+		ExpiresAt:          expiresAt,
 	})
 	if err != nil {
 		s.writeStoreError(w, err)
@@ -343,6 +347,35 @@ func (s *Server) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type updateShareRequest struct {
+	IncludeAnnotations *bool `json:"includeAnnotations"`
+}
+
+func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
+	websiteID := chi.URLParam(r, "websiteID")
+	shareID := chi.URLParam(r, "shareID")
+	if _, err := s.st.GetWebsite(r.Context(), websiteID); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	var req updateShareRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.IncludeAnnotations == nil {
+		writeError(w, http.StatusBadRequest, "includeAnnotations is required")
+		return
+	}
+	link, err := s.st.UpdateShareAnnotations(r.Context(), websiteID, shareID, *req.IncludeAnnotations)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, shareLinkToResponse(link))
 }
 
 // -- public endpoints -------------------------------------------------------
@@ -411,11 +444,12 @@ func (s *Server) touchShare(r *http.Request, link *store.ShareLink) {
 }
 
 type publicShareMeta struct {
-	WebsiteName string   `json:"websiteName"`
-	Timezone    string   `json:"timezone"`
-	Filters     []string `json:"filters"`
-	HasPassword bool     `json:"hasPassword"`
-	ExpiresAt   *int64   `json:"expiresAt"`
+	WebsiteName        string   `json:"websiteName"`
+	Timezone           string   `json:"timezone"`
+	Filters            []string `json:"filters"`
+	IncludeAnnotations bool     `json:"includeAnnotations"`
+	HasPassword        bool     `json:"hasPassword"`
+	ExpiresAt          *int64   `json:"expiresAt"`
 }
 
 func (s *Server) handlePublicShareMeta(w http.ResponseWriter, r *http.Request) {
@@ -432,11 +466,12 @@ func (s *Server) handlePublicShareMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	s.touchShare(r, link)
 	writeJSON(w, http.StatusOK, publicShareMeta{
-		WebsiteName: site.Name,
-		Timezone:    site.Timezone,
-		Filters:     append([]string{}, filters...),
-		HasPassword: link.HasPassword(),
-		ExpiresAt:   millisPtr(link.ExpiresAt),
+		WebsiteName:        site.Name,
+		Timezone:           site.Timezone,
+		Filters:            append([]string{}, filters...),
+		IncludeAnnotations: link.IncludeAnnotations,
+		HasPassword:        link.HasPassword(),
+		ExpiresAt:          millisPtr(link.ExpiresAt),
 	})
 }
 
@@ -617,11 +652,11 @@ func (s *Server) handlePublicSharePageviews(w http.ResponseWriter, r *http.Reque
 	if !s.requirePublicShareGrant(w, r, link) {
 		return
 	}
-	q, _, ok := s.parsePublicShareQuery(w, r, link, site)
+	q, compareRaw, ok := s.parsePublicShareQuery(w, r, link, site)
 	if !ok {
 		return
 	}
-	result, err := s.analytics.Pageviews(r.Context(), q)
+	result, err := s.analytics.PageviewsWithCompare(r.Context(), q, compareRaw == "prev")
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return

@@ -22,15 +22,17 @@ type geoIPSettingsResponse struct {
 	Provider           string `json:"provider"`
 	TokenConfigured    bool   `json:"tokenConfigured"`
 	TokenHint          string `json:"tokenHint"`
+	AllowInsecure      bool   `json:"allowInsecure"`
 	LocalSource        string `json:"localSource"`
 	LocalCityAvailable bool   `json:"localCityAvailable"`
 	UpdatedAt          int64  `json:"updatedAt"`
 }
 
 type updateGeoIPSettingsRequest struct {
-	Provider   string `json:"provider"`
-	Token      string `json:"token"`
-	ClearToken bool   `json:"clearToken"`
+	Provider      string `json:"provider"`
+	Token         string `json:"token"`
+	ClearToken    bool   `json:"clearToken"`
+	AllowInsecure bool   `json:"allowInsecure"`
 }
 
 type testGeoIPRequest struct {
@@ -86,8 +88,12 @@ func (s *Server) handleUpdateGeoIPSettings(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "ipinfo requires a token")
 		return
 	}
+	if provider == collect.GeoProviderIPAPI && !req.AllowInsecure {
+		writeError(w, http.StatusBadRequest, "ipapi uses plaintext HTTP; confirm allowInsecure to enable it")
+		return
+	}
 
-	cfg := collect.GeoConfiguration{Provider: provider, Token: token}
+	cfg := collect.GeoConfiguration{Provider: provider, Token: token, AllowInsecure: req.AllowInsecure}
 	raw, err := cfg.Encode()
 	if err != nil {
 		s.log.Error("encode geoip setting", "err", err)
@@ -101,7 +107,7 @@ func (s *Server) handleUpdateGeoIPSettings(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Apply immediately: the collector keeps a resolver in memory.
-	s.col.ConfigureGeo(provider, token)
+	s.col.ConfigureGeo(provider, token, req.AllowInsecure)
 	updatedAt := s.geoSettingUpdatedAt(r.Context())
 	writeJSON(w, http.StatusOK, s.geoIPSettingsResponse(cfg, updatedAt))
 }
@@ -123,7 +129,7 @@ func (s *Server) handleTestGeoIP(w http.ResponseWriter, r *http.Request) {
 	// Test exactly the saved configuration. Re-applying it also covers a
 	// settings change made while this process was running outside the API.
 	cfg, _ := s.loadGeoConfiguration(r.Context())
-	s.col.ConfigureGeo(cfg.Provider, cfg.Token)
+	s.col.ConfigureGeo(cfg.Provider, cfg.Token, cfg.AllowInsecure)
 
 	start := time.Now()
 	result, err := s.col.TestGeo(r.Context(), ip)
@@ -179,6 +185,7 @@ func (s *Server) geoIPSettingsResponse(cfg collect.GeoConfiguration, updatedAt i
 		Provider:           cfg.Provider,
 		TokenConfigured:    cfg.Token != "",
 		TokenHint:          collect.MaskToken(cfg.Token),
+		AllowInsecure:      cfg.AllowInsecure,
 		LocalSource:        status.LocalSource,
 		LocalCityAvailable: status.LocalCityAvailable,
 		UpdatedAt:          updatedAt,

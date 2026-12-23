@@ -140,6 +140,47 @@ func (s *Server) handleDeleteWebsite(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type deletedWebsitesResponse struct {
+	Data []store.Website `json:"data"`
+}
+
+func (s *Server) handleListDeletedWebsites(w http.ResponseWriter, r *http.Request) {
+	sites, err := s.st.ListDeletedWebsites(r.Context())
+	if err != nil {
+		s.log.Error("list deleted websites", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, deletedWebsitesResponse{Data: sites})
+}
+
+func (s *Server) handleRestoreWebsite(w http.ResponseWriter, r *http.Request) {
+	websiteID := chi.URLParam(r, "websiteID")
+	site, err := s.st.RestoreWebsite(r.Context(), websiteID)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	s.cache.flush()
+	s.col.InvalidateWebsite(websiteID)
+	writeJSON(w, http.StatusOK, site)
+}
+
+func (s *Server) handlePurgeWebsite(w http.ResponseWriter, r *http.Request) {
+	websiteID := chi.URLParam(r, "websiteID")
+	result, err := s.st.PurgeWebsite(r.Context(), websiteID)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	s.cache.flush()
+	s.col.InvalidateWebsite(websiteID)
+	if err := s.st.ReclaimSpace(r.Context()); err != nil {
+		s.log.Warn("reclaim space after website purge", "website", websiteID, "err", err)
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleResetWebsite(w http.ResponseWriter, r *http.Request) {
 	websiteID := chi.URLParam(r, "websiteID")
 	// Reset is destructive but scoped; make sure the site exists first so a

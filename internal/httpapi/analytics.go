@@ -166,7 +166,7 @@ func (s *Server) handlePageviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.analytics.Pageviews(r.Context(), q)
+	result, err := s.analytics.PageviewsWithCompare(r.Context(), q, r.URL.Query().Get("compare") == "prev")
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return
@@ -229,6 +229,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	result, err := s.analytics.Events(r.Context(), q, analytics.EventsQuery{
 		Page:     page,
 		PageSize: pageSize,
+		Cursor:   strings.TrimSpace(r.URL.Query().Get("cursor")),
 		Event:    strings.TrimSpace(r.URL.Query().Get("event")),
 		Type:     strings.TrimSpace(r.URL.Query().Get("type")),
 		Search:   q.Search,
@@ -291,6 +292,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	result, err := s.analytics.Sessions(r.Context(), q, analytics.SessionsQuery{
 		Page:     page,
 		PageSize: pageSize,
+		Cursor:   strings.TrimSpace(r.URL.Query().Get("cursor")),
 		Search:   q.Search,
 	})
 	if err != nil {
@@ -298,6 +300,29 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleEventProperties(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+	event := strings.TrimSpace(r.URL.Query().Get("event"))
+	if event == "" {
+		writeError(w, http.StatusBadRequest, "event is required")
+		return
+	}
+	limit, err := queryInt(r, "limit", 20)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	keys, err := s.analytics.EventProperties(r.Context(), q, event, limit)
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"event": event, "keys": keys})
 }
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +363,90 @@ func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+const (
+	realtimeStreamInterval     = 5 * time.Second
+	realtimeStreamWriteTimeout = 5 * time.Second
+)
+
+// handleRealtimeStream pushes the realtime snapshot over Server-Sent Events.
+// It validates and builds the first snapshot before committing headers so bad
+// parameters still produce a JSON 4xx/5xx. Every write gets a short deadline
+// so a slow client is disconnected instead of pinning a goroutine forever.
+func (s *Server) handleRealtimeStream(w http.ResponseWriter, r *http.Request) {
+	site, err := s.st.GetWebsite(r.Context(), chi.URLParam(r, "websiteID"))
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	loc, err := analytics.Location(site.Timezone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	minutes, err := queryInt(r, "minutes", 5)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	first, err := s.analytics.Realtime(r.Context(), site.ID, loc, minutes)
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	controller := http.NewResponseController(w)
+	_ = controller.SetWriteDeadline(time.Time{})
+
+	writeEvent := func(snapshot *analytics.Realtime, initial bool) error {
+		payload, err := json.Marshal(snapshot)
+		if err != nil {
+			return err
+		}
+		if err := controller.SetWriteDeadline(time.Now().Add(realtimeStreamWriteTimeout)); err != nil {
+			return err
+		}
+		if initial {
+			if _, err := fmt.Fprint(w, "retry: 3000\n"); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintf(w, "event: realtime\ndata: %s\n\n", payload); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	if err := writeEvent(first, true); err != nil {
+		return
+	}
+
+	ticker := time.NewTicker(realtimeStreamInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			snapshot, err := s.analytics.Realtime(r.Context(), site.ID, loc, minutes)
+			if err != nil {
+				return
+			}
+			if err := writeEvent(snapshot, false); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
