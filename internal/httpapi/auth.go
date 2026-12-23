@@ -110,6 +110,12 @@ func requiresCSRF(r *http.Request) bool {
 	case "/api/send", "/api/batch":
 		return false
 	}
+	// Unlocking a share link is a public POST with no dashboard session to
+	// forge. Only the exact unlock path is exempt; every other non-GET /api
+	// route (including other public share paths) still needs the client header.
+	if r.Method == http.MethodPost && isShareUnlockPath(r.URL.Path) {
+		return false
+	}
 	return strings.HasPrefix(r.URL.Path, "/api/")
 }
 

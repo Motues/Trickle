@@ -59,6 +59,10 @@ type Server struct {
 	started   time.Time
 	cache     *responseCache
 	limiter   *loginLimiter
+	// shareLimiter throttles public password unlocks separately from dashboard
+	// logins, so a brute-force attack on one share link cannot lock the admin
+	// out of the dashboard (and vice versa).
+	shareLimiter *loginLimiter
 	// ingestLimit throttles the public collection endpoints per client IP.
 	// Nil disables throttling.
 	ingestLimit *tokenLimiter
@@ -125,22 +129,23 @@ func defaultIOTimeouts() ioTimeouts {
 // New builds the router.
 func New(deps Deps) *Server {
 	s := &Server{
-		cfg:        deps.Config,
-		st:         deps.Store,
-		col:        deps.Collector,
-		ing:        deps.Ingester,
-		auth:       deps.Auth,
-		analytics:  deps.Analytics,
-		retention:  deps.Retention,
-		log:        deps.Logger,
-		version:    deps.Version,
-		started:    time.Now(),
-		cache:      newResponseCache(30*time.Second, 256),
-		limiter:    newLoginLimiter(5, 15*time.Minute),
-		badgeLimit: newTokenLimiter(badgeRatePerMin, badgeBurst),
-		tokenUsage: newUsageTracker(),
-		web:        deps.WebFS,
-		ioTimeouts: defaultIOTimeouts(),
+		cfg:          deps.Config,
+		st:           deps.Store,
+		col:          deps.Collector,
+		ing:          deps.Ingester,
+		auth:         deps.Auth,
+		analytics:    deps.Analytics,
+		retention:    deps.Retention,
+		log:          deps.Logger,
+		version:      deps.Version,
+		started:      time.Now(),
+		cache:        newResponseCache(30*time.Second, 256),
+		limiter:      newLoginLimiter(5, 15*time.Minute),
+		shareLimiter: newLoginLimiter(5, 15*time.Minute),
+		badgeLimit:   newTokenLimiter(badgeRatePerMin, badgeBurst),
+		tokenUsage:   newUsageTracker(),
+		web:          deps.WebFS,
+		ioTimeouts:   defaultIOTimeouts(),
 	}
 	s.ingestLimit = newTokenLimiter(deps.Config.IngestRatePerMin, deps.Config.IngestBurst)
 	if deps.Config.MaxInflight > 0 {
@@ -194,6 +199,14 @@ func (s *Server) routes() http.Handler {
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
 
+		// Public read-only share endpoints. They never require the dashboard
+		// session; password-protected shares use the short-lived grant header.
+		r.Get("/public/share/{token}", s.handlePublicShareMeta)
+		r.Post("/public/share/{token}/unlock", s.handlePublicShareUnlock)
+		r.Get("/public/share/{token}/stats", s.handlePublicShareStats)
+		r.Get("/public/share/{token}/pageviews", s.handlePublicSharePageviews)
+		r.Get("/public/share/{token}/metrics", s.handlePublicShareMetrics)
+
 		// Administrative endpoints: cookie session only. A read-only Bearer
 		// token is never accepted here, including for token management.
 		r.Group(func(r chi.Router) {
@@ -228,6 +241,11 @@ func (s *Server) routes() http.Handler {
 			r.Post("/tokens", s.handleCreateToken)
 			r.Post("/tokens/{tokenID}/rotate", s.handleRotateToken)
 			r.Delete("/tokens/{tokenID}", s.handleRevokeToken)
+
+			r.Get("/websites/{websiteID}/shares", s.handleListShares)
+			r.Post("/websites/{websiteID}/shares", s.handleCreateShare)
+			r.Post("/websites/{websiteID}/shares/{shareID}/rotate", s.handleRotateShare)
+			r.Delete("/websites/{websiteID}/shares/{shareID}", s.handleRevokeShare)
 		})
 
 		// Read-only endpoints: accept a dashboard session cookie or a
