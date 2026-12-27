@@ -381,7 +381,7 @@ func TestVerifyDatabaseCLI(t *testing.T) {
 	if err := verifyDatabaseFile(context.Background(), path, false, &out); err != nil {
 		t.Fatalf("verifyDatabaseFile: %v", err)
 	}
-	if !strings.Contains(out.String(), "database ok") || !strings.Contains(out.String(), "schema version 12") {
+	if !strings.Contains(out.String(), "database ok") || !strings.Contains(out.String(), "schema version 13") {
 		t.Errorf("verify output = %q", out.String())
 	}
 	out.Reset()
@@ -389,7 +389,7 @@ func TestVerifyDatabaseCLI(t *testing.T) {
 		t.Fatalf("verifyDatabaseFile JSON: %v", err)
 	}
 	var payload verifyResult
-	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || !payload.OK || payload.SchemaVersion != 12 {
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || !payload.OK || payload.SchemaVersion != 13 {
 		t.Fatalf("verify JSON = %+v, %v (%s)", payload, err, out.String())
 	}
 	if err := verifyDatabaseFile(context.Background(), filepath.Join(dir, "missing.db"), false, &out); err == nil {

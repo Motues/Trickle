@@ -79,6 +79,17 @@ func (s *Store) DeleteEventsBefore(ctx context.Context, cutoff int64, limit int)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete expired events: %w", err)
 	}
+	// visit_source rows outlive their events unless pruned; deleting only the
+	// empty ones keeps attribution rows that still back retained events.
+	if removed > 0 {
+		if _, err := s.w.ExecContext(ctx,
+			`DELETE FROM visit_source WHERE NOT EXISTS (
+				SELECT 1 FROM event e
+				WHERE e.website_id = visit_source.website_id AND e.visit_id = visit_source.visit_id
+			)`); err != nil {
+			return removed, fmt.Errorf("store: prune visit sources: %w", err)
+		}
+	}
 	return removed, nil
 }
 

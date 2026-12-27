@@ -8,35 +8,42 @@ import (
 // channelSQL classifies a page view into a marketing channel. It is shared by
 // the `channel` metric and the `channel` filter so drilling into a channel
 // matches the same rows that were counted.
+//
+// Referrer attribution uses the visit's entry source when a later same-site
+// page view was recorded without a referrer. Raw referrer columns stay on the
+// event for debugging/export compatibility.
+const attributedReferrerDomainSQL = `COALESCE(NULLIF(e.entry_referrer_domain, ''), e.referrer_domain)`
+const attributedReferrerPathSQL = `COALESCE(NULLIF(e.entry_referrer_path, ''), e.referrer_path)`
+
 const channelSQL = `CASE
-	WHEN e.referrer_domain = '' AND e.utm_source = '' AND e.utm_medium = '' THEN 'Direct'
+	WHEN ` + attributedReferrerDomainSQL + ` = '' AND e.utm_source = '' AND e.utm_medium = '' THEN 'Direct'
 	WHEN lower(e.utm_medium) IN ('cpc','ppc','paid','paidsearch','paid-search','sem','paid_search') THEN 'Paid Search'
 	WHEN lower(e.utm_medium) IN ('display','banner','interstitial','cpm') THEN 'Display'
 	WHEN lower(e.utm_medium) IN ('paid-social','paidsocial','paid_social') THEN 'Paid Social'
 	WHEN lower(e.utm_medium) = 'email' OR lower(e.utm_medium) = 'newsletter'
-		OR instr(lower(e.referrer_domain), 'mail.') = 1
-		OR instr(lower(e.referrer_domain), 'mailchimp') > 0
-		OR instr(lower(e.referrer_domain), 'sendgrid') > 0 THEN 'Email'
-	WHEN instr(lower(e.referrer_domain), 'google.') > 0
-		OR instr(lower(e.referrer_domain), 'bing.') > 0
-		OR instr(lower(e.referrer_domain), 'baidu.') > 0
-		OR instr(lower(e.referrer_domain), 'yahoo.') > 0
-		OR instr(lower(e.referrer_domain), 'duckduckgo.') > 0
-		OR instr(lower(e.referrer_domain), 'yandex.') > 0
-		OR instr(lower(e.referrer_domain), 'sogou.') > 0
-		OR instr(lower(e.referrer_domain), 'so.com') > 0
-		OR instr(lower(e.referrer_domain), 'ecosia.') > 0 THEN 'Organic Search'
-	WHEN instr(lower(e.referrer_domain), 'facebook.') > 0
-		OR instr(lower(e.referrer_domain), 'instagram.') > 0
-		OR instr(lower(e.referrer_domain), 'twitter.') > 0
-		OR instr(lower(e.referrer_domain), 'x.com') > 0
-		OR instr(lower(e.referrer_domain), 'linkedin.') > 0
-		OR instr(lower(e.referrer_domain), 'tiktok.') > 0
-		OR instr(lower(e.referrer_domain), 'reddit.') > 0
-		OR instr(lower(e.referrer_domain), 'pinterest.') > 0
-		OR instr(lower(e.referrer_domain), 'weibo.') > 0
-		OR instr(lower(e.referrer_domain), 'zhihu.') > 0 THEN 'Organic Social'
-	WHEN e.referrer_domain <> '' THEN 'Referral'
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'mail.') = 1
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'mailchimp') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'sendgrid') > 0 THEN 'Email'
+	WHEN instr(lower(` + attributedReferrerDomainSQL + `), 'google.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'bing.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'baidu.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'yahoo.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'duckduckgo.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'yandex.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'sogou.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'so.com') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'ecosia.') > 0 THEN 'Organic Search'
+	WHEN instr(lower(` + attributedReferrerDomainSQL + `), 'facebook.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'instagram.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'twitter.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'x.com') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'linkedin.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'tiktok.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'reddit.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'pinterest.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'weibo.') > 0
+		OR instr(lower(` + attributedReferrerDomainSQL + `), 'zhihu.') > 0 THEN 'Organic Social'
+	WHEN ` + attributedReferrerDomainSQL + ` <> '' THEN 'Referral'
 	ELSE 'Direct'
 END`
 
@@ -49,7 +56,7 @@ type field struct {
 
 var filterFields = map[string]field{
 	"path":         {expr: "e.url_path"},
-	"referrer":     {expr: "e.referrer_domain"},
+	"referrer":     {expr: attributedReferrerDomainSQL},
 	"channel":      {expr: channelSQL},
 	"country":      {expr: "s.country", session: true},
 	"region":       {expr: "s.region", session: true},
@@ -230,7 +237,7 @@ func eventSearchClause(search string) (string, []any) {
 		return "", nil
 	}
 	pattern := likePattern(search)
-	return `(e.url_path LIKE ? ESCAPE '\' OR e.page_title LIKE ? ESCAPE '\' OR e.event_name LIKE ? ESCAPE '\' OR e.referrer_domain LIKE ? ESCAPE '\')`,
+	return `(e.url_path LIKE ? ESCAPE '\' OR e.page_title LIKE ? ESCAPE '\' OR e.event_name LIKE ? ESCAPE '\' OR ` + attributedReferrerDomainSQL + ` LIKE ? ESCAPE '\')`,
 		[]any{pattern, pattern, pattern, pattern}
 }
 

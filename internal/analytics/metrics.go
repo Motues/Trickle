@@ -52,7 +52,7 @@ func metricSpec(typ string) (metricDef, error) {
 	case "path", "entry", "exit":
 		return metricDef{expr: `COALESCE(NULLIF(e.url_path, ''), '(not set)')`, entryExit: typ != "path"}, nil
 	case "referrer":
-		return metricDef{expr: `COALESCE(NULLIF(e.referrer_domain, ''), '(direct)')`}, nil
+		return metricDef{expr: `COALESCE(NULLIF(` + attributedReferrerDomainSQL + `, ''), '(direct)')`}, nil
 	case "channel":
 		return metricDef{expr: channelSQL}, nil
 	case "country":

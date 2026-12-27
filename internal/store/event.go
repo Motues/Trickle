@@ -10,7 +10,7 @@ import (
 
 const (
 	sessionColumns = 13
-	eventColumns   = 24
+	eventColumns   = 26
 
 	// insertChunk keeps a single INSERT statement well below SQLite's
 	// variable limit (32766) while keeping commits few.
@@ -43,7 +43,11 @@ func (s *Store) WriteBatch(ctx context.Context, sessions []Session, events []Eve
 		}
 	}
 	if len(events) > 0 {
-		if err := insertEvents(ctx, tx, events, now); err != nil {
+		sources, err := resolveVisitSources(ctx, tx, events, now)
+		if err != nil {
+			return err
+		}
+		if err := insertEvents(ctx, tx, events, sources, now); err != nil {
 			return err
 		}
 	}
@@ -167,7 +171,7 @@ func insertSessions(ctx context.Context, tx *sql.Tx, sessions []Session, now int
 	return nil
 }
 
-func insertEvents(ctx context.Context, tx *sql.Tx, events []Event, now int64) error {
+func insertEvents(ctx context.Context, tx *sql.Tx, events []Event, sources []visitSource, now int64) error {
 	for start := 0; start < len(events); start += insertChunk {
 		end := min(start+insertChunk, len(events))
 		chunk := events[start:end]
@@ -175,13 +179,16 @@ func insertEvents(ctx context.Context, tx *sql.Tx, events []Event, now int64) er
 		var b strings.Builder
 		b.WriteString(`INSERT INTO event
 			(website_id, session_id, visit_id, created_at, event_type, url_path, url_query,
-			 page_title, hostname, referrer_path, referrer_domain, utm_source, utm_medium,
+			 page_title, hostname, referrer_path, referrer_domain, entry_referrer_path,
+			 entry_referrer_domain, utm_source, utm_medium,
 			 utm_campaign, utm_content, utm_term, event_name, tag, props, lcp, inp, cls, fcp, ttfb)
 			VALUES `)
 		b.WriteString(placeholders(len(chunk), eventColumns))
 
 		args := make([]any, 0, len(chunk)*eventColumns)
-		for _, e := range chunk {
+		for index := start; index < end; index++ {
+			e := events[index]
+			source := sources[index]
 			createdAt := e.CreatedAt
 			if createdAt == 0 {
 				createdAt = now
@@ -198,6 +205,7 @@ func insertEvents(ctx context.Context, tx *sql.Tx, events []Event, now int64) er
 				e.WebsiteID, e.SessionID, e.VisitID, createdAt, eventType,
 				e.URLPath, e.URLQuery, e.PageTitle, e.Hostname,
 				e.ReferrerPath, e.ReferrerDomain,
+				source.path, source.domain,
 				e.UTMSource, e.UTMMedium, e.UTMCampaign, e.UTMContent, e.UTMTerm,
 				e.EventName, e.Tag, props,
 				e.LCP, e.INP, e.CLS, e.FCP, e.TTFB,

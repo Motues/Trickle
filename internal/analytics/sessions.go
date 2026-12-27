@@ -213,7 +213,9 @@ func (s *Service) Session(ctx context.Context, websiteID, sessionID string) (*Se
 
 	rows, err := s.st.Reader().QueryContext(ctx,
 		`SELECT e.id, e.website_id, e.session_id, e.visit_id, e.created_at, e.event_type,
-		        e.url_path, e.url_query, e.page_title, e.hostname, e.referrer_path, e.referrer_domain,
+		        e.url_path, e.url_query, e.page_title, e.hostname,
+		        `+attributedReferrerPathSQL+` AS referrer_path,
+		        `+attributedReferrerDomainSQL+` AS referrer_domain,
 		        e.utm_source, e.utm_medium, e.utm_campaign, e.utm_content, e.utm_term,
 		        e.event_name, e.tag, e.props, e.lcp, e.inp, e.cls, e.fcp, e.ttfb
 		 FROM event e

@@ -36,7 +36,11 @@ func (s *Store) ImportBatch(ctx context.Context, sessions []Session, events []Ev
 	}
 	var result ImportBatchResult
 	if len(events) > 0 {
-		inserted, skipped, err := insertImportedEvents(ctx, tx, events, now)
+		sources, err := resolveVisitSources(ctx, tx, events, now)
+		if err != nil {
+			return ImportBatchResult{}, err
+		}
+		inserted, skipped, err := insertImportedEvents(ctx, tx, events, sources, now)
 		if err != nil {
 			return ImportBatchResult{}, err
 		}
@@ -49,19 +53,22 @@ func (s *Store) ImportBatch(ctx context.Context, sessions []Session, events []Ev
 	return result, nil
 }
 
-func insertImportedEvents(ctx context.Context, tx *sql.Tx, events []Event, now int64) (inserted, skipped int64, err error) {
+func insertImportedEvents(ctx context.Context, tx *sql.Tx, events []Event, sources []visitSource, now int64) (inserted, skipped int64, err error) {
 	for start := 0; start < len(events); start += insertChunk {
 		end := min(start+insertChunk, len(events))
 		chunk := events[start:end]
 		var b strings.Builder
 		b.WriteString(`INSERT OR IGNORE INTO event
 			(website_id, session_id, visit_id, created_at, event_type, url_path, url_query,
-			 page_title, hostname, referrer_path, referrer_domain, utm_source, utm_medium,
+			 page_title, hostname, referrer_path, referrer_domain, entry_referrer_path,
+			 entry_referrer_domain, utm_source, utm_medium,
 			 utm_campaign, utm_content, utm_term, event_name, tag, props, lcp, inp, cls, fcp, ttfb, source_key)
 			VALUES `)
 		b.WriteString(placeholders(len(chunk), eventColumns+1))
 		args := make([]any, 0, len(chunk)*(eventColumns+1))
-		for _, e := range chunk {
+		for index := start; index < end; index++ {
+			e := events[index]
+			source := sources[index]
 			createdAt := e.CreatedAt
 			if createdAt == 0 {
 				createdAt = now
@@ -78,6 +85,7 @@ func insertImportedEvents(ctx context.Context, tx *sql.Tx, events []Event, now i
 				e.WebsiteID, e.SessionID, e.VisitID, createdAt, eventType,
 				e.URLPath, e.URLQuery, e.PageTitle, e.Hostname,
 				e.ReferrerPath, e.ReferrerDomain,
+				source.path, source.domain,
 				e.UTMSource, e.UTMMedium, e.UTMCampaign, e.UTMContent, e.UTMTerm,
 				e.EventName, e.Tag, props,
 				e.LCP, e.INP, e.CLS, e.FCP, e.TTFB, e.SourceKey,

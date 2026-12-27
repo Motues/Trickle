@@ -247,6 +247,7 @@ func (s *Store) PurgeWebsite(ctx context.Context, id string) (PurgeResult, error
 
 	for _, stmt := range []string{
 		`DELETE FROM api_token WHERE website_id = ?`,
+		`DELETE FROM visit_source WHERE website_id = ?`,
 		`DELETE FROM event WHERE website_id = ?`,
 		`DELETE FROM session WHERE website_id = ?`,
 		`DELETE FROM share_link WHERE website_id = ?`,
@@ -357,6 +358,9 @@ func (s *Store) ResetWebsiteData(ctx context.Context, websiteID string) error {
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM event WHERE website_id = ?`, websiteID); err != nil {
 		return fmt.Errorf("store: reset website events: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM visit_source WHERE website_id = ?`, websiteID); err != nil {
+		return fmt.Errorf("store: reset website visit sources: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session WHERE website_id = ?`, websiteID); err != nil {
 		return fmt.Errorf("store: reset website sessions: %w", err)

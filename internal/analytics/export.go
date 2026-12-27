@@ -59,7 +59,8 @@ func (s *Service) PrepareExport(ctx context.Context, q Query, eq ExportQuery) (*
 		w.add(search, args...)
 	}
 
-	query := `SELECT e.created_at, e.url_path, e.url_query, e.page_title, e.referrer_domain,
+	query := `SELECT e.created_at, e.url_path, e.url_query, e.page_title,
+		` + attributedReferrerDomainSQL + ` AS referrer_domain,
 			s.country, s.region, s.city, s.browser, s.os, s.device, s.screen, s.language,
 			e.event_type, e.event_name, e.tag, e.session_id, e.visit_id, e.props
 		FROM event e
