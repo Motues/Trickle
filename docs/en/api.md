@@ -2,42 +2,18 @@
 
 [简体中文](../zh-CN/api.md) · **English**
 
-The same binary serves the dashboard, the management API, and the collection
-endpoints. This document is the public contract for the management API and the
-Umami-compatible collection API.
+The same binary serves the dashboard, the management API, and the collection endpoints. This document is the public contract for the management API and the Umami-compatible collection API.
 
 - All JSON endpoints live under `/api`.
 - `/api/send` and `/api/batch` are public and do not require authentication.
-- Request timestamps (`startAt`, `endAt`) are Unix **milliseconds**. Responses
-  use milliseconds for ranges and series buckets, except event `createdAt`,
-  which is Unix **seconds** like the tracker and database.
+- Request timestamps (`startAt`, `endAt`) are Unix **milliseconds**. Responses use milliseconds for ranges and series buckets, except event `createdAt`, which is Unix **seconds** like the tracker and database.
 - Time ranges are `[startAt, endAt)`.
-- Error format: `{"error":{"code":"400","message":"..."},"requestId":"..."}`;
-  the HTTP status is also set. `requestId` is additive and mirrors the
-  `X-Request-ID` response header.
-- Every response carries `X-Request-ID`. A well-formed inbound value is reused
-  so a correlation id can cross reverse proxies; otherwise a random 128-bit hex
-  id is generated.
-- Every state-changing request under `/api` (including login and logout) must
-  send `X-Trickle-Client: dashboard`. If an `Origin` header is present, its host
-  must equal the request `Host`. The only exceptions are `/api/send` and
-  `/api/batch`.
-- Dashboard authentication uses the HttpOnly cookie `trickle_session`
-  (`SameSite=Lax`; lifetime `TRICKLE_SESSION_TTL`, 30 days by default and at
-  most 90 days). The signed token carries a random `jti` naming a row in the
-  `auth_session` table; a request is authenticated only while that row exists,
-  is unrevoked and has not expired. Logging out, signing out of all devices,
-  and changing the password or username all revoke the stored session(s), and
-  the revocation is persisted in SQLite so it survives restarts. Browser
-  requests on the same origin carry the cookie automatically.
-- Expired `auth_session` rows are pruned on login and logout. Revoked rows are
-  kept until their original expiry so the revocation state is still present
-  after a restart.
-- Read-only API tokens (`trickle_ro_...`) authenticate the read-only
-  analytics endpoints and the badge endpoint through `Authorization: Bearer`
-  or, for README badges, a `token` query parameter. They are managed with an
-  admin session cookie under `/api/tokens`, store only a SHA-256 hash, and can
-  be scoped to one website, expired or revoked. See §5.
+- Error format: `{"error":{"code":"400","message":"..."},"requestId":"..."}`; the HTTP status is also set. `requestId` is additive and mirrors the `X-Request-ID` response header.
+- Every response carries `X-Request-ID`. A well-formed inbound value is reused so a correlation id can cross reverse proxies; otherwise a random 128-bit hex id is generated.
+- Every state-changing request under `/api` (including login and logout) must send `X-Trickle-Client: dashboard`. If an `Origin` header is present, its host must equal the request `Host`. The only exceptions are `/api/send` and `/api/batch`.
+- Dashboard authentication uses the HttpOnly cookie `trickle_session` (`SameSite=Lax`; lifetime `TRICKLE_SESSION_TTL`, 30 days by default and at most 90 days). The signed token carries a random `jti` naming a row in the `auth_session` table; a request is authenticated only while that row exists, is unrevoked and has not expired. Logging out, signing out of all devices, and changing the password or username all revoke the stored session(s), and the revocation is persisted in SQLite so it survives restarts. Browser requests on the same origin carry the cookie automatically.
+- Expired `auth_session` rows are pruned on login and logout. Revoked rows are kept until their original expiry so the revocation state is still present after a restart.
+- Read-only API tokens (`trickle_ro_...`) authenticate the read-only analytics endpoints and the badge endpoint through `Authorization: Bearer` or, for README badges, a `token` query parameter. They are managed with an admin session cookie under `/api/tokens`, store only a SHA-256 hash, and can be scoped to one website, expired or revoked. See §5.
 
 ## 1. Authentication
 
@@ -68,17 +44,9 @@ Umami-compatible collection API.
 }
 ```
 
-When not logged in, `authenticated` is `false` and `user` is absent.
-`hasUsers=false` is only possible before the first admin is created; normal
-startup creates one immediately.
+When not logged in, `authenticated` is `false` and `user` is absent. `hasUsers=false` is only possible before the first admin is created; normal startup creates one immediately.
 
-`mustChangePassword` is true when the account was created from a generated
-first-run password (printed once in the startup log). While it is true, every
-authenticated admin/read endpoint except `GET /api/auth/me`, `POST
-/api/auth/logout`, `POST /api/auth/logout-all` and `POST /api/auth/password`
-returns `403` with error code `password_change_required`. A successful password
-change clears the flag; explicitly configured passwords and existing accounts
-start with `false`.
+`mustChangePassword` is true when the account was created from a generated first-run password (printed once in the startup log). While it is true, every authenticated admin/read endpoint except `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/logout-all` and `POST /api/auth/password` returns `403` with error code `password_change_required`. A successful password change clears the flag; explicitly configured passwords and existing accounts start with `false`.
 
 ### `POST /api/auth/login`
 
@@ -90,11 +58,9 @@ X-Trickle-Client: dashboard
 {"username":"admin","password":"..."}
 ```
 
-- `204 No Content` plus
-  `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`.
+- `204 No Content` plus `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`.
 - `401` for a wrong username or password; the response does not say which.
-- `429` after too many failures (default: 5 failures from one IP in 15 minutes,
-  locked for 15 minutes). The response includes `Retry-After`.
+- `429` after too many failures (default: 5 failures from one IP in 15 minutes, locked for 15 minutes). The response includes `Retry-After`.
 - `400` for an invalid body or empty username/password.
 - `403` when the client header is missing or `Origin` does not match.
 
@@ -107,14 +73,10 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
 
 ### `POST /api/auth/logout`
 
-- Revokes the server-side session named by the `trickle_session` cookie and
-  clears the cookie.
-- Always `204`, including when no cookie is sent or the cookie is already
-  invalid or expired; in those cases no session is revoked and the cookie is
-  simply cleared.
+- Revokes the server-side session named by the `trickle_session` cookie and clears the cookie.
+- Always `204`, including when no cookie is sent or the cookie is already invalid or expired; in those cases no session is revoked and the cookie is simply cleared.
 - Requires `X-Trickle-Client: dashboard` like every state-changing call.
-- A cookie copied before logout gets `401` on every protected endpoint. The
-  revocation is persisted in SQLite, so it still applies after a restart.
+- A cookie copied before logout gets `401` on every protected endpoint. The revocation is persisted in SQLite, so it still applies after a restart.
 
 ### `POST /api/auth/logout-all`
 
@@ -124,18 +86,14 @@ X-Trickle-Client: dashboard
 ```
 
 - Requires a valid session.
-- Revokes every active session of the signed-in account, including the one
-  making the request, and clears the cookie.
-- `204` on success. The old cookie from this browser and from every other
-  browser is rejected with `401`.
+- Revokes every active session of the signed-in account, including the one making the request, and clears the cookie.
+- `204` on success. The old cookie from this browser and from every other browser is rejected with `401`.
 - `401` when not signed in.
-- Useful after a suspected password or cookie leak: every other browser must
-  sign in again. The revocation persists across restarts.
+- Useful after a suspected password or cookie leak: every other browser must sign in again. The revocation persists across restarts.
 
 ### `GET /api/auth/me`
 
-Returns the `User` object. Password hashes are never returned. `401` when not
-authenticated.
+Returns the `User` object. Password hashes are never returned. `401` when not authenticated.
 
 ### `PATCH /api/auth/me`
 
@@ -147,11 +105,7 @@ X-Trickle-Client: dashboard
 {"username":"new-name"}
 ```
 
-- `200` with the updated `User`. The token embeds the username, so every old
-  session of the account is revoked; the response sets a fresh
-  `trickle_session` cookie backed by a new `auth_session` row for this browser.
-  Cookies from every other session get `401`, and the revocation survives
-  restarts.
+- `200` with the updated `User`. The token embeds the username, so every old session of the account is revoked; the response sets a fresh `trickle_session` cookie backed by a new `auth_session` row for this browser. Cookies from every other session get `401`, and the revocation survives restarts.
 - `400` for a blank username or one longer than 255 bytes.
 - `409` when another account already uses the name.
 
@@ -165,9 +119,7 @@ X-Trickle-Client: dashboard
 {"currentPassword":"old","newPassword":"new"}
 ```
 
-- `204` on success. Every old session of the user is revoked, and a fresh
-  cookie and `auth_session` row are issued for this browser. Old cookies get
-  `401`, which holds across restarts.
+- `204` on success. Every old session of the user is revoked, and a fresh cookie and `auth_session` row are issued for this browser. Old cookies get `401`, which holds across restarts.
 - A successful change also clears `mustChangePassword`.
 - `400` when the new password is shorter than 8 characters.
 - `401` when the current password is wrong.
@@ -188,8 +140,7 @@ X-Trickle-Client: dashboard
 | POST | `/api/settings/geoip/local/upload` | Upload a MaxMind file and mount it (`multipart/form-data`) |
 | POST | `/api/settings/geoip/local/remove` | Remove the managed city database and fall back to the built-in one |
 
-`GET` returns; the stored token is never included, only whether one exists and
-a masked hint:
+`GET` returns; the stored token is never included, only whether one exists and a masked hint:
 
 ```json
 {
@@ -203,12 +154,9 @@ a masked hint:
 }
 ```
 
-- `provider` is `local`, `ipinfo`, or `ipapi`. `allowInsecure` records the
-  explicit confirmation required to call ip-api.com over plaintext HTTP.
-- `localSource` is `embedded` (country only), `file` (a MaxMind file), or
-  `none`.
-- `localCityAvailable` is true when a mounted city database provides region and
-  city. Online lookups are skipped when the local database already answers both.
+- `provider` is `local`, `ipinfo`, or `ipapi`. `allowInsecure` records the explicit confirmation required to call ip-api.com over plaintext HTTP.
+- `localSource` is `embedded` (country only), `file` (a MaxMind file), or `none`.
+- `localCityAvailable` is true when a mounted city database provides region and city. Online lookups are skipped when the local database already answers both.
 
 `PUT` body:
 
@@ -216,18 +164,11 @@ a masked hint:
 {"provider":"ipinfo","token":"optional","clearToken":false,"allowInsecure":false}
 ```
 
-- An omitted or empty `token` keeps the stored token, so the dashboard never has
-  to round-trip the secret.
+- An omitted or empty `token` keeps the stored token, so the dashboard never has to round-trip the secret.
 - `clearToken=true` removes the token and resets the provider to `local`.
-- `400` for an unknown provider, an IPinfo provider without a token, or a token
-  longer than 512 bytes.
-- `provider=ipapi` returns `400` unless `allowInsecure=true` is sent explicitly;
-  without that confirmation no plaintext HTTP lookup is made and lookups fall
-  back to the local database.
-- The token is stored unencrypted in the `app_setting` table of `data.db`.
-  Responses only expose `tokenConfigured` and `tokenHint` (for example
-  `••••abcd`), and logs never include the token; backups contain it, so protect
-  the database and backups accordingly.
+- `400` for an unknown provider, an IPinfo provider without a token, or a token longer than 512 bytes.
+- `provider=ipapi` returns `400` unless `allowInsecure=true` is sent explicitly; without that confirmation no plaintext HTTP lookup is made and lookups fall back to the local database.
+- The token is stored unencrypted in the `app_setting` table of `data.db`. Responses only expose `tokenConfigured` and `tokenHint` (for example `••••abcd`), and logs never include the token; backups contain it, so protect the database and backups accordingly.
 
 `POST /api/settings/geoip/test` body `{"ip":"8.8.8.8"}` returns:
 
@@ -244,13 +185,11 @@ a masked hint:
 
 - `source` is `local`, `ipinfo`, or `ipapi`.
 - `400` when the IP is malformed or not public.
-- `502` when the configured provider fails; the message never contains the
-  token.
+- `502` when the configured provider fails; the message never contains the token.
 
 #### Local city database
 
-`GET /api/settings/geoip/local` reports the database actually mounted, including
-the state of the background download job:
+`GET /api/settings/geoip/local` reports the database actually mounted, including the state of the background download job:
 
 ```json
 {
@@ -280,52 +219,28 @@ the state of the background download job:
 }
 ```
 
-- `source` is `embedded` (compiled-in countries), `file` (`TRICKLE_GEOIP_DB`),
-  `managed` (downloaded or uploaded here), or `none`.
-- `managed=true` marks a database this instance can remove; `file` requires an
-  environment change instead.
-- `buildTime` and `sizeBytes` come from the database metadata and are `0` when
-  unknown.
-- `installedMonth` is the release month of the managed copy (empty when it was
-  uploaded). `latestMonth` is the newest published release found by the last
-  check, and `updateAvailable` reports that the installed copy is older.
-- `resume` only appears while an interrupted download can be continued: `bytes`
-  is on disk, `totalBytes` is the archive size.
-- `download.state` is `idle`, `downloading`, `validating`, `ready`, or `failed`.
-  Poll this endpoint while downloading; `totalBytes=0` means the server did not
-  announce a length.
+- `source` is `embedded` (compiled-in countries), `file` (`TRICKLE_GEOIP_DB`), `managed` (downloaded or uploaded here), or `none`.
+- `managed=true` marks a database this instance can remove; `file` requires an environment change instead.
+- `buildTime` and `sizeBytes` come from the database metadata and are `0` when unknown.
+- `installedMonth` is the release month of the managed copy (empty when it was uploaded). `latestMonth` is the newest published release found by the last check, and `updateAvailable` reports that the installed copy is older.
+- `resume` only appears while an interrupted download can be continued: `bytes` is on disk, `totalBytes` is the archive size.
+- `download.state` is `idle`, `downloading`, `validating`, `ready`, or `failed`. Poll this endpoint while downloading; `totalBytes=0` means the server did not announce a length.
 
-`GET /api/settings/geoip/local/latest` probes for the newest published release
-(HEAD, walking back at most three months from the current one) and caches the
-answer for 15 minutes. It returns the same structure as the status endpoint plus
-`latestMonth`, `latestCheckedAt`, and `latestError`. `?refresh=1` ignores the
-cache. A failed probe still answers `200` and reports the reason in
-`latestError`; the plain status endpoint never touches the network.
+`GET /api/settings/geoip/local/latest` probes for the newest published release (HEAD, walking back at most three months from the current one) and caches the answer for 15 minutes. It returns the same structure as the status endpoint plus `latestMonth`, `latestCheckedAt`, and `latestError`. `?refresh=1` ignores the cache. A failed probe still answers `200` and reports the reason in `latestError`; the plain status endpoint never touches the network.
 
-`PUT /api/settings/geoip/local/source` body `{"urlTemplate":"https://.../{month}.mmdb.gz"}`:
-the template must contain `{month}`, only `http`/`https` is accepted, and it is
-capped at 512 bytes. An empty string restores the default.
+`PUT /api/settings/geoip/local/source` body `{"urlTemplate":"https://.../{month}.mmdb.gz"}`: the template must contain `{month}`, only `http`/`https` is accepted, and it is capped at 512 bytes. An empty string restores the default.
 
-`POST /api/settings/geoip/local/download` body `{"month":"2026-12","force":false}`
-(both fields optional): a missing release falls back to the most recent available
-month. Returns `202` with the structure above and `download.state=downloading`.
+`POST /api/settings/geoip/local/download` body `{"month":"2026-12","force":false}` (both fields optional): a missing release falls back to the most recent available month. Returns `202` with the structure above and `download.state=downloading`.
 
-- With `month` omitted, an already mounted release answers `409` with
-  `{"error":{"code":"geo_already_current"}}` instead of downloading 60 MB again.
-- `force=true` skips that check and downloads anyway (repair or explicit
-  re-install).
-- An interrupted download keeps its `.part` file plus the `.part.json` record
-  next to it; the next attempt continues with a `Range` request, and starts over
-  when the server ignores ranges or the release was republished.
+- With `month` omitted, an already mounted release answers `409` with `{"error":{"code":"geo_already_current"}}` instead of downloading 60 MB again.
+- `force=true` skips that check and downloads anyway (repair or explicit re-install).
+- An interrupted download keeps its `.part` file plus the `.part.json` record next to it; the next attempt continues with a `Range` request, and starts over when the server ignores ranges or the release was republished.
 - `409` while another download is running (code `409`).
 - `400` when `month` is not `YYYY-MM`.
 
-`POST /api/settings/geoip/local/upload` takes `multipart/form-data` with a `file`
-field, accepts `.mmdb` and `.mmdb.gz`, caps the upload at 512 MB, and mounts the
-database as soon as it validates.
+`POST /api/settings/geoip/local/upload` takes `multipart/form-data` with a `file` field, accepts `.mmdb` and `.mmdb.gz`, caps the upload at 512 MB, and mounts the database as soon as it validates.
 
-`POST /api/settings/geoip/local/remove` deletes the managed file and falls back
-to the built-in database (or to `TRICKLE_GEOIP_DB` when it is configured).
+`POST /api/settings/geoip/local/remove` deletes the managed file and falls back to the built-in database (or to `TRICKLE_GEOIP_DB` when it is configured).
 
 ### 2.2 Data retention and storage
 
@@ -335,12 +250,9 @@ to the built-in database (or to `TRICKLE_GEOIP_DB` when it is configured).
 | POST | `/api/settings/system/storage/pause` | Pause automatic cleanup; returns the updated status |
 | POST | `/api/settings/system/storage/resume` | Resume automatic cleanup; returns the updated status |
 
-All three require the dashboard session; the `POST` endpoints also require
-`X-Trickle-Client: dashboard`. Responses expose sizes, counts, ages, and cleanup
-state but never filesystem paths.
+All three require the dashboard session; the `POST` endpoints also require `X-Trickle-Client: dashboard`. Responses expose sizes, counts, ages, and cleanup state but never filesystem paths.
 
-`GET` returns (and `pause`/`resume` return the same shape after applying the
-change):
+`GET` returns (and `pause`/`resume` return the same shape after applying the change):
 
 ```json
 {
@@ -369,31 +281,13 @@ change):
 }
 ```
 
-- `enabled` is true when `TRICKLE_RETENTION_DAYS` is greater than zero;
-  `retentionDays`, `intervalSeconds`, `batchSize`, and `vacuumThreshold` echo the
-  running configuration. They are read from the environment at startup and are
-  not writable through the API. `vacuumThreshold=0` means automatic `VACUUM` is
-  off.
-- `databaseBytes` is the SQLite file size; `walBytes` is the current WAL file
-  size and `totalBytes` their sum. `events`, `sessions`, `oldestEventAt`, and
-  `newestEventAt` are point-in-time values; the timestamps are Unix seconds and
-  `0` means there are no events.
-- `running` is true while a cleanup or `VACUUM` is executing; `paused` is the
-  persisted pause flag. `lastCleanupAt` is Unix seconds (`0` before the first
-  run), `lastCleanupDurationMs` is the wall time, and `lastCleanupEvents` /
-  `lastCleanupSessions` are the counts removed by that run.
-  `totalEventsDeleted` / `totalSessionsDeleted` accumulate since process start.
-  `lastVacuumAt` is Unix seconds (`0` if never) and `vacuumCount` counts
-  completed `VACUUM` runs in this process.
-- `lastCleanupError` is present only when the last cleanup or space reclaim
-  reported a failure; a context cancellation or pause is not an error.
-- A paused job starts no new cleanup, and an in-flight cleanup stops after its
-  current batch. Pausing is persisted in `app_setting` and survives restarts;
-  resuming schedules a cleanup shortly instead of waiting a full interval.
-- `401` without a session, `403` without the client header on `POST`, and `503`
-  if the server was started without a retention manager.
-- Cleanup removes expired events and sessions only. Soft-deleted websites are
-  not purged automatically, and backups are never modified.
+- `enabled` is true when `TRICKLE_RETENTION_DAYS` is greater than zero; `retentionDays`, `intervalSeconds`, `batchSize`, and `vacuumThreshold` echo the running configuration. They are read from the environment at startup and are not writable through the API. `vacuumThreshold=0` means automatic `VACUUM` is off.
+- `databaseBytes` is the SQLite file size; `walBytes` is the current WAL file size and `totalBytes` their sum. `events`, `sessions`, `oldestEventAt`, and `newestEventAt` are point-in-time values; the timestamps are Unix seconds and `0` means there are no events.
+- `running` is true while a cleanup or `VACUUM` is executing; `paused` is the persisted pause flag. `lastCleanupAt` is Unix seconds (`0` before the first run), `lastCleanupDurationMs` is the wall time, and `lastCleanupEvents` / `lastCleanupSessions` are the counts removed by that run. `totalEventsDeleted` / `totalSessionsDeleted` accumulate since process start. `lastVacuumAt` is Unix seconds (`0` if never) and `vacuumCount` counts completed `VACUUM` runs in this process.
+- `lastCleanupError` is present only when the last cleanup or space reclaim reported a failure; a context cancellation or pause is not an error.
+- A paused job starts no new cleanup, and an in-flight cleanup stops after its current batch. Pausing is persisted in `app_setting` and survives restarts; resuming schedules a cleanup shortly instead of waiting a full interval.
+- `401` without a session, `403` without the client header on `POST`, and `503` if the server was started without a retention manager.
+- Cleanup removes expired events and sessions only. Soft-deleted websites are not purged automatically, and backups are never modified.
 
 ### 2.3 Websites
 
@@ -432,13 +326,9 @@ change):
 }
 ```
 
-`domain` is used both for display and for resolving a website when
-`data-website-id` is omitted. It may contain multiple domains separated by
-commas/semicolons/whitespace, or `*.example.com` wildcards. Changes invalidate
-the domain index immediately.
+`domain` is used both for display and for resolving a website when `data-website-id` is omitted. It may contain multiple domains separated by commas/semicolons/whitespace, or `*.example.com` wildcards. Changes invalidate the domain index immediately.
 
-`pageviews` and `visitors` cover the current day in the website's timezone,
-starting at 00:00.
+`pageviews` and `visitors` cover the current day in the website's timezone, starting at 00:00.
 
 `POST /api/websites` body (`timezone` defaults to `UTC`):
 
@@ -447,39 +337,25 @@ starting at 00:00.
 ```
 
 - `201` with the `Website`.
-- `400` for an empty name, a name longer than 100 characters, a domain longer
-  than 500 characters, or an invalid timezone.
+- `400` for an empty name, a name longer than 100 characters, a domain longer than 500 characters, or an invalid timezone.
 
-`PATCH` accepts any subset of `name`, `domain`, and `timezone` and returns the
-updated `Website`.
+`PATCH` accepts any subset of `name`, `domain`, and `timezone` and returns the updated `Website`.
 
-`DELETE` is a soft delete: the website leaves the live list and dashboard and
-moves to the recycle bin, while its events, sessions, share links and scoped
-API tokens remain in the database. Automatic retention cleans up expired events
-and sessions, but never restores or purges the website row itself.
+`DELETE` is a soft delete: the website leaves the live list and dashboard and moves to the recycle bin, while its events, sessions, share links and scoped API tokens remain in the database. Automatic retention cleans up expired events and sessions, but never restores or purges the website row itself.
 
-`GET /api/websites/deleted` returns `{"data":[Website...]}` for the recycle
-bin; each item includes `deletedAt` (Unix seconds). A deleted website still
-returns `404` from `GET /api/websites/{id}`.
+`GET /api/websites/deleted` returns `{"data":[Website...]}` for the recycle bin; each item includes `deletedAt` (Unix seconds). A deleted website still returns `404` from `GET /api/websites/{id}`.
 
-`POST /api/websites/{id}/restore` returns `200` with the restored `Website`;
-the site returns to the live list with all retained data. `404` when the id is
-not currently soft-deleted.
+`POST /api/websites/{id}/restore` returns `200` with the restored `Website`; the site returns to the live list with all retained data. `404` when the id is not currently soft-deleted.
 
-`POST /api/websites/{id}/purge` permanently deletes a website that is in the
-recycle bin in one transaction: its events, sessions, share links and
-website-scoped API tokens (unscoped tokens remain), followed by a best-effort
-`VACUUM` to release disk space. It returns `200`:
+`POST /api/websites/{id}/purge` permanently deletes a website that is in the recycle bin in one transaction: its events, sessions, share links and website-scoped API tokens (unscoped tokens remain), followed by a best-effort `VACUUM` to release disk space. It returns `200`:
 
 ```json
 {"eventsDeleted": 1200, "sessionsDeleted": 300, "tokensDeleted": 1}
 ```
 
-It returns `404` for a live or unknown website (soft-delete it first), and
-flushes the analytics response cache.
+It returns `404` for a live or unknown website (soft-delete it first), and flushes the analytics response cache.
 
-`POST /api/websites/{id}/reset` permanently deletes that website's events and
-sessions. It also flushes the analytics response cache.
+`POST /api/websites/{id}/reset` permanently deletes that website's events and sessions. It also flushes the analytics response cache.
 
 ## 3. Analytics queries
 
@@ -500,16 +376,9 @@ Filter operators:
 
 Allowed filter fields (anything else returns `400`):
 
-`path`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`,
-`device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_source`,
-`utm_medium`, `utm_campaign`, `utm_content`, `utm_term`.
+`path`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`, `device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`.
 
-Custom event properties can be filtered with `prop.<key>` (for example
-`filter=prop.plan:eq:pro` or nested `filter=prop.meta.tier:eq:gold`). Up to
-three dot-separated levels are accepted; each level is 1–40 characters of
-letters, digits or `_`. Invalid paths return `400`. Property values are read
-with SQLite JSON functions and safely embedded after this validation, and the
-filter works for stats, metrics, events, sessions and export.
+Custom event properties can be filtered with `prop.<key>` (for example `filter=prop.plan:eq:pro` or nested `filter=prop.meta.tier:eq:gold`). Up to three dot-separated levels are accepted; each level is 1–40 characters of letters, digits or `_`. Invalid paths return `400`. Property values are read with SQLite JSON functions and safely embedded after this validation, and the filter works for stats, metrics, events, sessions and export.
 
 Example:
 
@@ -517,8 +386,7 @@ Example:
 ?startAt=1736500000000&endAt=1736586400000&filter=path:eq:/pricing&filter=country:in:CN,US
 ```
 
-Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return
-`400`.
+Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return `400`.
 
 ### 3.1 `GET /api/websites/{id}/stats`
 
@@ -569,15 +437,11 @@ Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return
 - Returns continuous buckets for the range, filling missing buckets with zero.
 - `t` is the bucket start in milliseconds.
 - `sessions` is `COUNT(DISTINCT session_id)` in the bucket.
-- Buckets use local calendar boundaries in the website timezone: day, week
-  (Monday) and month buckets start at local midnight. A DST day can be 23 or
-  25 hours long; hourly buckets skip the nonexistent spring-forward hour and
-  keep both occurrences of a repeated fall-back hour.
+- Buckets use local calendar boundaries in the website timezone: day, week (Monday) and month buckets start at local midnight. A DST day can be 23 or 25 hours long; hourly buckets skip the nonexistent spring-forward hour and keep both occurrences of a repeated fall-back hour.
 
 ### 3.3 `GET /api/websites/{id}/metrics`
 
-Query parameters: `type` (required), `limit` (default 20, max 100), `offset`
-(default 0), `search` (substring match on the value).
+Query parameters: `type` (required), `limit` (default 20, max 100), `offset` (default 0), `search` (substring match on the value).
 
 `type` values:
 
@@ -610,18 +474,13 @@ Response:
 
 - `count` is the event count. For `entry`/`exit` it is the visit count.
 - `visitors` is the distinct visitor count.
-- Empty values are shown as `(not set)`; an empty referrer is `(direct)`.
+- Empty values are shown as `(not set)`; a visit with no external referrer shows `(direct)`.
+- `referrer`, `channel`, and the `referrer` filter use the visit's entry source, so later same-site pages in the same visit keep the landing source.
 - `entry` and `exit` cannot be used as `filter` fields (`400`).
 
 ### 3.4 `GET /api/websites/{id}/events`
 
-Query parameters: `cursor` (opaque keyset cursor from a previous response),
-`page` (1-based, default 1, legacy offset mode), `pageSize` (default 50, max 200),
-`event` (exact event name), `search` (path/title/event/referrer), plus the common
-range/filter parameters. Pass the response's `nextCursor` as `cursor` to fetch
-the next page. When `cursor` is present it takes precedence over `page` and the
-list uses `(createdAt, id)` keyset pagination instead of `OFFSET`; `page`
-remains accepted for compatibility and returns the same rows.
+Query parameters: `cursor` (opaque keyset cursor from a previous response), `page` (1-based, default 1, legacy offset mode), `pageSize` (default 50, max 200), `event` (exact event name), `search` (path/title/event/referrer), plus the common range/filter parameters. Pass the response's `nextCursor` as `cursor` to fetch the next page. When `cursor` is present it takes precedence over `page` and the list uses `(createdAt, id)` keyset pagination instead of `OFFSET`; `page` remains accepted for compatibility and returns the same rows.
 
 ```json
 {
@@ -670,13 +529,10 @@ remains accepted for compatibility and returns the same rows.
 - `createdAt` is Unix seconds; the dashboard formats it in the website timezone.
 - `props` is a JSON string; parse it client-side.
 - Performance fields may be `null`.
-- `nextCursor` is present only when another page exists; it is opaque and must
-  not be parsed. A malformed cursor returns `400`.
+- `referrerDomain` and `referrerPath` use the visit's entry source, so later same-site pages in the same visit keep the landing source.
+- `nextCursor` is present only when another page exists; it is opaque and must not be parsed. A malformed cursor returns `400`.
 
-Property browser: `GET /api/websites/{id}/properties?event=signup` (plus the
-common range/filter parameters) returns the property keys and top values for
-one custom event. `event` is required (`400` when empty), `limit` defaults to
-20 (max 50 keys), and each key includes at most 10 values:
+Property browser: `GET /api/websites/{id}/properties?event=signup` (plus the common range/filter parameters) returns the property keys and top values for one custom event. `event` is required (`400` when empty), `limit` defaults to 20 (max 50 keys), and each key includes at most 10 values:
 
 ```json
 {
@@ -691,15 +547,11 @@ one custom event. `event` is required (`400` when empty), `limit` defaults to
 ```
 
 - Only custom events (`eventType=2`) with valid JSON object props are counted.
-- Nested object values are shown as their JSON text; missing values use
-  `(not set)` in metric breakdowns.
+- Nested object values are shown as their JSON text; missing values use `(not set)` in metric breakdowns.
 
 ### 3.5 `GET /api/websites/{id}/sessions`
 
-Query parameters: `cursor` (opaque keyset cursor from a previous response),
-`page`, `pageSize` (default 20, max 100), `search`, plus the common range/filter
-parameters. The cursor follows the session list order `(lastAt, session id)`;
-when present it takes precedence over `page` and avoids `OFFSET` scans.
+Query parameters: `cursor` (opaque keyset cursor from a previous response), `page`, `pageSize` (default 20, max 100), `search`, plus the common range/filter parameters. The cursor follows the session list order `(lastAt, session id)`; when present it takes precedence over `page` and avoids `OFFSET` scans.
 
 ```json
 {
@@ -738,12 +590,9 @@ when present it takes precedence over `page` and avoids `OFFSET` scans.
 ```
 
 - Only sessions with events in the range are returned.
-- `createdAt` is the session creation time; `lastAt` is the last event in the
-  range.
-- `events` counts custom/performance events; `pageviews` counts page views;
-  `duration = lastAt - first event in range` (seconds, at least 0).
-- `nextCursor` is present only when another page exists; a malformed cursor
-  returns `400`.
+- `createdAt` is the session creation time; `lastAt` is the last event in the range.
+- `events` counts custom/performance events; `pageviews` counts page views; `duration = lastAt - first event in range` (seconds, at least 0).
+- `nextCursor` is present only when another page exists; a malformed cursor returns `400`.
 
 ### 3.6 `GET /api/websites/{id}/sessions/{sessionId}`
 
@@ -806,20 +655,11 @@ Query parameters: `minutes` (1–60, default 5).
 
 ### 3.7.1 `GET /api/websites/{id}/realtime/stream`
 
-Server-Sent Events endpoint with the same authentication/read scope and
-`minutes` parameter as §3.7. It sends `retry: 3000` followed by an
-`event: realtime` frame whose `data` is the same JSON snapshot immediately and
-every 5 seconds. Headers include `Content-Type: text/event-stream; charset=utf-8`,
-`Cache-Control: no-cache` and `X-Accel-Buffering: no`. The stream has no overall
-write deadline, but each write has a 5-second deadline so a slow client is
-closed instead of pinning resources; clients reconnect or fall back to polling
-after repeated errors. The dashboard uses this stream first and keeps the
-realtime polling endpoint as its fallback.
+Server-Sent Events endpoint with the same authentication/read scope and `minutes` parameter as §3.7. It sends `retry: 3000` followed by an `event: realtime` frame whose `data` is the same JSON snapshot immediately and every 5 seconds. Headers include `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache` and `X-Accel-Buffering: no`. The stream has no overall write deadline, but each write has a 5-second deadline so a slow client is closed instead of pinning resources; clients reconnect or fall back to polling after repeated errors. The dashboard uses this stream first and keeps the realtime polling endpoint as its fallback.
 
 ### 3.8 `GET /api/websites/{id}/export`
 
-Query parameters: common range/filter parameters, plus `type` (`all` by default,
-`pageview`, `custom`, or `performance`) and `event` (exact event name).
+Query parameters: common range/filter parameters, plus `type` (`all` by default, `pageview`, `custom`, or `performance`) and `event` (exact event name).
 
 Returns `text/csv; charset=utf-8` with a UTF-8 BOM (for Excel). Columns:
 
@@ -833,8 +673,7 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 
 ### 3.9 `GET /api/websites/{id}/vitals`
 
-Core Web Vitals aggregates over performance events (`event_type = 5`) in the
-range. It accepts the common range, `filter`, and `search` parameters plus:
+Core Web Vitals aggregates over performance events (`event_type = 5`) in the range. It accepts the common range, `filter`, and `search` parameters plus:
 
 | Parameter | Description |
 |---|---|
@@ -898,14 +737,9 @@ range. It accepts the common range, `filter`, and `search` parameters plus:
 }
 ```
 
-- Every metric is `{"p75": number|null, "samples": number, "rating": string|null}`.
-  `samples` counts non-null values for that metric only; each metric has its
-  own sample set, so an event missing LCP still contributes to INP.
-- `p75` is the nearest-rank 75th percentile: with `n` non-null samples sorted
-  ascending, it is the value at 1-based rank `ceil(0.75 * n)` (0-based index
-  `ceil(0.75 * n) - 1`). `p75` and `rating` are `null` when `samples` is 0.
-- Units are the tracker units: LCP, INP, FCP, and TTFB in milliseconds; CLS is
-  unitless.
+- Every metric is `{"p75": number|null, "samples": number, "rating": string|null}`. `samples` counts non-null values for that metric only; each metric has its own sample set, so an event missing LCP still contributes to INP.
+- `p75` is the nearest-rank 75th percentile: with `n` non-null samples sorted ascending, it is the value at 1-based rank `ceil(0.75 * n)` (0-based index `ceil(0.75 * n) - 1`). `p75` and `rating` are `null` when `samples` is 0.
+- Units are the tracker units: LCP, INP, FCP, and TTFB in milliseconds; CLS is unitless.
 - Ratings use the Core Web Vitals thresholds:
   - LCP: good `<= 2500` ms, poor `> 4000` ms
   - INP: good `<= 200` ms, poor `> 500` ms
@@ -914,22 +748,14 @@ range. It accepts the common range, `filter`, and `search` parameters plus:
   - TTFB: good `<= 800` ms, poor `> 1800` ms
 
   Values outside the good and poor bounds are `needs-improvement`.
-- `overall` covers every filtered performance event. `pages` keeps pages with
-  at least `minSamples` performance samples (events with at least one non-null
-  metric), ordered by sample count descending then path ascending, and returns
-  at most `limit` rows. `devices` and `browsers` return every group with at
-  least one sample in the same order; empty values are grouped as `(not set)`.
-- A group row `samples` counts events with at least one non-null metric; each
-  metric inside `metrics` has its own independent `samples`.
-- Only performance events (`event_type = 5`) contribute. `filter` and `search`
-  narrow every breakdown the same way as the other analytics endpoints.
+- `overall` covers every filtered performance event. `pages` keeps pages with at least `minSamples` performance samples (events with at least one non-null metric), ordered by sample count descending then path ascending, and returns at most `limit` rows. `devices` and `browsers` return every group with at least one sample in the same order; empty values are grouped as `(not set)`.
+- A group row `samples` counts events with at least one non-null metric; each metric inside `metrics` has its own independent `samples`.
+- Only performance events (`event_type = 5`) contribute. `filter` and `search` narrow every breakdown the same way as the other analytics endpoints.
 - Cached for 30 seconds like `stats`, `pageviews`, and `metrics`.
 
 ### 3.10 `GET /api/websites/{id}/overview`
 
-The dashboard overview in one response. Query parameters: the common range,
-filter, `unit` and `search` parameters, plus `compare` (`prev` adds the previous
-equal-length period to `stats`).
+The dashboard overview in one response. Query parameters: the common range, filter, `unit` and `search` parameters, plus `compare` (`prev` adds the previous equal-length period to `stats`).
 
 ```json
 {
@@ -965,16 +791,10 @@ equal-length period to `stats`).
 }
 ```
 
-- `stats` is identical to `GET /stats` for the same query, including
-  `comparison` when `compare=prev`.
+- `stats` is identical to `GET /stats` for the same query, including `comparison` when `compare=prev`.
 - `pageviews` is identical to `GET /pageviews`.
-- `metrics` always contains the ten overview dimensions (`path`, `referrer`,
-  `browser`, `os`, `device`, `country`, `region`, `city`, `channel`, `event`),
-  each limited to the top 10. `search` filters values the same way as on
-  `/metrics`.
-- `countries` is the complete country list (`limit=100`, same rows as
-  `/metrics?type=country`). The map uses it and the country card reuses its top
-  ten, so the country dimension is queried once.
+- `metrics` always contains the ten overview dimensions (`path`, `referrer`, `browser`, `os`, `device`, `country`, `region`, `city`, `channel`, `event`), each limited to the top 10. `search` filters values the same way as on `/metrics`.
+- `countries` is the complete country list (`limit=100`, same rows as `/metrics?type=country`). The map uses it and the country card reuses its top ten, so the country dimension is queried once.
 - `events`, `sessions`, and `realtime` have no combined form.
 
 ## 4. Collection and health endpoints
@@ -1004,25 +824,20 @@ x-umami-cache: <opaque>        # absent on the first request
 
 - `200` with JSON is required for the tracker to keep its cache token.
 - `400` for an invalid payload or an unknown website.
-- `429` when the client IP exceeds its collection budget; `Retry-After` holds
-  the number of seconds to wait.
+- `429` when the client IP exceeds its collection budget; `Retry-After` holds the number of seconds to wait.
 - `503` when the instance is at its in-flight ceiling, or while shutting down.
 - Bot requests receive `200 {"beep":"boop"}` and are not stored.
 
 When `payload.website` is empty, the server resolves the website by hostname:
 
 - It uses the host from `payload.url`, falling back to `payload.hostname`.
-- It normalizes the hostname: lowercase, strip scheme/port/path/query, trailing
-  dot, and a leading `www.`.
-- The website's `domain` field may list multiple domains and may use
-  `*.example.com` / `.example.com` wildcards.
+- It normalizes the hostname: lowercase, strip scheme/port/path/query, trailing dot, and a leading `www.`.
+- The website's `domain` field may list multiple domains and may use `*.example.com` / `.example.com` wildcards.
 - The earliest-created matching website wins.
 - The domain index is cached for 60 seconds and invalidated on website changes.
-- No match returns
-  `400 {"error":{"code":"400","message":"website not found"},"requestId":"..."}`.
+- No match returns `400 {"error":{"code":"400","message":"website not found"},"requestId":"..."}`.
 
-`x-umami-website-id` and `x-umami-hostname` headers are accepted for
-compatibility, but the payload is authoritative.
+`x-umami-website-id` and `x-umami-hostname` headers are accepted for compatibility, but the payload is authoritative.
 
 ### 4.2 `/api/batch`
 
@@ -1043,11 +858,7 @@ Content-Type: application/json
 {"ok": true}
 ```
 
-The liveness endpoint only reports that the process is alive and able to answer
-HTTP. It performs no database or queue checks and always returns `200` while
-the server is running, so a dependency outage does not trigger a restart loop.
-It is unauthenticated and deliberately minimal: use `/readyz` for dependency
-status and `/metrics` for the ingest counters.
+The liveness endpoint only reports that the process is alive and able to answer HTTP. It performs no database or queue checks and always returns `200` while the server is running, so a dependency outage does not trigger a restart loop. It is unauthenticated and deliberately minimal: use `/readyz` for dependency status and `/metrics` for the ingest counters.
 
 ### 4.4 `/readyz`
 
@@ -1071,36 +882,22 @@ status and `/metrics` for the ingest counters.
 }
 ```
 
-Returns `200` when every check passes and `503` when one fails. The endpoint is
-unauthenticated for orchestrators, but it never contains file paths,
-configuration values or raw error strings; details stay in the server log.
+Returns `200` when every check passes and `503` when one fails. The endpoint is unauthenticated for orchestrators, but it never contains file paths, configuration values or raw error strings; details stay in the server log.
 
 - `database`: SQLite ping; failure reports `{"ok":false,"status":"database unavailable"}`.
-- `schema`: compares the applied goose schema version with the newest
-  migration embedded in the binary. Statuses include `migrations pending`,
-  `database schema is newer than this binary` and `database unavailable`.
-- `ingest`: reports `queueDepth` against `queueSize`, the cumulative
-  `failed` counter and `recentFailures` observed within the last 60 seconds.
-  It fails with `status: "recent write failures"` while failures were seen in
-  that window, or `status: "queue full"` when the queue is at capacity. A
-  failure keeps readiness false for the window even if a later write succeeds.
+- `schema`: compares the applied goose schema version with the newest migration embedded in the binary. Statuses include `migrations pending`, `database schema is newer than this binary` and `database unavailable`.
+- `ingest`: reports `queueDepth` against `queueSize`, the cumulative `failed` counter and `recentFailures` observed within the last 60 seconds. It fails with `status: "recent write failures"` while failures were seen in that window, or `status: "queue full"` when the queue is at capacity. A failure keeps readiness false for the window even if a later write succeeds.
 
-Use `/healthz` for liveness probes and `/readyz` for readiness probes and
-container health checks.
+Use `/healthz` for liveness probes and `/readyz` for readiness probes and container health checks.
 
 ### 4.5 `/metrics`
 
-Prometheus text exposition format (`text/plain; version=0.0.4`). Access is
-protected:
+Prometheus text exposition format (`text/plain; version=0.0.4`). Access is protected:
 
-- With `TRICKLE_METRICS_TOKEN` set, send
-  `Authorization: Bearer <token>` (compared in constant time).
+- With `TRICKLE_METRICS_TOKEN` set, send `Authorization: Bearer <token>` (compared in constant time).
 - An authenticated administrator session cookie is accepted too.
-- With the token unset, only an administrator session is accepted; there is no
-  unauthenticated loopback exception.
-- Unauthorized requests receive `401` with the normal JSON error envelope
-  (including `requestId`). When a token is configured, the response also
-  carries `WWW-Authenticate: Bearer`.
+- With the token unset, only an administrator session is accepted; there is no unauthenticated loopback exception.
+- Unauthorized requests receive `401` with the normal JSON error envelope (including `requestId`). When a token is configured, the response also carries `WWW-Authenticate: Bearer`.
 
 Metric families:
 
@@ -1123,28 +920,15 @@ Metric families:
 | `trickle_geoip_upstream_requests_total` | counter | `provider` | Online GeoIP lookups attempted. |
 | `trickle_geoip_upstream_errors_total` | counter | `provider` | Online GeoIP lookups that failed. |
 
-`route` is the chi route pattern (for example
-`/api/websites/{websiteID}/stats`), never the raw path, so website IDs and
-asset names do not become label values. `query` is one of `stats`,
-`pageviews`, `metrics`, `events`, `sessions`, `session`, `realtime` or
-`export`; it includes cache lookups and response rendering. `provider` is
-`ipinfo` or `ipapi`; local lookups are not counted. Histograms use buckets
-from 5 ms to 10 s plus `+Inf`.
+`route` is the chi route pattern (for example `/api/websites/{websiteID}/stats`), never the raw path, so website IDs and asset names do not become label values. `query` is one of `stats`, `pageviews`, `metrics`, `events`, `sessions`, `session`, `realtime` or `export`; it includes cache lookups and response rendering. `provider` is `ipinfo` or `ipapi`; local lookups are not counted. Histograms use buckets from 5 ms to 10 s plus `+Inf`.
 
 ## 5. Read-only API tokens and badges
 
-Read-only API tokens let scripts, dashboards and README badges read analytics
-without an admin session. They can never change data or settings. A token is
-identified by the prefix `trickle_ro_`, and the full plaintext is shown exactly
-once when the token is created or rotated. Only its SHA-256 hex digest is
-stored in the `api_token` table (with a non-reversible display prefix), so a
-copy of the database cannot be used to recover the token.
+Read-only API tokens let scripts, dashboards and README badges read analytics without an admin session. They can never change data or settings. A token is identified by the prefix `trickle_ro_`, and the full plaintext is shown exactly once when the token is created or rotated. Only its SHA-256 hex digest is stored in the `api_token` table (with a non-reversible display prefix), so a copy of the database cannot be used to recover the token.
 
 ### 5.1 Managing tokens
 
-Token management requires an admin session cookie. Bearer tokens are rejected
-on these endpoints, and mutations require the `X-Trickle-Client: dashboard`
-header like every other state-changing `/api` request.
+Token management requires an admin session cookie. Bearer tokens are rejected on these endpoints, and mutations require the `X-Trickle-Client: dashboard` header like every other state-changing `/api` request.
 
 | Method | Path | Description |
 |---|---|---|
@@ -1168,10 +952,8 @@ header like every other state-changing `/api` request.
 }
 ```
 
-- `websiteId` is `""` for every live website, otherwise the only website the
-  token may read.
-- All timestamps are Unix **seconds**. `lastUsedAt`, `expiresAt`, and
-  `revokedAt` are `null` when unset.
+- `websiteId` is `""` for every live website, otherwise the only website the token may read.
+- All timestamps are Unix **seconds**. `lastUsedAt`, `expiresAt`, and `revokedAt` are `null` when unset.
 - The plaintext token and its hash are never included in list responses.
 
 Create a token with `POST /api/tokens`:
@@ -1184,15 +966,9 @@ X-Trickle-Client: dashboard
 {"name":"README badge","websiteId":"<website-id>","expiresAt":1739092000}
 ```
 
-- `name` is trimmed and required (1–100 bytes); `websiteId` may be omitted or
-  `""` for all websites, and a non-empty value must name a live website;
-  `expiresAt` is optional and must be a future Unix second. Omit it (or send
-  `null`) for a token that never expires.
-- `201` with the `APIToken` fields plus `"token": "trickle_ro_..."` — this is
-  the only time the plaintext is returned.
-- `400` for an invalid body, blank or too-long name, or non-future `expiresAt`;
-  `404` for an unknown or deleted `websiteId`; `401` without an admin session;
-  `403` without the client header.
+- `name` is trimmed and required (1–100 bytes); `websiteId` may be omitted or `""` for all websites, and a non-empty value must name a live website; `expiresAt` is optional and must be a future Unix second. Omit it (or send `null`) for a token that never expires.
+- `201` with the `APIToken` fields plus `"token": "trickle_ro_..."` — this is the only time the plaintext is returned.
+- `400` for an invalid body, blank or too-long name, or non-future `expiresAt`; `404` for an unknown or deleted `websiteId`; `401` without an admin session; `403` without the client header.
 
 ```bash
 curl -i -b cookies.txt https://analytics.example.com/api/tokens \
@@ -1201,28 +977,13 @@ curl -i -b cookies.txt https://analytics.example.com/api/tokens \
   -d '{"name":"README badge","websiteId":"<website-id>"}'
 ```
 
-`POST /api/tokens/{id}/rotate` issues a new plaintext token for the same row:
-the name, scope and expiry stay unchanged, the new hash replaces the old one,
-and the old token starts returning `401` immediately. It returns `200` with
-the `APIToken` fields plus the new `token` (shown once). Rotating an unknown
-token returns `404`; rotating a revoked or expired token returns `409` with
-`"token is revoked"` or `"token is expired"`.
+`POST /api/tokens/{id}/rotate` issues a new plaintext token for the same row: the name, scope and expiry stay unchanged, the new hash replaces the old one, and the old token starts returning `401` immediately. It returns `200` with the `APIToken` fields plus the new `token` (shown once). Rotating an unknown token returns `404`; rotating a revoked or expired token returns `409` with `"token is revoked"` or `"token is expired"`.
 
-`DELETE /api/tokens/{id}` marks the token revoked (`revokedAt` is set) and
-returns `204`. Revocation is immediate and idempotent: repeating it returns
-`204` and keeps the original `revokedAt`. An unknown ID returns `404`. Later
-requests using the token get `401`.
+`DELETE /api/tokens/{id}` marks the token revoked (`revokedAt` is set) and returns `204`. Revocation is immediate and idempotent: repeating it returns `204` and keeps the original `revokedAt`. An unknown ID returns `404`. Later requests using the token get `401`.
 
-Successful authentication records `lastUsedAt`. To keep read traffic off the
-single SQLite writer, the timestamp is written at most once per token per
-minute; a quieter token may therefore show a timestamp up to about a minute
-behind. Authentication still checks the database on every request, so
-revocation and expiry are immediate.
+Successful authentication records `lastUsedAt`. To keep read traffic off the single SQLite writer, the timestamp is written at most once per token per minute; a quieter token may therefore show a timestamp up to about a minute behind. Authentication still checks the database on every request, so revocation and expiry are immediate.
 
-Token validation uses a constant-time digest comparison and does not reveal
-whether an unknown, revoked or expired credential failed. Tokens are never
-written to logs; the access log records the path only, never the query string
-or `Authorization` header.
+Token validation uses a constant-time digest comparison and does not reveal whether an unknown, revoked or expired credential failed. Tokens are never written to logs; the access log records the path only, never the query string or `Authorization` header.
 
 ### 5.2 Using a read-only token
 
@@ -1233,8 +994,7 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
   'https://analytics.example.com/api/websites/<website-id>/stats?startAt=1736500000000&endAt=1736586400000'
 ```
 
-The following endpoints accept either a dashboard session cookie or a
-read-only token, and support both `GET` and `HEAD`:
+The following endpoints accept either a dashboard session cookie or a read-only token, and support both `GET` and `HEAD`:
 
 - `GET /api/websites` — a website-scoped token sees only its own website
 - `GET /api/websites/{id}`
@@ -1247,27 +1007,13 @@ read-only token, and support both `GET` and `HEAD`:
 - `GET /api/websites/{id}/realtime`
 - `GET /api/websites/{id}/export`
 
-Response bodies are identical to cookie-authenticated requests. A valid
-session cookie still works everywhere; when a request carries both a valid
-cookie and a token, the cookie identity is used.
+Response bodies are identical to cookie-authenticated requests. A valid session cookie still works everywhere; when a request carries both a valid cookie and a token, the cookie identity is used.
 
-Everything else stays behind the admin session: `/api/auth/*` (apart from the
-public status, login and logout calls), `/api/settings/*`, `/api/tokens*` and
-every write method (`POST`, `PATCH`, `PUT`, `DELETE`) reject bearer-only
-requests with `401`. The public collection endpoints `/api/send` and
-`/api/batch` remain public and do not use tokens. A website-scoped token receives
-`404` for any other website ID, the same answer as for a non-existent website,
-so it cannot probe which other websites exist. Missing, malformed, unknown,
-revoked or expired tokens receive
-`401 {"error":{"code":"401","message":"unauthorized"}}`.
+Everything else stays behind the admin session: `/api/auth/*` (apart from the public status, login and logout calls), `/api/settings/*`, `/api/tokens*` and every write method (`POST`, `PATCH`, `PUT`, `DELETE`) reject bearer-only requests with `401`. The public collection endpoints `/api/send` and `/api/batch` remain public and do not use tokens. A website-scoped token receives `404` for any other website ID, the same answer as for a non-existent website, so it cannot probe which other websites exist. Missing, malformed, unknown, revoked or expired tokens receive `401 {"error":{"code":"401","message":"unauthorized"}}`.
 
 ### 5.3 Badge endpoint
 
-`GET /badge/{websiteId}.svg` (also `HEAD`) returns an SVG status badge for a
-website. No dashboard session is needed, but it still requires a read-only
-token that allows the website. The token can be passed either as
-`Authorization: Bearer <token>` or, for GitHub READMEs that cannot set
-headers, as the `token` query parameter:
+`GET /badge/{websiteId}.svg` (also `HEAD`) returns an SVG status badge for a website. No dashboard session is needed, but it still requires a read-only token that allows the website. The token can be passed either as `Authorization: Bearer <token>` or, for GitHub READMEs that cannot set headers, as the `token` query parameter:
 
 ```markdown
 ![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
@@ -1281,19 +1027,10 @@ When both are present, the `Authorization` header wins. Query parameters:
 | `period` | `today`, `24h`, `7d`, `30d` | `today` | Time window |
 | `label` | up to 64 characters | `Pageviews` / `Visitors` | Optional custom label |
 
-- `today` uses the website's local day (midnight to midnight in its timezone,
-  DST-aware) and the same totals as `analytics.Today`, matching the website
-  list and the overview's "today" numbers.
-- `24h`, `7d` and `30d` are rolling windows ending at the server's current
-  time (including the current second) and use the same `Stats` totals as the
-  overview for the equivalent range.
-- The value is rendered as a raw integer (not abbreviated). The SVG is valid
-  XML with `role="img"`, `<title>`, and `aria-label`; the custom `label` is
-  XML-escaped and control characters or invalid UTF-8 are rejected.
-- `200` responses carry `Content-Type: image/svg+xml; charset=utf-8`,
-  `Cache-Control: public, max-age=60`, and `Vary: Authorization`. Because the
-  response may be cached for up to a minute, a badge can trail the dashboard by
-  up to about 60 seconds.
+- `today` uses the website's local day (midnight to midnight in its timezone, DST-aware) and the same totals as `analytics.Today`, matching the website list and the overview's "today" numbers.
+- `24h`, `7d` and `30d` are rolling windows ending at the server's current time (including the current second) and use the same `Stats` totals as the overview for the equivalent range.
+- The value is rendered as a raw integer (not abbreviated). The SVG is valid XML with `role="img"`, `<title>`, and `aria-label`; the custom `label` is XML-escaped and control characters or invalid UTF-8 are rejected.
+- `200` responses carry `Content-Type: image/svg+xml; charset=utf-8`, `Cache-Control: public, max-age=60`, and `Vary: Authorization`. Because the response may be cached for up to a minute, a badge can trail the dashboard by up to about 60 seconds.
 
 Errors use the normal JSON error format:
 
@@ -1306,29 +1043,17 @@ Errors use the normal JSON error format:
 | `405` | Method other than `GET` or `HEAD` |
 | `429` | Per-IP badge rate limit exceeded; `Retry-After` holds the wait in seconds |
 
-Badge requests are throttled per client IP with a token bucket of **120
-requests per minute** (burst 120); `X-Forwarded-For` is honored only from
-trusted proxies. The limiter is in memory, so counters reset on restart.
+Badge requests are throttled per client IP with a token bucket of **120 requests per minute** (burst 120); `X-Forwarded-For` is honored only from trusted proxies. The limiter is in memory, so counters reset on restart.
 
-Because a README badge carries the token in the query string, treat the badge
-URL as a secret: it can appear in browser history, reverse-proxy logs, or
-GitHub's rendered page. Trickle's own access log omits query strings and
-`Authorization` headers, but other proxies may not. Prefer `Authorization:
-Bearer` for scripts, serve Trickle over HTTPS, and rotate or revoke the token
-if a badge URL leaks. Each token stores only its hash, so a leaked database
-does not expose usable tokens.
+Because a README badge carries the token in the query string, treat the badge URL as a secret: it can appear in browser history, reverse-proxy logs, or GitHub's rendered page. Trickle's own access log omits query strings and `Authorization` headers, but other proxies may not. Prefer `Authorization: Bearer` for scripts, serve Trickle over HTTPS, and rotate or revoke the token if a badge URL leaks. Each token stores only its hash, so a leaked database does not expose usable tokens.
 
 ## 6. Read-only share links
 
-Share links expose a public, read-only aggregate dashboard for one website.
-They never require the dashboard cookie, never expose event or session detail,
-custom event properties, visitor identifiers or CSV export, and enforce the
-creator's filters on the server for every query.
+Share links expose a public, read-only aggregate dashboard for one website. They never require the dashboard cookie, never expose event or session detail, custom event properties, visitor identifiers or CSV export, and enforce the creator's filters on the server for every query.
 
 ### 6.1 Management endpoints
 
-All management endpoints require a signed-in dashboard session and the
-`X-Trickle-Client: dashboard` header (plus a matching `Origin` when present).
+All management endpoints require a signed-in dashboard session and the `X-Trickle-Client: dashboard` header (plus a matching `Origin` when present).
 
 | Method | Path | Description |
 |---|---|---|
@@ -1353,12 +1078,7 @@ Share object:
 }
 ```
 
-`createdAt`, `expiresAt`, `lastUsedAt` and `revokedAt` are Unix
-milliseconds; `expiresAt`, `lastUsedAt` and `revokedAt` are `null` when
-absent. The token, its hash and the password hash are never returned by the
-list endpoint. `prefix` is a display-only token prefix. Tokens are
-`trickle_sh_` followed by 32 random bytes encoded as base64url; only the
-SHA-256 hex hash is stored.
+`createdAt`, `expiresAt`, `lastUsedAt` and `revokedAt` are Unix milliseconds; `expiresAt`, `lastUsedAt` and `revokedAt` are `null` when absent. The token, its hash and the password hash are never returned by the list endpoint. `prefix` is a display-only token prefix. Tokens are `trickle_sh_` followed by 32 random bytes encoded as base64url; only the SHA-256 hex hash is stored.
 
 Create request:
 
@@ -1372,26 +1092,13 @@ Create request:
 ```
 
 - `name`: required, trimmed, at most 100 bytes.
-- `filters`: optional array of up to 10 `field:op:value` strings using the
-  same fields and operators as §3. They are validated by the analytics parser
-  and stored canonically; every public query ANDs them in.
-- `expiresAt`: optional Unix milliseconds, strictly in the future (stored as
-  Unix milliseconds).
-- `password`: optional; 8 to 1024 bytes (the dashboard password policy).
-  Stored as a PBKDF2-SHA256 hash. Empty or omitted means no password.
-- Response: `201` with the share object plus one-time `token` and `link`
-  (`http(s)://<host>/#/share/<token>`). The plaintext token and full URL are
-  returned only here and from rotate; they cannot be retrieved again.
-- Errors: `400` for validation (empty/too-long name, invalid filter, more than
-  10 filters, expiry not in the future, password too short/long, invalid
-  body), `401` without a dashboard session, `403` without the client header,
-  `404` for an unknown or soft-deleted website, or a share belonging to
-  another website.
-- Rotate returns `200` with the updated share object plus a fresh one-time
-  `token` and `link`; the old URL stops resolving immediately. Rotating a
-  revoked or expired share returns `409`; an unknown share returns `404`.
-- Revoke returns `204` even when the share was already revoked; later public
-  requests get `410`. Revoking an unknown share returns `404`.
+- `filters`: optional array of up to 10 `field:op:value` strings using the same fields and operators as §3. They are validated by the analytics parser and stored canonically; every public query ANDs them in.
+- `expiresAt`: optional Unix milliseconds, strictly in the future (stored as Unix milliseconds).
+- `password`: optional; 8 to 1024 bytes (the dashboard password policy). Stored as a PBKDF2-SHA256 hash. Empty or omitted means no password.
+- Response: `201` with the share object plus one-time `token` and `link` (`http(s)://<host>/#/share/<token>`). The plaintext token and full URL are returned only here and from rotate; they cannot be retrieved again.
+- Errors: `400` for validation (empty/too-long name, invalid filter, more than 10 filters, expiry not in the future, password too short/long, invalid body), `401` without a dashboard session, `403` without the client header, `404` for an unknown or soft-deleted website, or a share belonging to another website.
+- Rotate returns `200` with the updated share object plus a fresh one-time `token` and `link`; the old URL stops resolving immediately. Rotating a revoked or expired share returns `409`; an unknown share returns `404`.
+- Revoke returns `204` even when the share was already revoked; later public requests get `410`. Revoking an unknown share returns `404`.
 
 ### 6.2 Public endpoints
 
@@ -1403,21 +1110,13 @@ Create request:
 | GET | `/api/public/share/{token}/pageviews` | link (+ grant if password) | Time series |
 | GET | `/api/public/share/{token}/metrics` | link (+ grant if password) | Aggregate breakdown |
 
-These routes are unauthenticated and never use the dashboard session. Only
-`POST .../unlock` is exempt from the CSRF client header; every other non-GET
-path keeps the normal CSRF rules. None of `/events`, `/sessions`, `/export`,
-`/realtime`, `/reset` or any write operation exists under the public prefix.
+These routes are unauthenticated and never use the dashboard session. Only `POST .../unlock` is exempt from the CSRF client header; every other non-GET path keeps the normal CSRF rules. None of `/events`, `/sessions`, `/export`, `/realtime`, `/reset` or any write operation exists under the public prefix.
 
 Link state and errors:
 
-- Missing, malformed or unknown token, or a share whose website was
-  soft-deleted: `404` with code `share_not_found`.
-- Revoked link: `410` code `share_revoked`. Expired link: `410` code
-  `share_expired`. Both are checked on every request (public responses are
-  not cached), so they take effect immediately.
-- Password-protected link without a valid grant: `401` code
-  `password_required` from every public endpoint, including metadata; no
-  statistics are returned.
+- Missing, malformed or unknown token, or a share whose website was soft-deleted: `404` with code `share_not_found`.
+- Revoked link: `410` code `share_revoked`. Expired link: `410` code `share_expired`. Both are checked on every request (public responses are not cached), so they take effect immediately.
+- Password-protected link without a valid grant: `401` code `password_required` from every public endpoint, including metadata; no statistics are returned.
 - Every public response sets `Cache-Control: no-store`.
 
 Metadata response; it never contains the token/hash or admin fields:
@@ -1435,64 +1134,30 @@ Metadata response; it never contains the token/hash or admin fields:
 Password flow:
 
 1. `POST /api/public/share/{token}/unlock` with `{"password":"..."}`.
-2. Success: `200` `{"grant":"sg1....","expiresAt":1736503600000}` (Unix
-   milliseconds, one hour). Send the grant on every following public request
-   as `X-Trickle-Share-Grant: <grant>`. Grants are HMAC-SHA256 signed with the
-   server secret, bound to one share ID, and expire after one hour (or when the
-   link is revoked or expired); a grant is not accepted for another share.
-3. Wrong password: `401` code `invalid_password`. Empty password: `400`.
-   Unlocking a link without a password: `400` code `password_not_required`.
-4. Failed unlocks are throttled per client IP like dashboard logins: after 5
-   failures that IP receives `429` with `Retry-After` and is blocked for 15
-   minutes (using a limiter separate from dashboard login).
+2. Success: `200` `{"grant":"sg1....","expiresAt":1736503600000}` (Unix milliseconds, one hour). Send the grant on every following public request as `X-Trickle-Share-Grant: <grant>`. Grants are HMAC-SHA256 signed with the server secret, bound to one share ID, and expire after one hour (or when the link is revoked or expired); a grant is not accepted for another share.
+3. Wrong password: `401` code `invalid_password`. Empty password: `400`. Unlocking a link without a password: `400` code `password_not_required`.
+4. Failed unlocks are throttled per client IP like dashboard logins: after 5 failures that IP receives `429` with `Retry-After` and is blocked for 15 minutes (using a limiter separate from dashboard login).
 
-Public analytics query parameters: `startAt`/`endAt` (Unix milliseconds;
-default the last 24 hours; `endAt > startAt`; range at most 5 years),
-`unit` (`hour`, `day`, `week` or `month`), `compare=prev`, and `search`
-(at most 200 characters). The share's saved filters are always ANDed in; a
-caller-supplied `filter` parameter is rejected with `400` (`filter is fixed
-by the share link`) so the scope cannot be widened. `compare` only accepts
-`prev`. Buckets use the website timezone.
+Public analytics query parameters: `startAt`/`endAt` (Unix milliseconds; default the last 24 hours; `endAt > startAt`; range at most 5 years), `unit` (`hour`, `day`, `week` or `month`), `compare=prev`, and `search` (at most 200 characters). The share's saved filters are always ANDed in; a caller-supplied `filter` parameter is rejected with `400` (`filter is fixed by the share link`) so the scope cannot be widened. `compare` only accepts `prev`. Buckets use the website timezone.
 
-Responses use the same aggregate shapes as §3.1–§3.3. Public `metrics`
-accepts only aggregate metric types (`path`, `entry`, `exit`, `referrer`,
-`channel`, `country`, `region`, `city`, `browser`, `os`, `device`,
-`screen`, `language`, `hostname`, `event`, `tag` and `utm_*`), with
-`limit` 1–100 and `offset >= 0`; unknown types or out-of-range paging return
-`400`. Responses contain aggregate values, counts and visitors only — no
-event/session rows, `sessionId`, `props`, IP data or export. Successful
-public access records `last_used_at` on the link (at most one write per link
-per minute; the first use is always recorded).
+Responses use the same aggregate shapes as §3.1–§3.3. Public `metrics` accepts only aggregate metric types (`path`, `entry`, `exit`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`, `device`, `screen`, `language`, `hostname`, `event`, `tag` and `utm_*`), with `limit` 1–100 and `offset >= 0`; unknown types or out-of-range paging return `400`. Responses contain aggregate values, counts and visitors only — no event/session rows, `sessionId`, `props`, IP data or export. Successful public access records `last_used_at` on the link (at most one write per link per minute; the first use is always recorded).
 
 ## 7. Caching and performance
 
-- Successful `stats`, `pageviews`, `metrics`, `vitals`, and `overview` responses are cached
-  in memory for **30 seconds**. The key is the full path plus query string.
-  Website create/update/delete/reset operations flush the cache; other writes do
-  not.
+- Successful `stats`, `pageviews`, `metrics`, `vitals`, and `overview` responses are cached in memory for **30 seconds**. The key is the full path plus query string. Website create/update/delete/reset operations flush the cache; other writes do not.
 - `events`, `sessions`, `realtime`, and `export` are not cached.
-- `events` and `sessions` use keyset cursors (`nextCursor` / `cursor`) instead of
-  `OFFSET` on cursor pages; `page` remains as a legacy offset compatibility
-  mode. On a 1,000,000-event / 365-day fixture `make bench-large` measured an
-  event first page at ~56 ms, a deep keyset cursor page at ~53 ms, and the same
-  deep page via legacy `offset` at ~125 ms. Session list aggregation over the
-  whole range dominates at this size (~1.6 s for both keyset and offset), so
-  the cursor mainly avoids the additional offset scan.
-- `explain` regression tests assert both keyset list plans use
-  `idx_event_site_time` and contain no `SCAN event`/`SCAN session`.
+- `events` and `sessions` use keyset cursors (`nextCursor` / `cursor`) instead of `OFFSET` on cursor pages; `page` remains as a legacy offset compatibility mode. On a 1,000,000-event / 365-day fixture `make bench-large` measured an event first page at ~56 ms, a deep keyset cursor page at ~53 ms, and the same deep page via legacy `offset` at ~125 ms. Session list aggregation over the whole range dominates at this size (~1.6 s for both keyset and offset), so the cursor mainly avoids the additional offset scan.
+- `explain` regression tests assert both keyset list plans use `idx_event_site_time` and contain no `SCAN event`/`SCAN session`.
 - Target: 30-day range with ~10k events, P95 under 400 ms.
 
 
 ## 8. Dashboard extensions
 
-All endpoints below are administrator-session endpoints unless noted. Responses
-that return timestamps use Unix milliseconds for entity timestamps and Unix
-seconds inside analytics buckets, matching the rest of the API.
+All endpoints below are administrator-session endpoints unless noted. Responses that return timestamps use Unix milliseconds for entity timestamps and Unix seconds inside analytics buckets, matching the rest of the API.
 
 ### 8.1 Saved segments
 
-A saved segment is a named filter set, either tied to one website
-(`websiteId`) or global (`websiteId: null`).
+A saved segment is a named filter set, either tied to one website (`websiteId`) or global (`websiteId: null`).
 
 | Method | Path | Notes |
 |---|---|---|
@@ -1501,16 +1166,11 @@ A saved segment is a named filter set, either tied to one website
 | `PATCH` | `/api/segments/{segmentId}` | Partial `{"name"?,"filters"?}`. |
 | `DELETE` | `/api/segments/{segmentId}` | `204`. |
 
-Filters use the same canonical grammar and limits as share links (up to 10
-filters). Segment names are unique case-insensitively within their scope;
-duplicates return `409`. Invalid filters or names return `400`.
+Filters use the same canonical grammar and limits as share links (up to 10 filters). Segment names are unique case-insensitively within their scope; duplicates return `409`. Invalid filters or names return `400`.
 
 ### 8.2 Event annotations and chart comparison
 
-`GET /api/websites/{id}/pageviews` and the overview `pageviews` field accept
-`compare=prev`. When set, they include a `comparison` `SeriesResult` with the
-previous equal-length period (the same time shift used by `stats` comparison),
-so the trend chart overlay and KPI deltas describe the same two windows.
+`GET /api/websites/{id}/pageviews` and the overview `pageviews` field accept `compare=prev`. When set, they include a `comparison` `SeriesResult` with the previous equal-length period (the same time shift used by `stats` comparison), so the trend chart overlay and KPI deltas describe the same two windows.
 
 Annotation endpoints:
 
@@ -1521,13 +1181,7 @@ Annotation endpoints:
 | `PATCH` | `/api/websites/{id}/annotations/{annotationId}` | Partial update of title/description/category/at. |
 | `DELETE` | `/api/websites/{id}/annotations/{annotationId}` | `204`. |
 
-Share links hide annotations by default. Creation accepts
-`includeAnnotations: true`; `PATCH /api/websites/{id}/shares/{shareId}` with
-`{"includeAnnotations": true|false}` toggles it for an active share. Public
-metadata includes `includeAnnotations`. Only when enabled does
-`GET /api/public/share/{token}/annotations` (same grant rules and range query
-parameters as other public endpoints) return the annotations; otherwise it
-returns `403` code `annotations_disabled`.
+Share links hide annotations by default. Creation accepts `includeAnnotations: true`; `PATCH /api/websites/{id}/shares/{shareId}` with `{"includeAnnotations": true|false}` toggles it for an active share. Public metadata includes `includeAnnotations`. Only when enabled does `GET /api/public/share/{token}/annotations` (same grant rules and range query parameters as other public endpoints) return the annotations; otherwise it returns `403` code `annotations_disabled`.
 
 ### 8.3 Webhook notifications
 
@@ -1542,43 +1196,21 @@ Manage outbound webhooks under `/api/settings/webhooks`:
 | `POST` | `/api/settings/webhooks/{id}/rotate-secret` | Returns a new `secret` once. |
 | `POST` | `/api/settings/webhooks/{id}/test` | Sends one test event with a single attempt and returns `{ok,statusCode,attempts,error,durationMs}`. |
 
-Subscribable events: `summary.daily`, `summary.weekly`,
-`alert.write_failure`, `alert.geoip_failure`, `alert.disk`,
-`alert.database` and `traffic.spike`. Events use the envelope
-`{"id","type","createdAt","version":1,"data":...}` and never include IP or
-session detail. Summaries contain per-site totals and top pages.
+Subscribable events: `summary.daily`, `summary.weekly`, `alert.write_failure`, `alert.geoip_failure`, `alert.disk`, `alert.database` and `traffic.spike`. Events use the envelope `{"id","type","createdAt","version":1,"data":...}` and never include IP or session detail. Summaries contain per-site totals and top pages.
 
-Requests include `X-Trickle-Event`, `X-Trickle-Delivery`,
-`X-Trickle-Timestamp` (Unix seconds) and `X-Trickle-Signature`.
-Signature verification:
+Requests include `X-Trickle-Event`, `X-Trickle-Delivery`, `X-Trickle-Timestamp` (Unix seconds) and `X-Trickle-Signature`. Signature verification:
 
 ```text
 signature = "sha256=" + hex(HMAC-SHA256(secret, timestamp + "." + raw_body))
 ```
 
-Failed deliveries retry up to `maxRetries` using exponential backoff (2s, 10s,
-60s), with a per-attempt timeout from `timeoutSeconds`; redirects are not
-followed. Delivery logs redact URL query strings, secrets and credentials. A
-tiny built-in scheduler creates daily/weekly summaries per website timezone,
-checks disk usage and database health, and detects traffic spikes; no external
-queue or worker is required.
+Failed deliveries retry up to `maxRetries` using exponential backoff (2s, 10s, 60s), with a per-attempt timeout from `timeoutSeconds`; redirects are not followed. Delivery logs redact URL query strings, secrets and credentials. A tiny built-in scheduler creates daily/weekly summaries per website timezone, checks disk usage and database health, and detects traffic spikes; no external queue or worker is required.
 
 ### 8.4 Browser error monitoring
 
-Disabled by default. Enable with `TRICKLE_ERRORS_ENABLED=true`; retention is
-separate via `TRICKLE_ERROR_RETENTION_DAYS` (default 30, `0` disables error
-cleanup). When disabled, `type=error` collection requests keep the historical
-no-op response and error endpoints return empty/404 results.
+Disabled by default. Enable with `TRICKLE_ERRORS_ENABLED=true`; retention is separate via `TRICKLE_ERROR_RETENTION_DAYS` (default 30, `0` disables error cleanup). When disabled, `type=error` collection requests keep the historical no-op response and error endpoints return empty/404 results.
 
-When enabled, the collector accepts tracker error payloads
-(`type:"error"`), stores them in `error_event`, rate-limits reports per website
-per minute (default 60), deduplicates tracker retries by `eventId` (or a
-derived key), trims limits (name 100, message 500, stack 8000, page 500,
-release 100, environment 50, up to 20 tags), and scrubs emails, JWTs, bearer
-tokens, secret-like key/value pairs, URL query strings and card-like numbers on
-the server as well as in the tracker. Errors are grouped by a fingerprint
-derived from an explicit tracker fingerprint or name/message/first stack
-frame/page/release/environment.
+When enabled, the collector accepts tracker error payloads (`type:"error"`), stores them in `error_event`, rate-limits reports per website per minute (default 60), deduplicates tracker retries by `eventId` (or a derived key), trims limits (name 100, message 500, stack 8000, page 500, release 100, environment 50, up to 20 tags), and scrubs emails, JWTs, bearer tokens, secret-like key/value pairs, URL query strings and card-like numbers on the server as well as in the tracker. Errors are grouped by a fingerprint derived from an explicit tracker fingerprint or name/message/first stack frame/page/release/environment.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -1587,13 +1219,7 @@ frame/page/release/environment.
 
 ### 8.5 Traffic filter rules
 
-Exclude or include internal traffic by IP/CIDR, path prefix, country or
-user-agent substring. Site rules apply only to their website; global rules
-(`websiteId: null`) apply to every website. Enabled rules are evaluated by
-priority descending; on ties site rules run before global rules. The first
-matching rule's action wins (`exclude` drops collection, `include` keeps it).
-Excluded requests still receive a normal `200` no-op collection response but
-write no events.
+Exclude or include internal traffic by IP/CIDR, path prefix, country or user-agent substring. Site rules apply only to their website; global rules (`websiteId: null`) apply to every website. Enabled rules are evaluated by priority descending; on ties site rules run before global rules. The first matching rule's action wins (`exclude` drops collection, `include` keeps it). Excluded requests still receive a normal `200` no-op collection response but write no events.
 
 | Method | Path | Notes |
 |---|---|---|

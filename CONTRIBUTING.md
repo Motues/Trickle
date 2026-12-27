@@ -1,8 +1,6 @@
 # Contributing
 
-Thanks for taking the time to improve Trickle. This project is a small,
-single-maintainer codebase, so the most useful contributions are focused bug
-reports, tests, documentation fixes, and small patches.
+Thanks for taking the time to improve Trickle. This project is a small, single-maintainer codebase, so the most useful contributions are focused bug reports, tests, documentation fixes, and small patches.
 
 ## Development setup
 
@@ -20,9 +18,7 @@ pnpm --dir web install
 node scripts/dev.mjs
 ```
 
-`scripts/dev.mjs` builds a temporary Go binary, starts the API on
-<http://127.0.0.1:3000>, and starts Vite with HMR on <http://127.0.0.1:5173>.
-The Vite server proxies `/api`, `/healthz`, and `/script.js` to the API.
+`scripts/dev.mjs` builds a temporary Go binary, starts the API on <http://127.0.0.1:3000>, and starts Vite with HMR on <http://127.0.0.1:5173>. The Vite server proxies `/api`, `/healthz`, and `/script.js` to the API.
 
 To run a production-like build:
 
@@ -34,9 +30,7 @@ go build -trimpath -ldflags "-s -w" -o bin/trickle ./cmd/trickle
 
 ## Before opening a pull request
 
-CI runs on pull requests and pushes to `main` (documentation-only changes skip
-the heavier jobs), while release tags run the Release workflow. Run the same
-checks locally before opening a pull request:
+CI runs on pull requests and pushes to `main` (documentation-only changes skip the heavier jobs), while release tags run the Release workflow. Run the same checks locally before opening a pull request:
 
 ```bash
 gofmt -w $(git ls-files '*.go')   # or gofmt -w on the files you changed
@@ -52,8 +46,7 @@ pnpm --dir web run check:i18n
 pnpm --dir web run build
 ```
 
-`pnpm --dir web run format` rewrites files with Prettier, and
-`pnpm --dir web run test:watch` runs Vitest in watch mode.
+`pnpm --dir web run format` rewrites files with Prettier, and `pnpm --dir web run test:watch` runs Vitest in watch mode.
 
 If your change touches the tracker, rebuild it and commit the generated script:
 
@@ -61,9 +54,7 @@ If your change touches the tracker, rebuild it and commit the generated script:
 make tracker
 ```
 
-If it touches the Dockerfile or Compose file, build the image and check the
-health endpoint. The image embeds `web/dist` instead of building the dashboard
-itself, so build the dashboard first (`make docker` does both):
+If it touches the Dockerfile or Compose file, build the image and check the health endpoint. The image embeds `web/dist` instead of building the dashboard itself, so build the dashboard first (`make docker` does both):
 
 ```bash
 pnpm --dir web run build
@@ -86,8 +77,7 @@ Browser tests are opt-in because they need Chrome or Edge:
 make e2e
 ```
 
-The README images are generated from a seeded demo instance with the same
-browser setup. Regenerating them overwrites `docs/screenshots/`:
+The README images are generated from a seeded demo instance with the same browser setup. Regenerating them overwrites `docs/screenshots/`:
 
 ```bash
 make screenshots
@@ -95,16 +85,11 @@ make screenshots
 
 ## Code guidelines
 
-- Keep the runtime dependency-free where possible. The backend uses the Go
-  standard library plus chi, goose, and the pure-Go SQLite driver.
-- Put SQL in `internal/store` or `internal/analytics`; do not open database
-  connections elsewhere.
-- Keep the public HTTP contract in sync with `docs/en/api.md` and
-  `docs/zh-CN/api.md`. If a field or status code changes, update both.
-- Add tests for behavior changes. Store and analytics tests use temporary SQLite
-  files; HTTP tests use `httptest`.
-- Keep the dashboard accessible: labels for form controls, keyboard-operable
-  menus, and visible focus states.
+- Keep the runtime dependency-free where possible. The backend uses the Go standard library plus chi, goose, and the pure-Go SQLite driver.
+- Put SQL in `internal/store` or `internal/analytics`; do not open database connections elsewhere.
+- Keep the public HTTP contract in sync with `docs/en/api.md` and `docs/zh-CN/api.md`. If a field or status code changes, update both.
+- Add tests for behavior changes. Store and analytics tests use temporary SQLite files; HTTP tests use `httptest`.
+- Keep the dashboard accessible: labels for form controls, keyboard-operable menus, and visible focus states.
 - Do not commit databases, binaries, `web/dist`, `dist`, or `node_modules`.
 
 ## Documentation
@@ -114,9 +99,9 @@ User-facing documentation is maintained in English and Chinese:
 - `README.md` and `README.zh-CN.md`
 - `docs/en/` and `docs/zh-CN/`
 
-When changing configuration, deployment, tracking, or the HTTP API, update both
-language versions. New user-facing material belongs in the `docs/en` and
-`docs/zh-CN` trees.
+When changing configuration, deployment, tracking, or the HTTP API, update both language versions. New user-facing material belongs in the `docs/en` and `docs/zh-CN` trees.
+
+Keep each prose paragraph and list item on a single line in the Markdown source. Do not hard-wrap sentences at a fixed column; leave wrapping to the editor or renderer. Fenced code blocks and tables are exempt.
 
 ## Reporting bugs
 
@@ -127,10 +112,8 @@ Include:
 - the relevant log lines and the failing request/response;
 - whether the problem reproduces with the default configuration.
 
-For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a
-public issue.
+For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## License
 
-By contributing, you agree that your contribution is licensed under the
-[MIT License](LICENSE).
+By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE).

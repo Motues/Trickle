@@ -2,16 +2,13 @@
 
 [简体中文](../zh-CN/tracking.md) · **English**
 
-Trickle serves the vendored Umami v3.5.1 tracker at `/script.js`. Add one script
-tag to the pages you want to measure:
+Trickle serves the vendored Umami v3.5.1 tracker at `/script.js`. Add one script tag to the pages you want to measure:
 
 ```html
 <script defer src="https://analytics.example.com/script.js"></script>
 ```
 
-Replace `analytics.example.com` with the public origin of your Trickle instance.
-The tracker sends events to `/api/send` on the same origin unless `data-host-url`
-is set.
+Replace `analytics.example.com` with the public origin of your Trickle instance. The tracker sends events to `/api/send` on the same origin unless `data-host-url` is set.
 
 ## Website IDs and domains
 
@@ -23,22 +20,15 @@ There are two ways to tell Trickle which website an event belongs to.
 2. Set its **domain** to the site's hostname, for example `example.com`.
 3. Use the plain script tag above.
 
-When `payload.website` is empty, the server takes the hostname from
-`payload.url` (falling back to `payload.hostname`) and matches the website's
-`domain` field.
+When `payload.website` is empty, the server takes the hostname from `payload.url` (falling back to `payload.hostname`) and matches the website's `domain` field.
 
 Domain matching rules:
 
-- Matching ignores the protocol, port, path, query string, a trailing dot, and a
-  leading `www.`. `example.com` also matches `https://www.example.com/path`.
-- A website can list several domains separated by commas, semicolons, or
-  whitespace: `example.com, shop.example.net`.
-- `*.example.com` and `.example.com` are wildcards: they match the root domain
-  and any subdomain. An exact domain does **not** match subdomains.
-- If more than one website matches, the website created earliest wins. Use
-  `data-website-id` when one hostname serves multiple websites.
-- The domain index is cached for 60 seconds and invalidated when a website is
-  created, updated, or deleted.
+- Matching ignores the protocol, port, path, query string, a trailing dot, and a leading `www.`. `example.com` also matches `https://www.example.com/path`.
+- A website can list several domains separated by commas, semicolons, or whitespace: `example.com, shop.example.net`.
+- `*.example.com` and `.example.com` are wildcards: they match the root domain and any subdomain. An exact domain does **not** match subdomains.
+- If more than one website matches, the website created earliest wins. Use `data-website-id` when one hostname serves multiple websites.
+- The domain index is cached for 60 seconds and invalidated when a website is created, updated, or deleted.
 - No match returns `400 website not found`; the tracker silently drops the event.
 
 ### Option B: explicit website ID
@@ -50,27 +40,23 @@ Copy the website UUID from the dashboard and add it to the snippet:
         data-website-id="6d1c2b3a-0000-0000-0000-000000000000"></script>
 ```
 
-The ID always takes precedence over domain matching. This is the most reliable
-choice when several websites share a hostname or when the page URL is rewritten
-by a proxy.
+The ID always takes precedence over domain matching. This is the most reliable choice when several websites share a hostname or when the page URL is rewritten by a proxy.
 
 ## Single-page applications
 
-The tracker hooks `history.pushState`, `history.replaceState`, and `popstate`, so
-normal SPA route changes are counted without extra code. It waits 300 ms after a
-route change, then sends a pageview using the new URL and the previous URL as
-the referrer.
+The tracker hooks `history.pushState`, `history.replaceState`, and `popstate`, so normal SPA route changes are counted without extra code. It waits 300 ms after a route change, then sends a pageview using the new URL and the last recorded URL as the internal referrer path. Rapid changes within that window are coalesced; returning to the last recorded page does not count twice. A pending pageview is flushed immediately when the page is hidden or unloaded, and a page restored from the bfcache is counted again.
 
-Hash-only changes are ignored by the `popstate` handler. If your router uses
-hash routes and you want them counted as separate pages, call
-`window.umami.track()` manually or use the custom event API.
+Hash-only changes are ignored by the `popstate` handler. If your router uses hash routes and you want them counted as separate pages, call `window.umami.track()` manually or use the custom event API.
+
+## Source attribution
+
+The first external referrer of a visit (a new visit starts after 30 minutes of inactivity) becomes that visit's source. Later same-site navigations and SPA route changes no longer send an external referrer, but the overview referrer breakdown, channel classification, filters, event list, and export still use the entry source. Direct visits, bookmarks, typed URLs, and source sites that send `Referrer-Policy: no-referrer` still appear as `(direct)`.
 
 ## Custom events
 
 ### Declarative click tracking
 
-Add `data-umami-event` to an element. Any `data-umami-event-*` attribute becomes
-a property of the event:
+Add `data-umami-event` to an element. Any `data-umami-event-*` attribute becomes a property of the event:
 
 ```html
 <button
@@ -81,9 +67,7 @@ a property of the event:
 </button>
 ```
 
-The event name is `signup`; its properties are `plan=pro` and
-`source=pricing`. The tracker delays same-origin navigation briefly so the event
-can be sent.
+The event name is `signup`; its properties are `plan=pro` and `source=pricing`. The tracker delays same-origin navigation briefly so the event can be sent.
 
 ### JavaScript API
 
@@ -98,8 +82,17 @@ window.umami.identify('user-1234')
 window.umami.track()
 ```
 
-`identify` does not create a dashboard user; it only adds a distinct ID to the
-session payload.
+`identify` does not create a dashboard user; it only adds a distinct ID to the session payload.
+
+### Event data limits
+
+The `data` passed to `umami.track(name, data)` or `umami.identify`, and the properties collected from `data-umami-event-*`, are normalized before sending:
+
+- numbers are rounded to at most 4 decimal places;
+- strings are truncated to 500 characters;
+- arrays are serialized to a JSON string and truncated to 500 characters;
+- objects keep at most 50 properties and 32 levels of nesting; circular references become `[Circular]`;
+- the serialized `data` is limited to 8 KB, with properties dropped from the end when it is too large.
 
 ## Core Web Vitals
 
@@ -110,21 +103,13 @@ Set `data-performance="true"` on the script tag to collect Core Web Vitals:
         data-performance="true"></script>
 ```
 
-When the page is hidden or left, the tracker sends a separate `performance`
-event with the readings it observed: `lcp`, `inp`, `cls`, `fcp`, and `ttfb`.
-LCP, INP, FCP, and TTFB are in milliseconds; CLS is unitless. Metrics the
-browser does not report are omitted instead of being sent as zero.
+When the page is hidden, left, or has been open for about 10 seconds, the tracker sends a separate `performance` event with the readings it observed: `lcp`, `inp`, `cls`, `fcp`, and `ttfb`. LCP, INP, FCP, and TTFB are in milliseconds; CLS is unitless. Metrics the browser does not report are omitted instead of being sent as zero, and no event is sent when nothing was observed. Performance events do not include time on page.
 
-The dashboard **Vitals** page aggregates these samples into p75 values by page,
-device, and browser, coloured by Core Web Vitals rating. Only pages with at
-least five performance samples appear in the page breakdown by default, and
-metrics with fewer than five samples are flagged so a single visit is not
-overinterpreted.
+The dashboard **Vitals** page aggregates these samples into p75 values by page, device, and browser, coloured by Core Web Vitals rating. Only pages with at least five performance samples appear in the page breakdown by default, and metrics with fewer than five samples are flagged so a single visit is not overinterpreted.
 
 ## Tracker options
 
-All options are attributes on the script tag, or fields on
-`window.umamiConfig` if you initialize the tracker manually.
+All options are attributes on the script tag, or fields on `window.umamiConfig` if you initialize the tracker manually.
 
 | Attribute | Default | Description |
 |---|---|---|
@@ -136,7 +121,8 @@ All options are attributes on the script tag, or fields on
 | `data-do-not-track` | `false` | Set to `true` to skip tracking when the browser sends DNT. |
 | `data-exclude-search` | `false` | Set to `true` to drop query strings from tracked URLs. |
 | `data-exclude-hash` | `false` | Set to `true` to drop fragments from tracked URLs. |
-| `data-performance` | `false` | Set to `true` to collect Core Web Vitals and page duration. |
+| `data-performance` | `false` | Set to `true` to collect Core Web Vitals. |
+| `data-errors` | `false` | Set to `true` to report browser errors; also set `TRICKLE_ERRORS_ENABLED=true` on the server. |
 | `data-tag` | empty | A label attached to events. |
 | `data-before-send` | empty | Name of a global function that can modify or drop a payload. |
 | `data-fetch-credentials` | `omit` | Fetch credentials mode for collection requests. |
@@ -151,9 +137,9 @@ Example with a CDN-hosted script and a domain allowlist:
   data-performance="true"></script>
 ```
 
-`data-domains` is enforced by the browser and uses exact hostname comparison.
-The server-side domain matcher is broader (it supports wildcards); the two
-settings are independent.
+`data-domains` is enforced by the browser and uses exact hostname comparison. The server-side domain matcher is broader (it supports wildcards); the two settings are independent.
+
+`data-auto-track` (declarative clicks), `data-auto-pageview` (automatic pageviews), and `data-performance` (performance collection) are independent.
 
 ### `beforeSend`
 
@@ -172,44 +158,15 @@ Returning `null` drops the event. The function may return a promise.
 
 ## Privacy boundaries and query strings
 
-The tracker derives the page URL from `location.href`. By default
-(`TRICKLE_QUERY_PARAMS=all`) the server stores the complete query string in the event's
-`url_query` and shows it in the event log/details, API and CSV exports. Query strings can
-contain password-reset tokens, OAuth `code` values, login or invitation tokens and email
-tracking parameters, which should not be kept verbatim. The privacy boundaries are:
+The tracker derives the page URL from `location.href`. By default (`TRICKLE_QUERY_PARAMS=all`) the server stores the complete query string in the event's `url_query` and shows it in the event log/details, API and CSV exports. Query strings can contain password-reset tokens, OAuth `code` values, login or invitation tokens and email tracking parameters, which should not be kept verbatim. The privacy boundaries are:
 
-- **Server-side policy (recommended)**: set `TRICKLE_QUERY_PARAMS=redact` to replace
-  values of common sensitive parameters with `redacted`, or `strip` to drop the query
-  string entirely. `TRICKLE_QUERY_PARAM_ALLOWLIST` keeps only parameters needed for
-  analytics, for example `utm_source,utm_medium,utm_campaign,page`. The policy runs
-  before storage, so the database, dashboard, API and exports never contain the masked or
-  dropped values. See [Configuration](configuration.md) for the combination semantics.
-- **UTM still works**: the `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`
-  and `utm_term` attribution columns are always derived from the original URL.
-  `redact` keeps these parameters verbatim; `strip` or an allowlist only removes them
-  from `url_query` and does not affect UTM reporting. Note that `utm_*` values are still
-  stored in their attribution columns even under `strip`, so do not put sensitive data in
-  them.
-- **Client-side opt-out (supplementary)**: the tracker's `data-exclude-search="true"`
-  drops the query string before sending, and `beforeSend` can rewrite or drop
-  `payload.url`. Client-side handling only constrains browsers running that script; it
-  cannot stop direct requests to the public collection endpoint, so it does not replace
-  the server policy.
-- **Other fields are outside the query-string policy**: `url_path` (including any
-  hash/fragment), the page title and custom event properties (`data-umami-event-*` or the
-  `track()` data) are stored as sent; the referrer keeps only its hostname and path, not
-  its query string. Do not put sensitive data in titles, paths, hashes, custom properties
-  or referrers. Use `data-exclude-hash="true"` to drop fragments.
-- **Historical data is not backfilled or cleaned**: changing the policy only affects
-  events collected afterwards. Existing `url_query` values, backups and exports stay as
-  they are. If sensitive parameters were collected, stop writers, clean `url_query` in
-  the database manually, and rotate the exposed tokens or passwords. Soft-deleted
-  websites also keep their event rows.
+- **Server-side policy (recommended)**: set `TRICKLE_QUERY_PARAMS=redact` to replace values of common sensitive parameters with `redacted`, or `strip` to drop the query string entirely. `TRICKLE_QUERY_PARAM_ALLOWLIST` keeps only parameters needed for analytics, for example `utm_source,utm_medium,utm_campaign,page`. The policy runs before storage, so the database, dashboard, API and exports never contain the masked or dropped values. See [Configuration](configuration.md) for the combination semantics.
+- **UTM still works**: the `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term` attribution columns are always derived from the original URL. `redact` keeps these parameters verbatim; `strip` or an allowlist only removes them from `url_query` and does not affect UTM reporting. Note that `utm_*` values are still stored in their attribution columns even under `strip`, so do not put sensitive data in them.
+- **Client-side opt-out (supplementary)**: the tracker's `data-exclude-search="true"` drops the query string before sending, and `beforeSend` can rewrite or drop `payload.url`. Client-side handling only constrains browsers running that script; it cannot stop direct requests to the public collection endpoint, so it does not replace the server policy.
+- **Other fields are outside the query-string policy**: `url_path` (including any hash/fragment), the page title and custom event properties (`data-umami-event-*` or the `track()` data) are stored as sent; the referrer keeps only its hostname and path, not its query string. Do not put sensitive data in titles, paths, hashes, custom properties or referrers. Use `data-exclude-hash="true"` to drop fragments.
+- **Historical data is not backfilled or cleaned**: changing the policy only affects events collected afterwards. Existing `url_query` values, backups and exports stay as they are. If sensitive parameters were collected, stop writers, clean `url_query` in the database manually, and rotate the exposed tokens or passwords. Soft-deleted websites also keep their event rows.
 
-To verify, set `TRICKLE_QUERY_PARAMS=redact` and open
-`https://example.com/p?token=secret&utm_source=hn`: the event details or API should show
-`token=redacted&utm_source=hn`. With `strip`, `url_query` is empty while the UTM
-source is still recorded as `hn`.
+To verify, set `TRICKLE_QUERY_PARAMS=redact` and open `https://example.com/p?token=secret&utm_source=hn`: the event details or API should show `token=redacted&utm_source=hn`. With `strip`, `url_query` is empty while the UTM source is still recorded as `hn`.
 
 ## Content Security Policy
 
@@ -220,21 +177,14 @@ script-src 'self' https://analytics.example.com;
 connect-src 'self' https://analytics.example.com;
 ```
 
-The tracker does not use cookies for collection (`credentials: "omit"` by
-default), so no `cookie` directive changes are needed for tracking. The
-dashboard itself uses an HttpOnly session cookie and is normally served from the
-same origin.
+The tracker does not use cookies for collection (`credentials: "omit"` by default), so no `cookie` directive changes are needed for tracking. The dashboard itself uses an HttpOnly session cookie and is normally served from the same origin.
 
 ## Verification
 
 1. Open the site with the tracker installed.
-2. In the browser developer tools, confirm `GET /script.js` returns JavaScript
-   and `POST /api/send` returns `200`.
-3. Open the Trickle dashboard and check **Realtime**. Events usually appear
-   within a second; cached analytics queries may take up to 30 seconds to
-   refresh.
-4. Check the response body of `/api/send`; it should contain `cache` and usually
-   `sessionId` / `visitId`.
+2. In the browser developer tools, confirm `GET /script.js` returns JavaScript and `POST /api/send` returns `200`.
+3. Open the Trickle dashboard and check **Realtime**. Events usually appear within a second; cached analytics queries may take up to 30 seconds to refresh.
+4. Check the response body of `/api/send`; it should contain `cache` and usually `sessionId` / `visitId`.
 
 ```bash
 curl -fsS https://analytics.example.com/healthz
@@ -253,5 +203,4 @@ curl -fsS -o /dev/null -w '%{http_code}\n' https://analytics.example.com/script.
 | Every visitor has the proxy IP | `TRICKLE_TRUSTED_PROXIES` does not include the proxy, or the proxy does not set `X-Forwarded-For`. |
 | Events from localhost are missing | `TRICKLE_IGNORE_LOCALHOST=true` is set. |
 
-The tracker is intentionally silent on collection failures so it never breaks
-the host page. Use the browser network panel and server logs when debugging.
+The tracker is intentionally silent on collection failures so it never breaks the host page. Use the browser network panel and server logs when debugging.

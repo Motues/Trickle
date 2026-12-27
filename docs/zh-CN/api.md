@@ -2,32 +2,18 @@
 
 **简体中文** · [English](../en/api.md)
 
-同一个二进制同时提供仪表盘、管理 API 和采集端点。本文是管理 API 与
-Umami 兼容采集 API 的公开契约。
+同一个二进制同时提供仪表盘、管理 API 和采集端点。本文是管理 API 与 Umami 兼容采集 API 的公开契约。
 
 - 所有 JSON 端点都在 `/api` 下。
 - `/api/send`、`/api/batch` 是公开端点，不需要登录。
-- 请求参数 `startAt` / `endAt` 是 Unix **毫秒**；响应中的范围和时间桶也是毫秒，
-  但事件的 `createdAt` 与 tracker/数据库一致，是 Unix **秒**。
+- 请求参数 `startAt` / `endAt` 是 Unix **毫秒**；响应中的范围和时间桶也是毫秒，但事件的 `createdAt` 与 tracker/数据库一致，是 Unix **秒**。
 - 时间范围语义是 `[startAt, endAt)`。
-- 错误格式：`{"error":{"code":"400","message":"..."},"requestId":"..."}`，HTTP
-  状态码同时表达类别。`requestId` 是新增字段，与响应头 `X-Request-ID` 一致。
-- 每个响应都带 `X-Request-ID`。格式合法的入站值会被复用，让关联 ID 能跨反向代理
-  传递；否则生成随机的 128 位十六进制 ID。
-- 所有 `/api` 下的写请求（包括登录和登出）都必须带
-  `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。
-  只有 `/api/send` 和 `/api/batch` 例外。
-- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`；有效期由
-  `TRICKLE_SESSION_TTL` 控制，默认 30 天、最长 90 天）鉴权。签名 token 内带随机
-  `jti`，指向 `auth_session` 表的一行；只有该行存在、未撤销且未过期时请求才算已登录。
-  退出登录、退出所有设备、修改密码或用户名都会撤销对应会话，撤销状态持久化在
-  SQLite 中，重启后仍然有效。同源浏览器请求会自动携带该 Cookie。
-- 过期的 `auth_session` 行会在登录和退出登录时顺带清理；已撤销的行保留到其原本的
-  过期时间，这样重启后仍能看到撤销状态。
-- 只读 API 令牌（`trickle_ro_...`）用于只读统计端点与徽章端点：既可通过
-  `Authorization: Bearer` 传给 API，也可在 README 徽章中放在 `token` 查询参数里。
-  令牌在 `/api/tokens` 下用管理员会话 Cookie 管理，服务端只保存 SHA-256 哈希，
-  可以限定单个站点、设置过期时间或撤销。详见第 5 节。
+- 错误格式：`{"error":{"code":"400","message":"..."},"requestId":"..."}`，HTTP 状态码同时表达类别。`requestId` 是新增字段，与响应头 `X-Request-ID` 一致。
+- 每个响应都带 `X-Request-ID`。格式合法的入站值会被复用，让关联 ID 能跨反向代理传递；否则生成随机的 128 位十六进制 ID。
+- 所有 `/api` 下的写请求（包括登录和登出）都必须带 `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。只有 `/api/send` 和 `/api/batch` 例外。
+- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`；有效期由 `TRICKLE_SESSION_TTL` 控制，默认 30 天、最长 90 天）鉴权。签名 token 内带随机 `jti`，指向 `auth_session` 表的一行；只有该行存在、未撤销且未过期时请求才算已登录。退出登录、退出所有设备、修改密码或用户名都会撤销对应会话，撤销状态持久化在 SQLite 中，重启后仍然有效。同源浏览器请求会自动携带该 Cookie。
+- 过期的 `auth_session` 行会在登录和退出登录时顺带清理；已撤销的行保留到其原本的过期时间，这样重启后仍能看到撤销状态。
+- 只读 API 令牌（`trickle_ro_...`）用于只读统计端点与徽章端点：既可通过 `Authorization: Bearer` 传给 API，也可在 README 徽章中放在 `token` 查询参数里。令牌在 `/api/tokens` 下用管理员会话 Cookie 管理，服务端只保存 SHA-256 哈希，可以限定单个站点、设置过期时间或撤销。详见第 5 节。
 
 ## 1. 鉴权
 
@@ -58,14 +44,9 @@ Umami 兼容采集 API 的公开契约。
 }
 ```
 
-未登录时 `authenticated=false`，且没有 `user` 字段。`hasUsers=false` 只会出现在
-首次启动尚未创建管理员时；正常启动会立即创建。
+未登录时 `authenticated=false`，且没有 `user` 字段。`hasUsers=false` 只会出现在首次启动尚未创建管理员时；正常启动会立即创建。
 
-`mustChangePassword` 在使用日志中打印的随机首次启动密码创建账号时为 `true`。
-该标记为 `true` 时，除 `GET /api/auth/me`、`POST /api/auth/logout`、
-`POST /api/auth/logout-all` 和 `POST /api/auth/password` 外，所有需要鉴权的
-管理/只读端点都返回 `403`，错误码为 `password_change_required`。成功改密后会清除
-该标记；显式配置的密码和已有账号默认为 `false`。
+`mustChangePassword` 在使用日志中打印的随机首次启动密码创建账号时为 `true`。该标记为 `true` 时，除 `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/logout-all` 和 `POST /api/auth/password` 外，所有需要鉴权的管理/只读端点都返回 `403`，错误码为 `password_change_required`。成功改密后会清除该标记；显式配置的密码和已有账号默认为 `false`。
 
 ### `POST /api/auth/login`
 
@@ -77,11 +58,9 @@ X-Trickle-Client: dashboard
 {"username":"admin","password":"..."}
 ```
 
-- `204 No Content`，并返回
-  `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`。
+- `204 No Content`，并返回 `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`。
 - `401` 用户名或密码错误，响应不区分具体是哪个错。
-- `429` 失败次数过多（默认同一 IP 15 分钟内失败 5 次后锁定 15 分钟），响应带
-  `Retry-After` 秒数。
+- `429` 失败次数过多（默认同一 IP 15 分钟内失败 5 次后锁定 15 分钟），响应带 `Retry-After` 秒数。
 - `400` body 非法，或用户名/密码为空。
 - `403` 缺少客户端头，或 `Origin` 与请求 host 不匹配。
 
@@ -95,11 +74,9 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
 ### `POST /api/auth/logout`
 
 - 撤销 `trickle_session` Cookie 对应的服务端会话，并清除 Cookie。
-- 总是返回 `204`：没有 Cookie、Cookie 无效或已过期时不会撤销任何会话，只清除
-  Cookie。
+- 总是返回 `204`：没有 Cookie、Cookie 无效或已过期时不会撤销任何会话，只清除 Cookie。
 - 和所有写请求一样需要 `X-Trickle-Client: dashboard`。
-- 退出前复制的旧 Cookie 访问任何受保护端点都会得到 `401`。撤销状态持久化在 SQLite
-  中，重启后仍然生效。
+- 退出前复制的旧 Cookie 访问任何受保护端点都会得到 `401`。撤销状态持久化在 SQLite 中，重启后仍然生效。
 
 ### `POST /api/auth/logout-all`
 
@@ -112,8 +89,7 @@ X-Trickle-Client: dashboard
 - 撤销当前账号的全部有效会话（包括发起本次请求的会话），并清除当前 Cookie。
 - 成功返回 `204`。当前浏览器和其他浏览器上的旧 Cookie 都会得到 `401`。
 - 未登录返回 `401`。
-- 怀疑密码或 Cookie 泄露时使用：所有其他浏览器都必须重新登录；撤销状态重启后仍然
-  有效。
+- 怀疑密码或 Cookie 泄露时使用：所有其他浏览器都必须重新登录；撤销状态重启后仍然有效。
 
 ### `GET /api/auth/me`
 
@@ -129,9 +105,7 @@ X-Trickle-Client: dashboard
 {"username":"new-name"}
 ```
 
-- `200`，返回更新后的 `User`。会话 token 内含用户名，因此该账号的所有旧会话都会
-  被撤销；响应会为当前浏览器重新下发 `trickle_session`，并创建新的 `auth_session`
-  行。其他会话的 Cookie 访问受保护端点会得到 `401`，且撤销状态重启后仍然有效。
+- `200`，返回更新后的 `User`。会话 token 内含用户名，因此该账号的所有旧会话都会被撤销；响应会为当前浏览器重新下发 `trickle_session`，并创建新的 `auth_session` 行。其他会话的 Cookie 访问受保护端点会得到 `401`，且撤销状态重启后仍然有效。
 - `400` 用户名为空或超过 255 字节。
 - `409` 用户名已被其他账号占用。
 
@@ -145,8 +119,7 @@ X-Trickle-Client: dashboard
 {"currentPassword":"old","newPassword":"new"}
 ```
 
-- `204`，同时撤销该用户的全部旧会话，并为当前浏览器下发新 Cookie、创建新的
-  `auth_session` 行。旧 Cookie 访问受保护端点会得到 `401`，重启后仍然无效。
+- `204`，同时撤销该用户的全部旧会话，并为当前浏览器下发新 Cookie、创建新的 `auth_session` 行。旧 Cookie 访问受保护端点会得到 `401`，重启后仍然无效。
 - 改密成功后会清除 `mustChangePassword`。
 - `400` 新密码短于 8 位。
 - `401` 当前密码错误。
@@ -181,8 +154,7 @@ X-Trickle-Client: dashboard
 }
 ```
 
-- `provider`：`local`、`ipinfo` 或 `ipapi`；`allowInsecure` 记录调用 ip-api.com
-  明文 HTTP 所需的显式确认。
+- `provider`：`local`、`ipinfo` 或 `ipapi`；`allowInsecure` 记录调用 ip-api.com 明文 HTTP 所需的显式确认。
 - `localSource`：`embedded`（内置国家库）、`file`（挂载的 MaxMind 文件）或 `none`。
 - `localCityAvailable`：本地库是否提供省市；本地已经返回省市时不会调用在线服务。
 
@@ -195,11 +167,8 @@ X-Trickle-Client: dashboard
 - `token` 省略或为空时保留已保存的 token，仪表盘不需要回传密钥。
 - `clearToken=true` 清除 token 并把来源重置为 `local`。
 - `400`：provider 不受支持、IPinfo 缺少 token，或 token 超过 512 字节。
-- `provider=ipapi` 时必须显式发送 `allowInsecure=true`，否则返回 `400`；未确认时
-  不会发起明文 HTTP 查询，而是回退到本地数据库。
-- token 以未加密形式保存在 `data.db` 的 `app_setting` 表；响应只包含
-  `tokenConfigured` 和 `tokenHint`（例如 `••••abcd`），日志不会包含 token；
-  备份会包含该 token，请妥善保护数据库与备份。
+- `provider=ipapi` 时必须显式发送 `allowInsecure=true`，否则返回 `400`；未确认时不会发起明文 HTTP 查询，而是回退到本地数据库。
+- token 以未加密形式保存在 `data.db` 的 `app_setting` 表；响应只包含 `tokenConfigured` 和 `tokenHint`（例如 `••••abcd`），日志不会包含 token；备份会包含该 token，请妥善保护数据库与备份。
 
 `POST /api/settings/geoip/test` body `{"ip":"8.8.8.8"}` 返回：
 
@@ -250,42 +219,28 @@ X-Trickle-Client: dashboard
 }
 ```
 
-- `source`：`embedded`（内置国家库）、`file`（`TRICKLE_GEOIP_DB` 挂载）、
-  `managed`（在设置页下载或上传）或 `none`。
+- `source`：`embedded`（内置国家库）、`file`（`TRICKLE_GEOIP_DB` 挂载）、`managed`（在设置页下载或上传）或 `none`。
 - `managed=true` 表示该库可以移除；`file` 来源的库需要改环境变量。
 - `buildTime`、`sizeBytes` 来自数据库元数据，未知时为 `0`。
-- `installedMonth` 是托管库的发布月份（上传的库为空）；`latestMonth` 是最近一次
-  检查到的最新发布月份，`updateAvailable=true` 表示本地版本落后。
+- `installedMonth` 是托管库的发布月份（上传的库为空）；`latestMonth` 是最近一次检查到的最新发布月份，`updateAvailable=true` 表示本地版本落后。
 - `resume` 只在存在中断的下载时出现，`bytes` 已落盘、`totalBytes` 为整包大小。
-- `download.state`：`idle`、`downloading`、`validating`、`ready`、`failed`；
-  下载期间轮询该接口即可获得进度，`totalBytes=0` 表示服务端未给出长度。
+- `download.state`：`idle`、`downloading`、`validating`、`ready`、`failed`；下载期间轮询该接口即可获得进度，`totalBytes=0` 表示服务端未给出长度。
 
-`GET /api/settings/geoip/local/latest`：从当前月份向前探测（HEAD，最多回溯 3 个月）
-最新已发布的版本，结果缓存 15 分钟。返回结构与上面的状态接口相同，额外带
-`latestMonth`、`latestCheckedAt`、`latestError`。`?refresh=1` 忽略缓存重新探测；
-探测失败仍返回 `200`，失败原因在 `latestError` 里（设置页的 `GET .../local` 不会
-联网，只有这个接口会）。
+`GET /api/settings/geoip/local/latest`：从当前月份向前探测（HEAD，最多回溯 3 个月）最新已发布的版本，结果缓存 15 分钟。返回结构与上面的状态接口相同，额外带 `latestMonth`、`latestCheckedAt`、`latestError`。`?refresh=1` 忽略缓存重新探测；探测失败仍返回 `200`，失败原因在 `latestError` 里（设置页的 `GET .../local` 不会联网，只有这个接口会）。
 
-`PUT /api/settings/geoip/local/source` body `{"urlTemplate":"https://.../{month}.mmdb.gz"}`：
-模板必须包含 `{month}`，只接受 `http`/`https`，最长 512 字节；传空字符串恢复默认。
+`PUT /api/settings/geoip/local/source` body `{"urlTemplate":"https://.../{month}.mmdb.gz"}`：模板必须包含 `{month}`，只接受 `http`/`https`，最长 512 字节；传空字符串恢复默认。
 
-`POST /api/settings/geoip/local/download` body `{"month":"2026-12","force":false}`
-（两个字段都可省略）：没有该月份时自动回退到更早的可用版本。成功返回 `202` 与上面的
-结构，`download.state` 为 `downloading`。
+`POST /api/settings/geoip/local/download` body `{"month":"2026-12","force":false}`（两个字段都可省略）：没有该月份时自动回退到更早的可用版本。成功返回 `202` 与上面的结构，`download.state` 为 `downloading`。
 
-- `month` 省略时下载最新版本；若该版本已挂载，返回 `409` 与
-  `{"error":{"code":"geo_already_current"}}`，不会重复下载整包。
+- `month` 省略时下载最新版本；若该版本已挂载，返回 `409` 与 `{"error":{"code":"geo_already_current"}}`，不会重复下载整包。
 - `force=true` 跳过上面的判断，强制重新下载（用于修复或显式重装）。
-- 下载中断（连接断开、进程退出）会保留 `.part` 与描述它的 `.part.json`，下一次
-  下载同一版本时用 `Range` 从断点继续；服务端不支持或文件已被重新发布时自动从头开始。
+- 下载中断（连接断开、进程退出）会保留 `.part` 与描述它的 `.part.json`，下一次下载同一版本时用 `Range` 从断点继续；服务端不支持或文件已被重新发布时自动从头开始。
 - `409`：已有下载任务在执行（`code` 为 `409`）。
 - `400`：`month` 不是 `YYYY-MM`。
 
-`POST /api/settings/geoip/local/upload`：`multipart/form-data`，字段名 `file`，
-支持 `.mmdb` 与 `.mmdb.gz`，上限 512 MB；校验通过后立即热挂载。
+`POST /api/settings/geoip/local/upload`：`multipart/form-data`，字段名 `file`，支持 `.mmdb` 与 `.mmdb.gz`，上限 512 MB；校验通过后立即热挂载。
 
-`POST /api/settings/geoip/local/remove`：删除托管文件并回退到内置库（若配置了
-`TRICKLE_GEOIP_DB` 则回退到该文件）。
+`POST /api/settings/geoip/local/remove`：删除托管文件并回退到内置库（若配置了 `TRICKLE_GEOIP_DB` 则回退到该文件）。
 
 ### 2.2 数据保留与存储
 
@@ -295,8 +250,7 @@ X-Trickle-Client: dashboard
 | POST | `/api/settings/system/storage/pause` | 暂停自动清理，返回更新后的状态 |
 | POST | `/api/settings/system/storage/resume` | 恢复自动清理，返回更新后的状态 |
 
-三个接口都需要仪表盘会话；`POST` 还需要 `X-Trickle-Client: dashboard`。响应只包含
-大小、行数、时间与清理状态，不返回任何文件系统路径。
+三个接口都需要仪表盘会话；`POST` 还需要 `X-Trickle-Client: dashboard`。响应只包含大小、行数、时间与清理状态，不返回任何文件系统路径。
 
 `GET` 返回如下结构（`pause` / `resume` 执行成功后返回同样结构）：
 
@@ -327,23 +281,12 @@ X-Trickle-Client: dashboard
 }
 ```
 
-- `enabled` 在 `TRICKLE_RETENTION_DAYS` 大于 0 时为 true；`retentionDays`、
-  `intervalSeconds`、`batchSize`、`vacuumThreshold` 是启动时读取的运行配置，不能通过
-  API 修改。`vacuumThreshold=0` 表示关闭自动 `VACUUM`。
-- `databaseBytes` 是 SQLite 文件大小，`walBytes` 是当前 WAL 大小，`totalBytes` 为两者
-  之和。`events`、`sessions`、`oldestEventAt`、`newestEventAt` 是某一时刻的统计；
-  时间戳为 Unix 秒，`0` 表示没有事件。
-- `running` 表示当前正在执行清理或 `VACUUM`；`paused` 是持久化的暂停标志。
-  `lastCleanupAt` 为 Unix 秒（首次运行前为 `0`），`lastCleanupDurationMs` 是耗时，
-  `lastCleanupEvents` / `lastCleanupSessions` 是上次清理删除的行数。
-  `totalEventsDeleted` / `totalSessionsDeleted` 是本次进程启动以来的累计值。
-  `lastVacuumAt` 为 Unix 秒（未执行为 `0`），`vacuumCount` 是本次进程内完成的
-  `VACUUM` 次数。
+- `enabled` 在 `TRICKLE_RETENTION_DAYS` 大于 0 时为 true；`retentionDays`、`intervalSeconds`、`batchSize`、`vacuumThreshold` 是启动时读取的运行配置，不能通过 API 修改。`vacuumThreshold=0` 表示关闭自动 `VACUUM`。
+- `databaseBytes` 是 SQLite 文件大小，`walBytes` 是当前 WAL 大小，`totalBytes` 为两者之和。`events`、`sessions`、`oldestEventAt`、`newestEventAt` 是某一时刻的统计；时间戳为 Unix 秒，`0` 表示没有事件。
+- `running` 表示当前正在执行清理或 `VACUUM`；`paused` 是持久化的暂停标志。`lastCleanupAt` 为 Unix 秒（首次运行前为 `0`），`lastCleanupDurationMs` 是耗时，`lastCleanupEvents` / `lastCleanupSessions` 是上次清理删除的行数。`totalEventsDeleted` / `totalSessionsDeleted` 是本次进程启动以来的累计值。`lastVacuumAt` 为 Unix 秒（未执行为 `0`），`vacuumCount` 是本次进程内完成的 `VACUUM` 次数。
 - 只有上次清理或空间回收失败时才会出现 `lastCleanupError`；上下文取消或暂停不算错误。
-- 暂停后不会开始新的清理，进行中的清理会在当前批次后停止。暂停标志保存在
-  `app_setting` 中，重启后保持；恢复后会尽快安排一次清理，不必等满一个间隔。
-- 未登录返回 `401`，`POST` 缺少客户端头返回 `403`，服务端未配置保留管理器时返回
-  `503`。
+- 暂停后不会开始新的清理，进行中的清理会在当前批次后停止。暂停标志保存在 `app_setting` 中，重启后保持；恢复后会尽快安排一次清理，不必等满一个间隔。
+- 未登录返回 `401`，`POST` 缺少客户端头返回 `403`，服务端未配置保留管理器时返回 `503`。
 - 清理只删除过期事件与会话；软删除站点本身不会自动清理，备份文件也不会被修改。
 
 ### 2.3 站点
@@ -383,9 +326,7 @@ X-Trickle-Client: dashboard
 }
 ```
 
-`domain` 既用于展示，也是省略 `data-website-id` 时解析站点的依据。它可以是多个
-域名（逗号、分号或空白分隔），也支持 `*.example.com` 通配符。修改后域名索引会
-立即失效。
+`domain` 既用于展示，也是省略 `data-website-id` 时解析站点的依据。它可以是多个域名（逗号、分号或空白分隔），也支持 `*.example.com` 通配符。修改后域名索引会立即失效。
 
 `pageviews` / `visitors` 是**站点时区当天**（00:00 起）的值。
 
@@ -398,22 +339,15 @@ X-Trickle-Client: dashboard
 - `201` + `Website`。
 - `400` 名称为空、名称超过 100 字符、域名超过 500 字符，或时区无效。
 
-`PATCH` 只传要改的字段（`name` / `domain` / `timezone`），返回更新后的
-`Website`。
+`PATCH` 只传要改的字段（`name` / `domain` / `timezone`），返回更新后的 `Website`。
 
-`DELETE` 是软删除：站点离开实时列表和仪表盘并进入回收站，但其事件、会话、分享
-链接和限定该站点的 API 令牌都保留在数据库中。自动数据保留会清理过期的事件和会话，
-但不会自动恢复或删除站点行本身。
+`DELETE` 是软删除：站点离开实时列表和仪表盘并进入回收站，但其事件、会话、分享链接和限定该站点的 API 令牌都保留在数据库中。自动数据保留会清理过期的事件和会话，但不会自动恢复或删除站点行本身。
 
-`GET /api/websites/deleted` 返回回收站的 `{"data":[Website...]}`，每项带
-`deletedAt`（Unix 秒）。已删除站点访问 `GET /api/websites/{id}` 仍返回 `404`。
+`GET /api/websites/deleted` 返回回收站的 `{"data":[Website...]}`，每项带 `deletedAt`（Unix 秒）。已删除站点访问 `GET /api/websites/{id}` 仍返回 `404`。
 
-`POST /api/websites/{id}/restore` 返回 `200` 和恢复后的 `Website`，站点带着保留的
-全部数据回到实时列表；id 不在回收站时返回 `404`。
+`POST /api/websites/{id}/restore` 返回 `200` 和恢复后的 `Website`，站点带着保留的全部数据回到实时列表；id 不在回收站时返回 `404`。
 
-`POST /api/websites/{id}/purge` 在一个事务中永久删除回收站站点的事件、会话、分享
-链接和限定该站点的 API 令牌（全局令牌保留），随后尽力执行 `VACUUM` 释放磁盘空间，
-返回 `200`：
+`POST /api/websites/{id}/purge` 在一个事务中永久删除回收站站点的事件、会话、分享链接和限定该站点的 API 令牌（全局令牌保留），随后尽力执行 `VACUUM` 释放磁盘空间，返回 `200`：
 
 ```json
 {"eventsDeleted": 1200, "sessionsDeleted": 300, "tokensDeleted": 1}
@@ -421,8 +355,7 @@ X-Trickle-Client: dashboard
 
 对在线或不存在的站点返回 `404`（需先软删除），并清空分析响应缓存。
 
-`POST /api/websites/{id}/reset` 会永久删除该站点的事件和会话，并清空分析响应
-缓存。
+`POST /api/websites/{id}/reset` 会永久删除该站点的事件和会话，并清空分析响应缓存。
 
 ## 3. 分析查询
 
@@ -443,14 +376,9 @@ X-Trickle-Client: dashboard
 
 可用 `field`（白名单，其它值返回 `400`）：
 
-`path`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、
-`device`、`screen`、`language`、`hostname`、`event`、`tag`、`utm_source`、
-`utm_medium`、`utm_campaign`、`utm_content`、`utm_term`。
+`path`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、`event`、`tag`、`utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term`。
 
-自定义事件属性可用 `prop.<key>` 过滤（例如 `filter=prop.plan:eq:pro`，嵌套写法
-`filter=prop.meta.tier:eq:gold`）。最多 3 层，用点分隔；每层 1–40 个字母、数字或
-下划线，非法路径返回 `400`。属性通过 SQLite JSON 函数读取，并在上述白名单校验后
-安全嵌入 SQL；该过滤适用于统计、指标、事件、会话与导出。
+自定义事件属性可用 `prop.<key>` 过滤（例如 `filter=prop.plan:eq:pro`，嵌套写法 `filter=prop.meta.tier:eq:gold`）。最多 3 层，用点分隔；每层 1–40 个字母、数字或下划线，非法路径返回 `400`。属性通过 SQLite JSON 函数读取，并在上述白名单校验后安全嵌入 SQL；该过滤适用于统计、指标、事件、会话与导出。
 
 示例：
 
@@ -509,14 +437,11 @@ X-Trickle-Client: dashboard
 - 返回范围内**连续**的桶，没有数据的桶补 0。
 - `t` 是桶起点，单位毫秒。
 - `sessions` 是该桶内 `COUNT(DISTINCT session_id)`。
-- 桶按站点时区的本地日历边界划分：天/周（周一起）/月桶从当地午夜开始。
-  夏令时切换日可能为 23 或 25 小时；小时桶在春季前拨时跳过不存在的小时，
-  在秋季回拨时对重复出现的小时各保留一个桶。
+- 桶按站点时区的本地日历边界划分：天/周（周一起）/月桶从当地午夜开始。夏令时切换日可能为 23 或 25 小时；小时桶在春季前拨时跳过不存在的小时，在秋季回拨时对重复出现的小时各保留一个桶。
 
 ### 3.3 `GET /api/websites/{id}/metrics`
 
-查询参数：`type`（必填）、`limit`（默认 20，最大 100）、`offset`（默认 0）、
-`search`（对值做模糊匹配）。
+查询参数：`type`（必填）、`limit`（默认 20，最大 100）、`offset`（默认 0）、`search`（对值做模糊匹配）。
 
 `type` 取值：
 
@@ -549,17 +474,13 @@ X-Trickle-Client: dashboard
 
 - `count` 是事件数；`entry`/`exit` 是访问数。
 - `visitors` 是去重访客数。
-- 空值统一显示为 `(not set)`；`referrer` 为空时显示 `(direct)`。
+- 空值统一显示为 `(not set)`；没有外部来源的访问，`referrer` 显示 `(direct)`。
+- `referrer`、`channel` 以及 `referrer` 筛选使用访问的进入来源，同一访问内的后续站内页面沿用进入时的来源。
 - `entry`/`exit` 不能作为 `filter` 字段（返回 `400`）。
 
 ### 3.4 `GET /api/websites/{id}/events`
 
-查询参数：`cursor`（上一页响应给出的不透明 keyset 游标）、`page`（1 起，默认 1，
-兼容用的 offset 模式）、`pageSize`（默认 50，最大 200）、`event`（精确事件名）、
-`search`（路径/标题/事件名/来源），以及公共范围/筛选参数。把响应中的
-`nextCursor` 作为 `cursor` 传入即可获取下一页；存在 `cursor` 时优先于 `page`，
-列表按 `(createdAt, id)` keyset 分页而不再使用 `OFFSET`。`page` 参数继续兼容，
-返回相同结果。
+查询参数：`cursor`（上一页响应给出的不透明 keyset 游标）、`page`（1 起，默认 1，兼容用的 offset 模式）、`pageSize`（默认 50，最大 200）、`event`（精确事件名）、`search`（路径/标题/事件名/来源），以及公共范围/筛选参数。把响应中的 `nextCursor` 作为 `cursor` 传入即可获取下一页；存在 `cursor` 时优先于 `page`，列表按 `(createdAt, id)` keyset 分页而不再使用 `OFFSET`。`page` 参数继续兼容，返回相同结果。
 
 ```json
 {
@@ -608,12 +529,10 @@ X-Trickle-Client: dashboard
 - `createdAt` 是 Unix 秒；前端按站点时区格式化。
 - `props` 是 JSON 字符串，前端自行解析。
 - 性能字段可能为 `null`。
-- 只有还有下一页时才返回 `nextCursor`；它是不透明字符串，不应自行解析。
-  非法游标返回 `400`。
+- `referrerDomain` 和 `referrerPath` 使用访问的进入来源，因此同一访问内的站内后续页面也会保留进入时的来源。
+- 只有还有下一页时才返回 `nextCursor`；它是不透明字符串，不应自行解析。非法游标返回 `400`。
 
-属性浏览：`GET /api/websites/{id}/properties?event=signup`（附带公共范围/筛选参数）
-返回某个自定义事件的属性键与 Top 值。`event` 必填（为空返回 `400`），`limit` 默认
-20、最多 50 个键，每个键最多 10 个值：
+属性浏览：`GET /api/websites/{id}/properties?event=signup`（附带公共范围/筛选参数）返回某个自定义事件的属性键与 Top 值。`event` 必填（为空返回 `400`），`limit` 默认 20、最多 50 个键，每个键最多 10 个值：
 
 ```json
 {
@@ -632,9 +551,7 @@ X-Trickle-Client: dashboard
 
 ### 3.5 `GET /api/websites/{id}/sessions`
 
-查询参数：`cursor`（上一页响应给出的不透明 keyset 游标）、`page`、`pageSize`
-（默认 20，最大 100）、`search`，以及公共范围/筛选参数。游标按会话列表的
-`(lastAt, session id)` 排序位置推进；存在时优先于 `page`，避免深分页的 `OFFSET` 扫描。
+查询参数：`cursor`（上一页响应给出的不透明 keyset 游标）、`page`、`pageSize`（默认 20，最大 100）、`search`，以及公共范围/筛选参数。游标按会话列表的 `(lastAt, session id)` 排序位置推进；存在时优先于 `page`，避免深分页的 `OFFSET` 扫描。
 
 ```json
 {
@@ -674,8 +591,7 @@ X-Trickle-Client: dashboard
 
 - 只统计范围内有事件的会话。
 - `createdAt` 是会话创建时间，`lastAt` 是范围内最后一次事件时间。
-- `events` 是自定义/性能事件数，`pageviews` 是浏览页数；
-  `duration = lastAt - 范围内首个事件时间`（秒，不小于 0）。
+- `events` 是自定义/性能事件数，`pageviews` 是浏览页数；`duration = lastAt - 范围内首个事件时间`（秒，不小于 0）。
 - 只有还有下一页时才返回 `nextCursor`；非法游标返回 `400`。
 
 ### 3.6 `GET /api/websites/{id}/sessions/{sessionId}`
@@ -739,18 +655,11 @@ X-Trickle-Client: dashboard
 
 ### 3.7.1 `GET /api/websites/{id}/realtime/stream`
 
-Server-Sent Events 端点，认证/只读 scope 与 `minutes` 参数同 §3.7。连接后先发送
-`retry: 3000`，随后立即发送一个 `event: realtime` 帧，并在之后每 5 秒发送一个，
-`data` 为与 §3.7 相同的 JSON 快照。响应头包含
-`Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-cache` 与
-`X-Accel-Buffering: no`。连接没有整体写超时，但每次写入有 5 秒超时，慢客户端会被
-关闭以释放资源；客户端断线后重连，多次失败时回退到轮询。仪表盘优先使用该 SSE
-连接，并保留实时轮询端点作为降级方案。
+Server-Sent Events 端点，认证/只读 scope 与 `minutes` 参数同 §3.7。连接后先发送 `retry: 3000`，随后立即发送一个 `event: realtime` 帧，并在之后每 5 秒发送一个，`data` 为与 §3.7 相同的 JSON 快照。响应头包含 `Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。连接没有整体写超时，但每次写入有 5 秒超时，慢客户端会被关闭以释放资源；客户端断线后重连，多次失败时回退到轮询。仪表盘优先使用该 SSE 连接，并保留实时轮询端点作为降级方案。
 
 ### 3.8 `GET /api/websites/{id}/export`
 
-查询参数：公共范围/筛选参数 + `type`（`all` 默认 / `pageview` / `custom` /
-`performance`）+ `event`（精确事件名）。
+查询参数：公共范围/筛选参数 + `type`（`all` 默认 / `pageview` / `custom` / `performance`）+ `event`（精确事件名）。
 
 返回 `text/csv; charset=utf-8`，带 UTF-8 BOM（方便 Excel 打开中文）。列固定为：
 
@@ -764,8 +673,7 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 
 ### 3.9 `GET /api/websites/{id}/vitals`
 
-按范围聚合性能事件（`event_type = 5`）中的 Core Web Vitals。除公共范围、`filter`、
-`search` 参数外，还接受：
+按范围聚合性能事件（`event_type = 5`）中的 Core Web Vitals。除公共范围、`filter`、`search` 参数外，还接受：
 
 | 参数 | 说明 |
 |---|---|
@@ -829,12 +737,8 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 }
 ```
 
-- 每个指标的结构为 `{"p75": number|null, "samples": number, "rating": string|null}`。
-  `samples` 只统计该指标的非空值；每个指标有独立的样本集合，缺少 LCP 的事件仍会
-  计入 INP。
-- `p75` 采用 nearest-rank（最近秩）计算：将 `n` 个非空样本升序排列后，取 1-based
-  排名 `ceil(0.75 * n)` 的值（即 0-based 下标 `ceil(0.75 * n) - 1`）。`samples` 为 0
-  时 `p75` 与 `rating` 均为 `null`。
+- 每个指标的结构为 `{"p75": number|null, "samples": number, "rating": string|null}`。`samples` 只统计该指标的非空值；每个指标有独立的样本集合，缺少 LCP 的事件仍会计入 INP。
+- `p75` 采用 nearest-rank（最近秩）计算：将 `n` 个非空样本升序排列后，取 1-based 排名 `ceil(0.75 * n)` 的值（即 0-based 下标 `ceil(0.75 * n) - 1`）。`samples` 为 0 时 `p75` 与 `rating` 均为 `null`。
 - 单位与 tracker 上报一致：LCP、INP、FCP、TTFB 为毫秒，CLS 无量纲。
 - 质量分级采用 Core Web Vitals 阈值：
   - LCP：良好 `<= 2500` ms，较差 `> 4000` ms
@@ -844,20 +748,14 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
   - TTFB：良好 `<= 800` ms，较差 `> 1800` ms
 
   介于良好与较差之间为 `needs-improvement`。
-- `overall` 覆盖筛选后的全部性能事件。`pages` 只保留性能样本数（至少含一个非空
-  指标的事件数）不少于 `minSamples` 的页面，按样本数降序、路径升序排列，最多返回
-  `limit` 行。`devices` 与 `browsers` 返回所有至少有一个样本的分组，排序规则相同；
-  空值统一归为 `(not set)`。
-- 分组行的 `samples` 统计至少含一个非空指标的事件数；`metrics` 内每个指标各自
-  拥有独立的 `samples`。
-- 只有性能事件（`event_type = 5`）参与统计。`filter` 与 `search` 的匹配方式与
-  其他分析端点一致，并同时作用于所有分组。
+- `overall` 覆盖筛选后的全部性能事件。`pages` 只保留性能样本数（至少含一个非空指标的事件数）不少于 `minSamples` 的页面，按样本数降序、路径升序排列，最多返回 `limit` 行。`devices` 与 `browsers` 返回所有至少有一个样本的分组，排序规则相同；空值统一归为 `(not set)`。
+- 分组行的 `samples` 统计至少含一个非空指标的事件数；`metrics` 内每个指标各自拥有独立的 `samples`。
+- 只有性能事件（`event_type = 5`）参与统计。`filter` 与 `search` 的匹配方式与其他分析端点一致，并同时作用于所有分组。
 - 与 `stats`、`pageviews`、`metrics` 一样缓存 30 秒。
 
 ### 3.10 `GET /api/websites/{id}/overview`
 
-一次返回仪表盘概览所需的全部数据。查询参数：公共范围/筛选参数、`unit`、
-`search`，以及 `compare`（`prev` 时 `stats` 附带上一等长周期）。
+一次返回仪表盘概览所需的全部数据。查询参数：公共范围/筛选参数、`unit`、`search`，以及 `compare`（`prev` 时 `stats` 附带上一等长周期）。
 
 ```json
 {
@@ -893,14 +791,10 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 }
 ```
 
-- `stats` 与同一查询下的 `GET /stats` 完全一致；带 `compare=prev` 时包含
-  `comparison`。
+- `stats` 与同一查询下的 `GET /stats` 完全一致；带 `compare=prev` 时包含 `comparison`。
 - `pageviews` 与 `GET /pageviews` 完全一致。
-- `metrics` 始终包含概览的十个维度（`path`、`referrer`、`browser`、`os`、
-  `device`、`country`、`region`、`city`、`channel`、`event`），每个只取前 10；
-  `search` 的过滤语义与 `/metrics` 相同。
-- `countries` 是完整国家列表（`limit=100`，与 `/metrics?type=country` 行一致）。
-  地图使用这份数据，国家卡片复用其前 10 行，因此国家维度只查询一次。
+- `metrics` 始终包含概览的十个维度（`path`、`referrer`、`browser`、`os`、`device`、`country`、`region`、`city`、`channel`、`event`），每个只取前 10；`search` 的过滤语义与 `/metrics` 相同。
+- `countries` 是完整国家列表（`limit=100`，与 `/metrics?type=country` 行一致）。地图使用这份数据，国家卡片复用其前 10 行，因此国家维度只查询一次。
 - `events`、`sessions`、`realtime` 没有对应的组合形式。
 
 ## 4. 采集与健康检查
@@ -937,17 +831,13 @@ x-umami-cache: <opaque>        # 首次请求没有
 `payload.website` 为空时，服务端按 hostname 解析站点：
 
 - 优先取 `payload.url` 的 hostname；取不到则用 `payload.hostname`。
-- 规范化 hostname：转小写，去掉协议/端口/路径/查询串、结尾的点，以及开头的
-  `www.`。
-- 站点 `domain` 字段支持多个域名，也支持 `*.example.com` / `.example.com`
-  通配符（匹配根域名和任意子域名）。
+- 规范化 hostname：转小写，去掉协议/端口/路径/查询串、结尾的点，以及开头的 `www.`。
+- 站点 `domain` 字段支持多个域名，也支持 `*.example.com` / `.example.com` 通配符（匹配根域名和任意子域名）。
 - 多个站点匹配同一 hostname 时，创建时间最早的优先。
 - 域名索引缓存 60 秒；站点变更后主动失效。
-- 没有匹配时返回
-  `400 {"error":{"code":"400","message":"website not found"},"requestId":"..."}`。
+- 没有匹配时返回 `400 {"error":{"code":"400","message":"website not found"},"requestId":"..."}`。
 
-`x-umami-website-id` / `x-umami-hostname` 请求头仍然兼容，但服务端以 payload
-为准。
+`x-umami-website-id` / `x-umami-hostname` 请求头仍然兼容，但服务端以 payload 为准。
 
 ### 4.2 `/api/batch`
 
@@ -968,9 +858,7 @@ Content-Type: application/json
 {"ok": true}
 ```
 
-存活端点只表示进程仍能响应 HTTP，不检查数据库或队列；服务器运行期间始终返回
-`200`，避免依赖短暂故障触发重启循环。端点无需认证，响应刻意保持最小；依赖状态请
-看 `/readyz`，写入计数器请看 `/metrics`。
+存活端点只表示进程仍能响应 HTTP，不检查数据库或队列；服务器运行期间始终返回 `200`，避免依赖短暂故障触发重启循环。端点无需认证，响应刻意保持最小；依赖状态请看 `/readyz`，写入计数器请看 `/metrics`。
 
 ### 4.4 `/readyz`
 
@@ -994,18 +882,11 @@ Content-Type: application/json
 }
 ```
 
-所有检查通过返回 `200`，任一失败返回 `503`。该端点供编排器使用，无需认证，但响应
-绝不会包含文件路径、配置值或原始错误字符串；详细信息只写入服务端日志。
+所有检查通过返回 `200`，任一失败返回 `503`。该端点供编排器使用，无需认证，但响应绝不会包含文件路径、配置值或原始错误字符串；详细信息只写入服务端日志。
 
-- `database`：SQLite ping；失败时为
-  `{"ok":false,"status":"database unavailable"}`。
-- `schema`：把已应用的 goose schema 版本与二进制内嵌的最新迁移比较；状态可能是
-  `migrations pending`、`database schema is newer than this binary` 或
-  `database unavailable`。
-- `ingest`：报告 `queueDepth` 与 `queueSize`、累计 `failed` 以及最近 60 秒内
-  观察到的 `recentFailures`。窗口内出现过写入失败时 `status` 为
-  `recent write failures`，队列达到上限时 `status` 为 `queue full`。即使之后
-  写入成功，窗口未结束前就绪状态仍为失败。
+- `database`：SQLite ping；失败时为 `{"ok":false,"status":"database unavailable"}`。
+- `schema`：把已应用的 goose schema 版本与二进制内嵌的最新迁移比较；状态可能是 `migrations pending`、`database schema is newer than this binary` 或 `database unavailable`。
+- `ingest`：报告 `queueDepth` 与 `queueSize`、累计 `failed` 以及最近 60 秒内观察到的 `recentFailures`。窗口内出现过写入失败时 `status` 为 `recent write failures`，队列达到上限时 `status` 为 `queue full`。即使之后写入成功，窗口未结束前就绪状态仍为失败。
 
 存活探针使用 `/healthz`，就绪探针和容器健康检查使用 `/readyz`。
 
@@ -1013,12 +894,10 @@ Content-Type: application/json
 
 Prometheus 文本输出格式（`text/plain; version=0.0.4`）。访问受保护：
 
-- 设置 `TRICKLE_METRICS_TOKEN` 后，发送 `Authorization: Bearer <token>`
-  （常量时间比较）。
+- 设置 `TRICKLE_METRICS_TOKEN` 后，发送 `Authorization: Bearer <token>`（常量时间比较）。
 - 也接受已登录管理员会话 Cookie。
 - token 未设置时只接受管理员会话，不存在未认证的本机例外。
-- 未授权返回 `401` 与常规 JSON 错误结构（包含 `requestId`）；配置了 token 时
-  响应还带 `WWW-Authenticate: Bearer`。
+- 未授权返回 `401` 与常规 JSON 错误结构（包含 `requestId`）；配置了 token 时响应还带 `WWW-Authenticate: Bearer`。
 
 指标族：
 
@@ -1041,23 +920,15 @@ Prometheus 文本输出格式（`text/plain; version=0.0.4`）。访问受保护
 | `trickle_geoip_upstream_requests_total` | counter | `provider` | 在线 GeoIP 查询尝试次数。 |
 | `trickle_geoip_upstream_errors_total` | counter | `provider` | 在线 GeoIP 查询失败次数。 |
 
-`route` 是 chi 路由模板（例如 `/api/websites/{websiteID}/stats`），始终不是原始
-路径，因此站点 ID 和资源文件名不会成为标签值。`query` 取值为 `stats`、
-`pageviews`、`metrics`、`events`、`sessions`、`session`、`realtime` 或
-`export`，耗时包含缓存查找与响应渲染。`provider` 取值为 `ipinfo` 或 `ipapi`；
-本地查询不计数。直方图桶范围 5 ms 到 10 s，另含 `+Inf`。
+`route` 是 chi 路由模板（例如 `/api/websites/{websiteID}/stats`），始终不是原始路径，因此站点 ID 和资源文件名不会成为标签值。`query` 取值为 `stats`、`pageviews`、`metrics`、`events`、`sessions`、`session`、`realtime` 或 `export`，耗时包含缓存查找与响应渲染。`provider` 取值为 `ipinfo` 或 `ipapi`；本地查询不计数。直方图桶范围 5 ms 到 10 s，另含 `+Inf`。
 
 ## 5. 只读 API 令牌与徽章
 
-只读 API 令牌让脚本、看板和 README 徽章在不需要管理员会话的情况下读取统计数据，
-但不能修改数据或设置。令牌前缀为 `trickle_ro_`，完整明文只在创建或轮换时返回一次；
-`api_token` 表只保存 SHA-256 十六进制摘要和不可还原的展示前缀，因此拿到数据库副本
-也无法还原令牌。
+只读 API 令牌让脚本、看板和 README 徽章在不需要管理员会话的情况下读取统计数据，但不能修改数据或设置。令牌前缀为 `trickle_ro_`，完整明文只在创建或轮换时返回一次；`api_token` 表只保存 SHA-256 十六进制摘要和不可还原的展示前缀，因此拿到数据库副本也无法还原令牌。
 
 ### 5.1 管理令牌
 
-令牌管理必须使用管理员会话 Cookie：Bearer 令牌访问这些端点会被拒绝，写操作与其它
-`/api` 写请求一样需要 `X-Trickle-Client: dashboard` 请求头。
+令牌管理必须使用管理员会话 Cookie：Bearer 令牌访问这些端点会被拒绝，写操作与其它 `/api` 写请求一样需要 `X-Trickle-Client: dashboard` 请求头。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -1082,8 +953,7 @@ Prometheus 文本输出格式（`text/plain; version=0.0.4`）。访问受保护
 ```
 
 - `websiteId` 为 `""` 表示可读取全部存活站点，否则只能读取该站点。
-- 所有时间戳均为 Unix **秒**；`lastUsedAt`、`expiresAt`、`revokedAt` 未设置时为
-  `null`。
+- 所有时间戳均为 Unix **秒**；`lastUsedAt`、`expiresAt`、`revokedAt` 未设置时为 `null`。
 - 列表响应绝不包含明文令牌或其哈希。
 
 创建令牌：
@@ -1096,13 +966,9 @@ X-Trickle-Client: dashboard
 {"name":"README badge","websiteId":"<website-id>","expiresAt":1739092000}
 ```
 
-- `name` 会去除首尾空白，必填（1–100 字节）；`websiteId` 可省略或传 `""` 表示
-  全部站点，非空时必须指向一个存活站点；`expiresAt` 可选，必须是未来的 Unix 秒。
-  省略或传 `null` 表示永不过期。
-- `201`，返回 `APIToken` 字段以及 `"token": "trickle_ro_..."`——这是明文唯一一次
-  出现在响应中。
-- 请求体非法、名称为空或过长、`expiresAt` 不在未来返回 `400`；`websiteId` 不存在
-  或已删除返回 `404`；没有管理员会话返回 `401`；缺少客户端请求头返回 `403`。
+- `name` 会去除首尾空白，必填（1–100 字节）；`websiteId` 可省略或传 `""` 表示全部站点，非空时必须指向一个存活站点；`expiresAt` 可选，必须是未来的 Unix 秒。省略或传 `null` 表示永不过期。
+- `201`，返回 `APIToken` 字段以及 `"token": "trickle_ro_..."`——这是明文唯一一次出现在响应中。
+- 请求体非法、名称为空或过长、`expiresAt` 不在未来返回 `400`；`websiteId` 不存在或已删除返回 `404`；没有管理员会话返回 `401`；缺少客户端请求头返回 `403`。
 
 ```bash
 curl -i -b cookies.txt https://analytics.example.com/api/tokens \
@@ -1111,21 +977,13 @@ curl -i -b cookies.txt https://analytics.example.com/api/tokens \
   -d '{"name":"README badge","websiteId":"<website-id>"}'
 ```
 
-`POST /api/tokens/{id}/rotate` 为同一行生成新的明文令牌：名称、站点范围和过期时间
-保持不变，新哈希替换旧哈希，旧令牌立即开始返回 `401`。成功返回 `200`，响应包含
-`APIToken` 字段和新的 `token`（只显示一次）。轮换不存在的令牌返回 `404`；轮换已撤销
-或已过期的令牌返回 `409`，消息分别为 `"token is revoked"` / `"token is expired"`。
+`POST /api/tokens/{id}/rotate` 为同一行生成新的明文令牌：名称、站点范围和过期时间保持不变，新哈希替换旧哈希，旧令牌立即开始返回 `401`。成功返回 `200`，响应包含 `APIToken` 字段和新的 `token`（只显示一次）。轮换不存在的令牌返回 `404`；轮换已撤销或已过期的令牌返回 `409`，消息分别为 `"token is revoked"` / `"token is expired"`。
 
-`DELETE /api/tokens/{id}` 将令牌标记为已撤销（写入 `revokedAt`）并返回 `204`。
-撤销立即生效且幂等：重复撤销仍返回 `204` 并保留最初的 `revokedAt`；未知 ID 返回
-`404`。之后使用该令牌的请求均返回 `401`。
+`DELETE /api/tokens/{id}` 将令牌标记为已撤销（写入 `revokedAt`）并返回 `204`。撤销立即生效且幂等：重复撤销仍返回 `204` 并保留最初的 `revokedAt`；未知 ID 返回 `404`。之后使用该令牌的请求均返回 `401`。
 
-鉴权成功会更新 `lastUsedAt`。为了避免读请求把单写 SQLite 拖成写放大，同一令牌最多
-每分钟写入一次时间戳，因此使用较少的令牌显示的时间最多可能滞后约一分钟；但每次请求
-仍会查询数据库，所以撤销与过期立即生效。
+鉴权成功会更新 `lastUsedAt`。为了避免读请求把单写 SQLite 拖成写放大，同一令牌最多每分钟写入一次时间戳，因此使用较少的令牌显示的时间最多可能滞后约一分钟；但每次请求仍会查询数据库，所以撤销与过期立即生效。
 
-校验时对摘要做常量时间比较，不会区分未知、已撤销或已过期的凭证。令牌不会写入日志：
-访问日志只记录路径，不记录查询串或 `Authorization` 请求头。
+校验时对摘要做常量时间比较，不会区分未知、已撤销或已过期的凭证。令牌不会写入日志：访问日志只记录路径，不记录查询串或 `Authorization` 请求头。
 
 ### 5.2 使用只读令牌
 
@@ -1149,22 +1007,13 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
 - `GET /api/websites/{id}/realtime`
 - `GET /api/websites/{id}/export`
 
-响应体与 Cookie 登录时完全一致。有效的会话 Cookie 仍可用于任何端点；请求同时带有有效
-Cookie 和令牌时，使用 Cookie 对应的管理员身份。
+响应体与 Cookie 登录时完全一致。有效的会话 Cookie 仍可用于任何端点；请求同时带有有效 Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 
-其余端点仍然只允许管理员会话：除公开的状态、登录、登出外，`/api/auth/*`、
-`/api/settings/*`、`/api/tokens*` 以及所有写方法（`POST`、`PATCH`、`PUT`、`DELETE`）
-对仅带 Bearer 令牌的请求返回 `401`。公开采集端点 `/api/send` 与 `/api/batch`
-保持公开，不使用令牌。限定站点的令牌访问其他站点 ID 时返回 `404`，与访问不存在的
-站点相同，避免探测其他站点是否存在。缺失、格式错误、未知、已撤销或已过期的令牌统一返回
-`401 {"error":{"code":"401","message":"unauthorized"}}`。
+其余端点仍然只允许管理员会话：除公开的状态、登录、登出外，`/api/auth/*`、`/api/settings/*`、`/api/tokens*` 以及所有写方法（`POST`、`PATCH`、`PUT`、`DELETE`）对仅带 Bearer 令牌的请求返回 `401`。公开采集端点 `/api/send` 与 `/api/batch` 保持公开，不使用令牌。限定站点的令牌访问其他站点 ID 时返回 `404`，与访问不存在的站点相同，避免探测其他站点是否存在。缺失、格式错误、未知、已撤销或已过期的令牌统一返回 `401 {"error":{"code":"401","message":"unauthorized"}}`。
 
 ### 5.3 徽章端点
 
-`GET /badge/{websiteId}.svg`（也支持 `HEAD`）返回站点统计徽章 SVG。它不需要管理员
-会话，但仍要求携带对该站点有权限的只读令牌。令牌可以放在
-`Authorization: Bearer <token>` 请求头中，也可以为了 GitHub README 放在 `token`
-查询参数里：
+`GET /badge/{websiteId}.svg`（也支持 `HEAD`）返回站点统计徽章 SVG。它不需要管理员会话，但仍要求携带对该站点有权限的只读令牌。令牌可以放在 `Authorization: Bearer <token>` 请求头中，也可以为了 GitHub README 放在 `token` 查询参数里：
 
 ```markdown
 ![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
@@ -1178,16 +1027,10 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 | `period` | `today`、`24h`、`7d`、`30d` | `today` | 时间范围 |
 | `label` | 最多 64 个字符 | `Pageviews` / `Visitors` | 可选自定义标签 |
 
-- `today` 按站点时区的本地日（当地零点到次日零点，自动处理夏令时）计算，复用
-  `analytics.Today`，与站点列表和概览的“今日”口径一致。
-- `24h`、`7d`、`30d` 是截止到服务端当前时间（包含当前秒）的滚动窗口，复用概览
-  相同范围的 `Stats` 统计口径。
-- 数值以原始整数展示（不做缩写）。SVG 是合法 XML，带 `role="img"`、`<title>` 和
-  `aria-label`；自定义 `label` 会做 XML 转义，包含控制字符或非法 UTF-8 时返回
-  `400`。
-- `200` 响应带 `Content-Type: image/svg+xml; charset=utf-8`、
-  `Cache-Control: public, max-age=60` 和 `Vary: Authorization`。由于响应最多可能被
-  缓存 60 秒，徽章数字最多可能比仪表盘晚约一分钟。
+- `today` 按站点时区的本地日（当地零点到次日零点，自动处理夏令时）计算，复用 `analytics.Today`，与站点列表和概览的“今日”口径一致。
+- `24h`、`7d`、`30d` 是截止到服务端当前时间（包含当前秒）的滚动窗口，复用概览相同范围的 `Stats` 统计口径。
+- 数值以原始整数展示（不做缩写）。SVG 是合法 XML，带 `role="img"`、`<title>` 和 `aria-label`；自定义 `label` 会做 XML 转义，包含控制字符或非法 UTF-8 时返回 `400`。
+- `200` 响应带 `Content-Type: image/svg+xml; charset=utf-8`、`Cache-Control: public, max-age=60` 和 `Vary: Authorization`。由于响应最多可能被缓存 60 秒，徽章数字最多可能比仪表盘晚约一分钟。
 
 错误使用统一的 JSON 错误格式：
 
@@ -1200,25 +1043,17 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 | `405` | 方法不是 `GET` 或 `HEAD` |
 | `429` | 超出按 IP 的徽章限流；`Retry-After` 给出等待秒数 |
 
-徽章请求按客户端 IP 令牌桶限流，默认 **120 次/分钟**（突发 120）；只有来自受信任
-代理的 `X-Forwarded-For` 才会被采信。限流状态保存在内存中，重启后计数清零。
+徽章请求按客户端 IP 令牌桶限流，默认 **120 次/分钟**（突发 120）；只有来自受信任代理的 `X-Forwarded-For` 才会被采信。限流状态保存在内存中，重启后计数清零。
 
-由于 README 徽章把令牌放在查询串里，请把徽章 URL 当作机密：它可能出现在浏览器历史、
-反向代理日志或 GitHub 渲染的页面中。Trickle 自己的访问日志不记录查询串和
-`Authorization` 请求头，但其他代理未必如此。脚本调用请优先使用
-`Authorization: Bearer`，Trickle 应部署在 HTTPS 之后；徽章 URL 泄露时应轮换或撤销
-对应令牌。每个令牌只保存哈希，因此数据库泄露也不会直接暴露可用令牌。
+由于 README 徽章把令牌放在查询串里，请把徽章 URL 当作机密：它可能出现在浏览器历史、反向代理日志或 GitHub 渲染的页面中。Trickle 自己的访问日志不记录查询串和 `Authorization` 请求头，但其他代理未必如此。脚本调用请优先使用 `Authorization: Bearer`，Trickle 应部署在 HTTPS 之后；徽章 URL 泄露时应轮换或撤销对应令牌。每个令牌只保存哈希，因此数据库泄露也不会直接暴露可用令牌。
 
 ## 6. 只读分享链接
 
-分享链接为单个站点提供公开、只读的聚合仪表盘。它不需要管理端会话，不返回事件或
-会话明细、自定义事件属性、访客标识或 CSV 导出，并在服务端对每次查询强制执行创建者
-保存的筛选条件。
+分享链接为单个站点提供公开、只读的聚合仪表盘。它不需要管理端会话，不返回事件或会话明细、自定义事件属性、访客标识或 CSV 导出，并在服务端对每次查询强制执行创建者保存的筛选条件。
 
 ### 6.1 管理端点
 
-所有管理端点都需要已登录的管理端会话和 `X-Trickle-Client: dashboard` 请求头
-（带 `Origin` 时还需同源）。
+所有管理端点都需要已登录的管理端会话和 `X-Trickle-Client: dashboard` 请求头（带 `Origin` 时还需同源）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -1243,10 +1078,7 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 }
 ```
 
-`createdAt`、`expiresAt`、`lastUsedAt`、`revokedAt` 均为 Unix 毫秒；
-`expiresAt`、`lastUsedAt`、`revokedAt` 缺省时为 `null`。列表接口绝不返回令牌、
-令牌哈希或密码哈希；`prefix` 仅用于展示。令牌格式为 `trickle_sh_` + 32 字节随机数
-的 base64url 编码，数据库只保存其 SHA-256 十六进制哈希。
+`createdAt`、`expiresAt`、`lastUsedAt`、`revokedAt` 均为 Unix 毫秒；`expiresAt`、`lastUsedAt`、`revokedAt` 缺省时为 `null`。列表接口绝不返回令牌、令牌哈希或密码哈希；`prefix` 仅用于展示。令牌格式为 `trickle_sh_` + 32 字节随机数的 base64url 编码，数据库只保存其 SHA-256 十六进制哈希。
 
 创建请求：
 
@@ -1260,21 +1092,13 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 ```
 
 - `name`：必填，去除首尾空白，最长 100 字节。
-- `filters`：可选，最多 10 条 `field:op:value`，字段与操作符同 §3。由分析解析器
-  校验后按规范形式存储，并在每次公开查询中以 AND 强制应用。
+- `filters`：可选，最多 10 条 `field:op:value`，字段与操作符同 §3。由分析解析器校验后按规范形式存储，并在每次公开查询中以 AND 强制应用。
 - `expiresAt`：可选 Unix 毫秒，必须严格晚于当前时间（数据库以 Unix 毫秒保存）。
-- `password`：可选，8–1024 字节（与改密规则一致），以 PBKDF2-SHA256 哈希保存；留空
-  或省略表示无密码。
-- 响应：`201`，返回分享对象以及一次性的 `token` 与 `link`
-  （`http(s)://<host>/#/share/<token>`）。明文令牌和完整 URL 仅在创建和轮换响应中
-  出现一次，之后无法再次获取。
-- 错误：校验失败（名称为空/过长、非法筛选、筛选超过 10 条、过期时间不在未来、密码
-  过短/过长、请求体非法）返回 `400`；未登录返回 `401`；缺少客户端头返回
-  `403`；站点不存在、已软删除或分享属于其他站点返回 `404`。
-- 轮换返回 `200`、更新后的分享对象和新的 `token`/`link`，旧链接立即无法解析；
-  轮换已撤销或已过期的分享返回 `409`；分享不存在返回 `404`。
-- 撤销返回 `204`（已撤销时同样幂等成功），之后公开请求返回 `410`；撤销不存在的
-  分享返回 `404`。
+- `password`：可选，8–1024 字节（与改密规则一致），以 PBKDF2-SHA256 哈希保存；留空或省略表示无密码。
+- 响应：`201`，返回分享对象以及一次性的 `token` 与 `link`（`http(s)://<host>/#/share/<token>`）。明文令牌和完整 URL 仅在创建和轮换响应中出现一次，之后无法再次获取。
+- 错误：校验失败（名称为空/过长、非法筛选、筛选超过 10 条、过期时间不在未来、密码过短/过长、请求体非法）返回 `400`；未登录返回 `401`；缺少客户端头返回 `403`；站点不存在、已软删除或分享属于其他站点返回 `404`。
+- 轮换返回 `200`、更新后的分享对象和新的 `token`/`link`，旧链接立即无法解析；轮换已撤销或已过期的分享返回 `409`；分享不存在返回 `404`。
+- 撤销返回 `204`（已撤销时同样幂等成功），之后公开请求返回 `410`；撤销不存在的分享返回 `404`。
 
 ### 6.2 公开端点
 
@@ -1286,18 +1110,13 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 | GET | `/api/public/share/{token}/pageviews` | 链接（有密码时需 grant） | 时间序列 |
 | GET | `/api/public/share/{token}/metrics` | 链接（有密码时需 grant） | 聚合维度 |
 
-这些路由无需登录，也不读取管理端会话。只有 `POST .../unlock` 豁免 CSRF 客户端头，
-其它非 GET 路径仍按常规 CSRF 规则校验。公开前缀下不存在 `/events`、`/sessions`、
-`/export`、`/realtime`、`/reset` 或任何写操作。
+这些路由无需登录，也不读取管理端会话。只有 `POST .../unlock` 豁免 CSRF 客户端头，其它非 GET 路径仍按常规 CSRF 规则校验。公开前缀下不存在 `/events`、`/sessions`、`/export`、`/realtime`、`/reset` 或任何写操作。
 
 链接状态与错误：
 
-- 令牌缺失、格式错误、未知，或分享所属站点已软删除：`404`，错误码
-  `share_not_found`。
-- 已撤销：`410`，错误码 `share_revoked`；已过期：`410`，错误码
-  `share_expired`。每次请求都重新检查状态（公开响应不缓存），因此立即生效。
-- 受密码保护但未携带有效 grant：所有公开端点（包括元数据）都返回 `401`，错误码
-  `password_required`，不会泄露任何统计。
+- 令牌缺失、格式错误、未知，或分享所属站点已软删除：`404`，错误码 `share_not_found`。
+- 已撤销：`410`，错误码 `share_revoked`；已过期：`410`，错误码 `share_expired`。每次请求都重新检查状态（公开响应不缓存），因此立即生效。
+- 受密码保护但未携带有效 grant：所有公开端点（包括元数据）都返回 `401`，错误码 `password_required`，不会泄露任何统计。
 - 所有公开响应均带 `Cache-Control: no-store`。
 
 元数据响应（不含令牌/哈希或管理字段）：
@@ -1315,54 +1134,30 @@ Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 密码流程：
 
 1. `POST /api/public/share/{token}/unlock`，请求体 `{"password":"..."}`。
-2. 成功返回 `200`：`{"grant":"sg1....","expiresAt":1736503600000}`（Unix 毫秒，
-   有效期 1 小时）。后续公开请求需携带请求头 `X-Trickle-Share-Grant: <grant>`。
-   grant 使用服务端密钥做 HMAC-SHA256 签名，绑定单个分享 ID，1 小时后失效（或链接
-   撤销/过期时一并失效），不能用于其他分享。
-3. 密码错误返回 `401` 错误码 `invalid_password`；空密码返回 `400`；对无密码链接
-   调用解锁返回 `400` 错误码 `password_not_required`。
-4. 解锁失败按客户端 IP 限流（与登录同类的独立限流器）：同一 IP 连续失败 5 次后
-   被封锁 15 分钟，期间返回 `429` 和 `Retry-After`。
+2. 成功返回 `200`：`{"grant":"sg1....","expiresAt":1736503600000}`（Unix 毫秒，有效期 1 小时）。后续公开请求需携带请求头 `X-Trickle-Share-Grant: <grant>`。grant 使用服务端密钥做 HMAC-SHA256 签名，绑定单个分享 ID，1 小时后失效（或链接撤销/过期时一并失效），不能用于其他分享。
+3. 密码错误返回 `401` 错误码 `invalid_password`；空密码返回 `400`；对无密码链接调用解锁返回 `400` 错误码 `password_not_required`。
+4. 解锁失败按客户端 IP 限流（与登录同类的独立限流器）：同一 IP 连续失败 5 次后被封锁 15 分钟，期间返回 `429` 和 `Retry-After`。
 
-公开分析查询参数：`startAt`/`endAt`（Unix 毫秒，默认最近 24 小时，要求
-`endAt > startAt`，范围最多 5 年）、`unit`（`hour`/`day`/`week`/`month`）、
-`compare=prev`、`search`（最多 200 个字符）。分享保存的筛选条件始终以 AND 生效；
-调用方传入的 `filter` 参数会被直接拒绝（`400`，`filter is fixed by the share
-link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时区计算。
+公开分析查询参数：`startAt`/`endAt`（Unix 毫秒，默认最近 24 小时，要求 `endAt > startAt`，范围最多 5 年）、`unit`（`hour`/`day`/`week`/`month`）、`compare=prev`、`search`（最多 200 个字符）。分享保存的筛选条件始终以 AND 生效；调用方传入的 `filter` 参数会被直接拒绝（`400`，`filter is fixed by the share link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时区计算。
 
-响应结构与 §3.1–§3.3 的聚合结构一致。公开 `metrics` 只接受聚合维度类型
-（`path`、`entry`、`exit`、`referrer`、`channel`、`country`、`region`、
-`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、
-`event`、`tag` 以及 `utm_*`），`limit` 范围 1–100，`offset >= 0`；
-未知类型或越界分页返回 `400`。响应只包含聚合值、计数与访客数，不包含事件/会话
-明细、`sessionId`、`props`、IP 信息或导出。成功公开访问会更新链接的
-`last_used_at`（每个链接每分钟最多写入一次；首次使用必定记录）。
+响应结构与 §3.1–§3.3 的聚合结构一致。公开 `metrics` 只接受聚合维度类型（`path`、`entry`、`exit`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、`event`、`tag` 以及 `utm_*`），`limit` 范围 1–100，`offset >= 0`；未知类型或越界分页返回 `400`。响应只包含聚合值、计数与访客数，不包含事件/会话明细、`sessionId`、`props`、IP 信息或导出。成功公开访问会更新链接的 `last_used_at`（每个链接每分钟最多写入一次；首次使用必定记录）。
 
 ## 7. 缓存与性能
 
-- `stats` / `pageviews` / `metrics` / `vitals` / `overview` 的 200 响应在内存中缓存 **30 秒**，
-  key 为完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动
-  失效。
+- `stats` / `pageviews` / `metrics` / `vitals` / `overview` 的 200 响应在内存中缓存 **30 秒**，key 为完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动失效。
 - `events` / `sessions` / `realtime` / `export` 不缓存。
-- `events` 和 `sessions` 的游标页使用 keyset（`nextCursor` / `cursor`）而不是
-  `OFFSET`；`page` 继续作为旧的 offset 兼容模式。在 100 万事件 / 365 天的基准数据上
-  运行 `make bench-large`：事件首页约 56 ms，keyset 深页约 53 ms，同样深度的旧
-  `offset` 页约 125 ms。此规模下会话列表对全范围事件的聚合占主导（keyset 与 offset
-  均约 1.6 s），游标主要省去额外的 offset 扫描。
-- EXPLAIN QUERY PLAN 回归测试断言两种游标列表查询都使用 `idx_event_site_time`，
-  且不出现 `SCAN event` / `SCAN session`。
+- `events` 和 `sessions` 的游标页使用 keyset（`nextCursor` / `cursor`）而不是 `OFFSET`；`page` 继续作为旧的 offset 兼容模式。在 100 万事件 / 365 天的基准数据上运行 `make bench-large`：事件首页约 56 ms，keyset 深页约 53 ms，同样深度的旧 `offset` 页约 125 ms。此规模下会话列表对全范围事件的聚合占主导（keyset 与 offset 均约 1.6 s），游标主要省去额外的 offset 扫描。
+- EXPLAIN QUERY PLAN 回归测试断言两种游标列表查询都使用 `idx_event_site_time`，且不出现 `SCAN event` / `SCAN session`。
 - 目标：30 天范围、1 万事件量级，P95 < 400 ms。
 
 
 ## 8. 仪表盘扩展接口
 
-以下接口未特别说明时均需要管理员会话。实体时间戳返回 Unix 毫秒，分析分桶时间戳与
-其余 API 保持一致。
+以下接口未特别说明时均需要管理员会话。实体时间戳返回 Unix 毫秒，分析分桶时间戳与其余 API 保持一致。
 
 ### 8.1 保存分段
 
-分段是命名筛选条件集合，可绑定单个站点（`websiteId`）或全局
-（`websiteId: null`）。
+分段是命名筛选条件集合，可绑定单个站点（`websiteId`）或全局（`websiteId: null`）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -1371,14 +1166,11 @@ link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时�
 | `PATCH` | `/api/segments/{segmentId}` | 局部更新 `{"name"?,"filters"?}`。 |
 | `DELETE` | `/api/segments/{segmentId}` | 返回 `204`。 |
 
-筛选条件语法与分享链接相同（最多 10 条）。同一作用域内分段名称大小写不敏感唯一，
-重复返回 `409`；非法名称或筛选返回 `400`。
+筛选条件语法与分享链接相同（最多 10 条）。同一作用域内分段名称大小写不敏感唯一，重复返回 `409`；非法名称或筛选返回 `400`。
 
 ### 8.2 事件注释与趋势对比
 
-`GET /api/websites/{id}/pageviews` 与 overview 的 `pageviews` 字段支持
-`compare=prev`；返回的 `comparison` 是上一个等长周期的 `SeriesResult`（与
-`stats` 的对比使用同一时间平移），因此趋势图叠加与 KPI 环比描述相同的两个窗口。
+`GET /api/websites/{id}/pageviews` 与 overview 的 `pageviews` 字段支持 `compare=prev`；返回的 `comparison` 是上一个等长周期的 `SeriesResult`（与 `stats` 的对比使用同一时间平移），因此趋势图叠加与 KPI 环比描述相同的两个窗口。
 
 注释接口：
 
@@ -1389,12 +1181,7 @@ link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时�
 | `PATCH` | `/api/websites/{id}/annotations/{annotationId}` | 局部更新标题/说明/类型/时间。 |
 | `DELETE` | `/api/websites/{id}/annotations/{annotationId}` | 返回 `204`。 |
 
-分享链接默认隐藏注释。创建时可传 `includeAnnotations: true`；对有效分享调用
-`PATCH /api/websites/{id}/shares/{shareId}` 并传
-`{"includeAnnotations": true|false}` 可切换。公开元数据包含
-`includeAnnotations`。只有开启后，
-`GET /api/public/share/{token}/annotations`（grant 规则与时间范围参数同其他公开
-接口）才返回注释，否则返回 `403`，错误码 `annotations_disabled`。
+分享链接默认隐藏注释。创建时可传 `includeAnnotations: true`；对有效分享调用 `PATCH /api/websites/{id}/shares/{shareId}` 并传 `{"includeAnnotations": true|false}` 可切换。公开元数据包含 `includeAnnotations`。只有开启后，`GET /api/public/share/{token}/annotations`（grant 规则与时间范围参数同其他公开接口）才返回注释，否则返回 `403`，错误码 `annotations_disabled`。
 
 ### 8.3 Webhook 通知
 
@@ -1409,34 +1196,21 @@ link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时�
 | `POST` | `/api/settings/webhooks/{id}/rotate-secret` | 一次性返回新 `secret`。 |
 | `POST` | `/api/settings/webhooks/{id}/test` | 仅尝试一次发送测试事件，返回 `{ok,statusCode,attempts,error,durationMs}`。 |
 
-可订阅事件：`summary.daily`、`summary.weekly`、`alert.write_failure`、
-`alert.geoip_failure`、`alert.disk`、`alert.database`、`traffic.spike`。
-事件信封为 `{"id","type","createdAt","version":1,"data":...}`，不包含 IP 或会话
-明细；摘要包含各站点总计与热门页面。
+可订阅事件：`summary.daily`、`summary.weekly`、`alert.write_failure`、`alert.geoip_failure`、`alert.disk`、`alert.database`、`traffic.spike`。事件信封为 `{"id","type","createdAt","version":1,"data":...}`，不包含 IP 或会话明细；摘要包含各站点总计与热门页面。
 
-请求头包含 `X-Trickle-Event`、`X-Trickle-Delivery`、`X-Trickle-Timestamp`
-（Unix 秒）与 `X-Trickle-Signature`。校验算法：
+请求头包含 `X-Trickle-Event`、`X-Trickle-Delivery`、`X-Trickle-Timestamp`（Unix 秒）与 `X-Trickle-Signature`。校验算法：
 
 ```text
 signature = "sha256=" + hex(HMAC-SHA256(secret, timestamp + "." + raw_body))
 ```
 
-失败按 `maxRetries` 重试（退避 2s、10s、60s），每次尝试使用 `timeoutSeconds`
-超时；不跟随重定向。投递日志会脱敏 URL 查询串、密钥与凭据。内置轻量调度器按站点
-时区生成每日/每周摘要、检查磁盘与数据库健康并检测流量突增，无需外部队列或 worker。
+失败按 `maxRetries` 重试（退避 2s、10s、60s），每次尝试使用 `timeoutSeconds` 超时；不跟随重定向。投递日志会脱敏 URL 查询串、密钥与凭据。内置轻量调度器按站点时区生成每日/每周摘要、检查磁盘与数据库健康并检测流量突增，无需外部队列或 worker。
 
 ### 8.4 浏览器错误监控
 
-默认关闭。设置 `TRICKLE_ERRORS_ENABLED=true` 开启；保留期通过
-`TRICKLE_ERROR_RETENTION_DAYS` 单独设置（默认 30，`0` 关闭错误清理）。关闭时
-`type=error` 采集请求保持历史 no-op 响应，错误查询接口返回空结果/404。
+默认关闭。设置 `TRICKLE_ERRORS_ENABLED=true` 开启；保留期通过 `TRICKLE_ERROR_RETENTION_DAYS` 单独设置（默认 30，`0` 关闭错误清理）。关闭时 `type=error` 采集请求保持历史 no-op 响应，错误查询接口返回空结果/404。
 
-开启后采集器接受 tracker 错误载荷（`type:"error"`），写入 `error_event`，
-按站点每分钟限流（默认 60 条），按 `eventId`（或派生键）对重试去重，并限制字段长度
-（name 100、message 500、stack 8000、page 500、release 100、environment 50，
-最多 20 个 tag）。服务端与 tracker 都会清理邮箱、JWT、Bearer 令牌、密钥类键值、
-URL 查询串与卡号样式数字。错误按指纹分组：优先使用显式 tracker 指纹，否则由
-name/message/首帧堆栈/页面/release/environment 计算。
+开启后采集器接受 tracker 错误载荷（`type:"error"`），写入 `error_event`，按站点每分钟限流（默认 60 条），按 `eventId`（或派生键）对重试去重，并限制字段长度（name 100、message 500、stack 8000、page 500、release 100、environment 50，最多 20 个 tag）。服务端与 tracker 都会清理邮箱、JWT、Bearer 令牌、密钥类键值、URL 查询串与卡号样式数字。错误按指纹分组：优先使用显式 tracker 指纹，否则由 name/message/首帧堆栈/页面/release/environment 计算。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -1445,10 +1219,7 @@ name/message/首帧堆栈/页面/release/environment 计算。
 
 ### 8.5 流量过滤规则
 
-按 IP/CIDR、路径前缀、国家或 User-Agent 子串排除或保留流量。站点规则只影响所属
-站点；全局规则（`websiteId: null`）影响所有站点。启用的规则按优先级从高到低匹配；
-同优先级时站点规则先于全局规则，首个命中规则的动作生效（`exclude` 丢弃采集，
-`include` 保留）。被排除的请求仍得到正常的 `200` no-op 采集响应，但不写入事件。
+按 IP/CIDR、路径前缀、国家或 User-Agent 子串排除或保留流量。站点规则只影响所属站点；全局规则（`websiteId: null`）影响所有站点。启用的规则按优先级从高到低匹配；同优先级时站点规则先于全局规则，首个命中规则的动作生效（`exclude` 丢弃采集，`include` 保留）。被排除的请求仍得到正常的 `200` no-op 采集响应，但不写入事件。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
