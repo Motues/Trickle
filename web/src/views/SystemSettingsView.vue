@@ -12,6 +12,7 @@ import type {
   GeoIPTestResult,
   StorageStatus,
 } from '../api/types'
+import DateTimePicker from '../components/DateTimePicker.vue'
 import ErrorState from '../components/ErrorState.vue'
 import FileDrop from '../components/FileDrop.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
@@ -720,10 +721,10 @@ const tokens = ref<APIToken[]>([])
 const tokensLoading = ref(true)
 const tokensError = ref<string | null>(null)
 
-const tokenForm = reactive<{ name: string; websiteId: string; expiresAt: string }>({
+const tokenForm = reactive<{ name: string; websiteId: string; expiresAt: number | null }>({
   name: '',
   websiteId: '',
-  expiresAt: '',
+  expiresAt: null,
 })
 const creatingToken = ref(false)
 const createTokenError = ref<string | null>(null)
@@ -907,13 +908,13 @@ async function createToken(): Promise<void> {
     return
   }
   let expiresAt: number | undefined
-  if (tokenForm.expiresAt) {
-    const parsed = new Date(tokenForm.expiresAt).getTime()
-    if (!Number.isFinite(parsed)) {
+  const expiresAtMs = tokenForm.expiresAt
+  if (expiresAtMs !== null) {
+    if (!Number.isFinite(expiresAtMs)) {
       createTokenError.value = t('apiTokens.form.expiresInvalid')
       return
     }
-    expiresAt = Math.floor(parsed / 1000)
+    expiresAt = Math.floor(expiresAtMs / 1000)
     if (expiresAt <= Math.floor(Date.now() / 1000)) {
       createTokenError.value = t('apiTokens.form.expiresFuture')
       return
@@ -932,7 +933,7 @@ async function createToken(): Promise<void> {
     applyReveal(created)
     tokenForm.name = ''
     tokenForm.websiteId = ''
-    tokenForm.expiresAt = ''
+    tokenForm.expiresAt = null
     toast.success(t('apiTokens.created'))
   } catch (error) {
     createTokenError.value = errorMessage(error, 'apiTokens.form.createFailed')
@@ -1593,16 +1594,17 @@ onBeforeUnmount(() => {
                 />
                 <span class="field-hint">{{ t('apiTokens.form.scopeHint') }}</span>
               </div>
-              <label class="field">
-                <span class="field-label">{{ t('apiTokens.form.expires') }}</span>
-                <input
+              <div class="field">
+                <label class="field-label" for="api-token-expires-at">{{
+                  t('apiTokens.form.expires')
+                }}</label>
+                <DateTimePicker
+                  id="api-token-expires-at"
                   v-model="tokenForm.expiresAt"
-                  class="input"
-                  type="datetime-local"
                   :aria-label="t('apiTokens.form.expires')"
                 />
                 <span class="field-hint">{{ t('apiTokens.form.expiresHint') }}</span>
-              </label>
+              </div>
               <p v-if="createTokenError" class="form-error" role="alert">{{ createTokenError }}</p>
               <div class="form-actions">
                 <button

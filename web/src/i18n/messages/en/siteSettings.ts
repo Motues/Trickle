@@ -40,7 +40,25 @@ export const siteSettingsEn = {
   'siteSettings.tracking.idSuffix':
     ' and works when several websites share one domain or pages are served from a domain that is not listed.',
   'siteSettings.tracking.autoCollect':
-    'The script automatically collects pageviews, custom events and performance data.',
+    'The script automatically collects pageviews and custom events; performance data is only collected after performance collection is enabled.',
+  'siteSettings.tracking.optionsAria': 'Tracking code options',
+  'siteSettings.tracking.optionsHint':
+    'These switches only affect the generated snippet and are not saved; they reset to off when you switch websites.',
+  'siteSettings.tracking.performance.label': 'Performance collection',
+  'siteSettings.tracking.performance.hint':
+    'Off by default. When enabled, adds data-performance="true" to the script so Core Web Vitals are collected.',
+  'siteSettings.tracking.errors.label': 'Error collection',
+  'siteSettings.tracking.errors.hint':
+    'Off by default. The server must also set TRICKLE_ERRORS_ENABLED=true before browser errors are stored.',
+  'siteSettings.tracking.doNotTrack.label': 'Respect browser DNT',
+  'siteSettings.tracking.doNotTrack.hint':
+    'When enabled, the script skips tracking when the browser sends DNT.',
+  'siteSettings.tracking.excludeSearch.label': 'Exclude URL query parameters',
+  'siteSettings.tracking.excludeSearch.hint':
+    'When enabled, reported URLs omit the query string (the part after ?).',
+  'siteSettings.tracking.excludeHash.label': 'Exclude URL hash',
+  'siteSettings.tracking.excludeHash.hint':
+    'When enabled, reported URLs omit the hash fragment (the part after #).',
   'siteSettings.data.title': 'Data',
   'siteSettings.data.hint': 'Export event details for the current time range.',
   'siteSettings.data.range': 'Export range: ',

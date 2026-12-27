@@ -8,6 +8,7 @@ import SelectMenu from '../components/SelectMenu.vue'
 import ShareLinksSection from '../components/ShareLinksSection.vue'
 import FilterRulesSection from '../components/FilterRulesSection.vue'
 import { t } from '../i18n'
+import type { MessageKey } from '../i18n'
 import { copyText } from '../lib/clipboard'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime, formatRangeLabel } from '../lib/format'
@@ -93,12 +94,77 @@ const effectiveSnippetMode = computed<'domain' | 'id'>(() =>
   snippetMode.value === 'domain' && website.value?.domain ? 'domain' : 'id',
 )
 
+type SnippetToggleKey = 'performance' | 'errors' | 'doNotTrack' | 'excludeSearch' | 'excludeHash'
+
+interface SnippetToggleOption {
+  key: SnippetToggleKey
+  attribute: string
+  labelKey: MessageKey
+  hintKey: MessageKey
+}
+
+/** Ordered so generated attributes always follow the same sequence. */
+const SNIPPET_TOGGLE_OPTIONS: readonly SnippetToggleOption[] = [
+  {
+    key: 'performance',
+    attribute: 'data-performance',
+    labelKey: 'siteSettings.tracking.performance.label',
+    hintKey: 'siteSettings.tracking.performance.hint',
+  },
+  {
+    key: 'errors',
+    attribute: 'data-errors',
+    labelKey: 'siteSettings.tracking.errors.label',
+    hintKey: 'siteSettings.tracking.errors.hint',
+  },
+  {
+    key: 'doNotTrack',
+    attribute: 'data-do-not-track',
+    labelKey: 'siteSettings.tracking.doNotTrack.label',
+    hintKey: 'siteSettings.tracking.doNotTrack.hint',
+  },
+  {
+    key: 'excludeSearch',
+    attribute: 'data-exclude-search',
+    labelKey: 'siteSettings.tracking.excludeSearch.label',
+    hintKey: 'siteSettings.tracking.excludeSearch.hint',
+  },
+  {
+    key: 'excludeHash',
+    attribute: 'data-exclude-hash',
+    labelKey: 'siteSettings.tracking.excludeHash.label',
+    hintKey: 'siteSettings.tracking.excludeHash.hint',
+  },
+]
+
+const snippetOptions = reactive<Record<SnippetToggleKey, boolean>>({
+  performance: false,
+  errors: false,
+  doNotTrack: false,
+  excludeSearch: false,
+  excludeHash: false,
+})
+
+// Options are not persisted: reset to off when another website is opened.
+watch(
+  () => website.value?.id,
+  () => {
+    for (const option of SNIPPET_TOGGLE_OPTIONS) snippetOptions[option.key] = false
+  },
+  { immediate: true },
+)
+
 const snippet = computed(() => {
   const script = `<script defer src="${window.location.origin}/script.js"`
+  const attributes: string[] = []
   if (effectiveSnippetMode.value === 'id') {
-    return `${script} data-website-id="${id.value}">\u003c/script>`
+    attributes.push(`data-website-id="${id.value}"`)
   }
-  return `${script}>\u003c/script>`
+  for (const option of SNIPPET_TOGGLE_OPTIONS) {
+    if (snippetOptions[option.key]) attributes.push(`${option.attribute}="true"`)
+  }
+  const suffix = attributes.length > 0 ? ` ${attributes.join(' ')}` : ''
+  return `${script}${suffix}>\u003c/script>`
 })
 
 async function copySnippet(): Promise<void> {
@@ -308,6 +374,40 @@ async function runDanger(): Promise<void> {
                   : t('siteSettings.tracking.byIdNote')
               }}
             </span>
+          </div>
+          <div class="tracking-options">
+            <p class="field-hint tracking-options-hint">
+              {{ t('siteSettings.tracking.optionsHint') }}
+            </p>
+            <div
+              class="tracking-toggles"
+              role="group"
+              :aria-label="t('siteSettings.tracking.optionsAria')"
+            >
+              <label
+                v-for="option in SNIPPET_TOGGLE_OPTIONS"
+                :key="option.key"
+                class="tracking-toggle"
+              >
+                <span class="tracking-toggle-control">
+                  <input
+                    v-model="snippetOptions[option.key]"
+                    class="tracking-toggle-input"
+                    type="checkbox"
+                    role="switch"
+                    :aria-label="t(option.labelKey)"
+                    :aria-describedby="`tracking-option-${option.key}-hint`"
+                  />
+                  <span class="tracking-toggle-track" aria-hidden="true" />
+                </span>
+                <span class="tracking-toggle-copy">
+                  <span class="tracking-toggle-label">{{ t(option.labelKey) }}</span>
+                  <span :id="`tracking-option-${option.key}-hint`" class="tracking-toggle-hint">
+                    {{ t(option.hintKey) }}
+                  </span>
+                </span>
+              </label>
+            </div>
           </div>
           <pre class="code-block code-block-snippet">{{ snippet }}</pre>
           <p class="field-hint tracking-hint">

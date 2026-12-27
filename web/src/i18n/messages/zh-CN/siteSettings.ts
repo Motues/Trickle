@@ -36,7 +36,23 @@ export const siteSettingsZh = {
   'siteSettings.tracking.idPrefix': '脚本用 ',
   'siteSettings.tracking.idSuffix':
     ' 精确指定站点，适合同一域名下有多个站点，或页面部署在未填写的域名下。',
-  'siteSettings.tracking.autoCollect': '脚本会自动采集页面浏览、自定义事件与性能数据。',
+  'siteSettings.tracking.autoCollect':
+    '脚本会自动采集页面浏览与自定义事件；性能数据需开启“性能采集”后才会采集。',
+  'siteSettings.tracking.optionsAria': '跟踪代码功能开关',
+  'siteSettings.tracking.optionsHint':
+    '以下开关仅影响生成的跟踪代码，不会保存；切换站点后恢复默认关闭。',
+  'siteSettings.tracking.performance.label': '性能采集',
+  'siteSettings.tracking.performance.hint':
+    '默认关闭；开启后会在脚本中加入 data-performance="true"，采集 Core Web Vitals。',
+  'siteSettings.tracking.errors.label': '错误采集',
+  'siteSettings.tracking.errors.hint':
+    '默认关闭；开启后还需在服务端设置 TRICKLE_ERRORS_ENABLED=true，浏览器错误才会实际入库。',
+  'siteSettings.tracking.doNotTrack.label': '尊重浏览器 DNT',
+  'siteSettings.tracking.doNotTrack.hint': '开启后，浏览器发送 DNT 时脚本会跳过统计。',
+  'siteSettings.tracking.excludeSearch.label': '排除 URL 查询参数',
+  'siteSettings.tracking.excludeSearch.hint': '开启后，上报的 URL 会去掉查询参数（? 后的部分）。',
+  'siteSettings.tracking.excludeHash.label': '排除 URL Hash',
+  'siteSettings.tracking.excludeHash.hint': '开启后，上报的 URL 会去掉 Hash 片段（# 后的部分）。',
   'siteSettings.data.title': '数据',
   'siteSettings.data.hint': '按当前时间范围导出事件明细。',
   'siteSettings.data.range': '导出范围：',
