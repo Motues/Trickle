@@ -57,12 +57,11 @@ type Payload struct {
 	Fingerprint []string        `json:"fingerprint"`
 
 	// Web vitals, present on performance events.
-	LCP      *float64 `json:"lcp"`
-	INP      *float64 `json:"inp"`
-	CLS      *float64 `json:"cls"`
-	FCP      *float64 `json:"fcp"`
-	TTFB     *float64 `json:"ttfb"`
-	Duration *float64 `json:"duration"`
+	LCP  *float64 `json:"lcp"`
+	INP  *float64 `json:"inp"`
+	CLS  *float64 `json:"cls"`
+	FCP  *float64 `json:"fcp"`
+	TTFB *float64 `json:"ttfb"`
 }
 
 // Request is the envelope the tracker posts to /api/send.

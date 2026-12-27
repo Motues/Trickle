@@ -5,7 +5,7 @@ IMAGE   ?= motues/trickle
 PNPM    ?= pnpm
 VERSION ?= dev
 
-.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker e2e screenshots bench bench-large web-install web-build dashboard typecheck docker geoip world-map clean
+.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker tracker-test e2e screenshots bench bench-large web-install web-build dashboard typecheck docker geoip world-map clean
 
 all: vet test build
 
@@ -59,6 +59,11 @@ smoke: build
 tracker:
 	$(PNPM) --dir tracker install --frozen-lockfile
 	$(PNPM) --dir tracker run build
+
+## tracker-test: run the tracker unit tests
+tracker-test:
+	$(PNPM) --dir tracker install --frozen-lockfile
+	$(PNPM) --dir tracker run test
 
 ## e2e: real browser + real tracker + dashboard (needs Chrome or Edge, and web/dist)
 e2e:

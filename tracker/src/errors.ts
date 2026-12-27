@@ -1,4 +1,5 @@
 import { errorPagePath, scrubErrorTags, scrubErrorText } from './error-utils';
+import { fetchWithTimeout } from './fetch';
 
 export interface ErrorCaptureOptions {
   release?: string;
@@ -13,6 +14,7 @@ interface CollectorOptions {
   disabled: () => boolean;
   context: () => {
     website: string | null;
+    hostname: string;
     id?: string;
     salt?: string;
     url: string;
@@ -59,7 +61,7 @@ export function createErrorCollector(options: CollectorOptions) {
         for (let attempt = 0; attempt < 3; attempt++) {
           if (options.disabled()) break;
           try {
-            const response = await fetch(options.endpoint, {
+            const response = await fetchWithTimeout(options.endpoint, {
               method: 'POST',
               keepalive: true,
               credentials: 'omit',
@@ -142,6 +144,7 @@ export function createErrorCollector(options: CollectorOptions) {
         message: scrubErrorText(message),
         stack: scrubErrorText(typeof value?.stack === 'string' ? value.stack : '', 16000),
         handled,
+        hostname: context.hostname,
         url: errorPagePath(context.url),
         id: context.id,
         salt: context.salt,

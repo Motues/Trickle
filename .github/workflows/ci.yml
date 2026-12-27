@@ -106,6 +106,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  tracker:
+    name: Tracker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tracker
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: tracker/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: tracker/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm run test
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Check built script is current
+        run: git diff --exit-code -- dist/script.js
+
   packages:
     name: Release archives
     runs-on: ubuntu-latest

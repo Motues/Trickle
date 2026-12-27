@@ -58,6 +58,43 @@ func TestErrorsDisabledKeepsNoopBehaviour(t *testing.T) {
 	}
 }
 
+func TestErrorEventResolvedByDomainWithoutWebsiteID(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	col := New(env.st, env.ing, nil, Options{
+		Secret:        []byte("test-secret"),
+		SaltRotation:  "month",
+		Now:           func() time.Time { return env.now },
+		ErrorsEnabled: true,
+	})
+
+	// The tracker reports a page path plus hostname (no website ID) when the
+	// snippet uses domain matching; the collector must still resolve the site.
+	req := &Request{
+		Type: TypeError,
+		Payload: Payload{
+			Hostname: "www.example.com",
+			URL:      "/start",
+			EventID:  "evt-domain",
+			Name:     "Error",
+			Message:  "Boom",
+		},
+	}
+	if _, err := col.Handle(ctx, req, testClient()); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	waitErrorEvents(t, env, 1)
+
+	var websiteID string
+	if err := env.st.Reader().QueryRowContext(ctx,
+		`SELECT website_id FROM error_event LIMIT 1`).Scan(&websiteID); err != nil {
+		t.Fatalf("query error_event: %v", err)
+	}
+	if websiteID != env.site.ID {
+		t.Errorf("website_id = %q, want %q", websiteID, env.site.ID)
+	}
+}
+
 func TestErrorEventScrubbingDedupAndRateLimit(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()

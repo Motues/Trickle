@@ -1,4 +1,6 @@
+import { normalizeEventData } from './data';
 import { createErrorCollector, type ErrorCaptureOptions } from './errors';
+import { fetchWithTimeout } from './fetch';
 
 export type { ErrorCaptureOptions } from './errors';
 
@@ -80,11 +82,12 @@ export type EventDataValue = boolean | number | string | null | EventData | Even
 
 /**
  *
- * Event Data can work with any JSON data. There are a few rules in place to maintain performance.
- * - Numbers have a max precision of 4.
- * - Strings have a max length of 500.
- * - Arrays are converted to a String, with the same max length of 500.
- * - Objects have a max of 50 properties. Arrays are considered 1 property.
+ * Event Data can work with any JSON data. The tracker applies these limits before sending:
+ * - Numbers are rounded to at most 4 decimal places.
+ * - Strings are truncated to 500 characters.
+ * - Arrays are serialized to a JSON string and truncated to 500 characters.
+ * - Objects keep at most 50 properties; nesting is capped at 32 levels.
+ * - The serialized data is kept within 8 KB; extra properties are dropped.
  */
 export interface EventData {
   [key: string]: EventDataValue | undefined;
@@ -266,7 +269,9 @@ type MetricEntry = PerformanceEntry & {
   } = window;
   const { currentScript, referrer } = document as TrackerDocument;
   const globalConfig = window.umamiConfig || {};
-  if (!currentScript && !globalConfig.websiteId) return;
+  // A second copy of the tracker must not install duplicate listeners or hooks.
+  if (window.umami) return;
+  if (!currentScript && !globalConfig.websiteId && !globalConfig.hostUrl) return;
 
   const { hostname, href, origin } = location;
 
@@ -328,6 +333,7 @@ type MetricEntry = PerformanceEntry & {
   const eventRegex = /data-umami-event-([\w-_]+)/;
   const eventNameAttribute = `${_data}umami-event`;
   const delayDuration = 300;
+  const asyncHookTimeout = 1000;
 
   /* Helper functions */
 
@@ -378,6 +384,35 @@ type MetricEntry = PerformanceEntry & {
 
   /* Event handlers */
 
+  const clearPendingPageview = () => {
+    if (pageviewTimer !== undefined) {
+      clearTimeout(pageviewTimer);
+      pageviewTimer = undefined;
+    }
+  };
+
+  const commitPageview = () => {
+    committedUrl = currentUrl;
+    committedRef = currentRef;
+  };
+
+  const schedulePageview = () => {
+    clearPendingPageview();
+    pageviewTimer = setTimeout(() => {
+      pageviewTimer = undefined;
+      commitPageview();
+      void track();
+    }, delayDuration);
+  };
+
+  const flushPendingPageview = () => {
+    if (pageviewTimer === undefined) return;
+    clearTimeout(pageviewTimer);
+    pageviewTimer = undefined;
+    commitPageview();
+    if (autoPageview) void track();
+  };
+
   const trackUrlChange = (url?: string | URL | null) => {
     if (!url) return;
 
@@ -389,15 +424,33 @@ type MetricEntry = PerformanceEntry & {
     // pageview does not report itself as its own referrer.
     if (normalized === currentUrl) return;
 
-    if (typeof flushPerformance === 'function') {
-      flushPerformance();
+    const pageviewWasPending = pageviewTimer !== undefined;
+
+    // Returning to the last recorded page before the pending pageview fired
+    // means the intermediate route was debounced away; restore the old state
+    // instead of counting the same page twice or reporting it as its own referrer.
+    if (pageviewWasPending && autoPageview && normalized === committedUrl) {
+      clearPendingPageview();
+      currentUrl = normalized;
+      currentRef = committedRef;
+      return;
     }
 
-    currentRef = currentUrl;
+    if (!pageviewWasPending) {
+      if (typeof flushPerformance === 'function') {
+        flushPerformance();
+      }
+      if (autoPageview) {
+        committedUrl = currentUrl;
+        committedRef = currentRef;
+      }
+      currentRef = currentUrl;
+    }
+
     currentUrl = normalized;
 
     if (autoPageview) {
-      setTimeout(track, delayDuration);
+      schedulePageview();
     }
   };
 
@@ -416,6 +469,19 @@ type MetricEntry = PerformanceEntry & {
     if (url.split('#')[0] === currentUrl.split('#')[0]) return;
 
     trackUrlChange(url);
+  };
+
+  const handlePageShow = (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+
+    // A page restored from the bfcache is a new view; count it and restart the
+    // performance sample that pagehide flushed before the page was frozen.
+    if (autoPageview) schedulePageview();
+    if (typeof flushPerformance === 'function') flushPerformance();
+  };
+
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') flushPendingPageview();
   };
 
   const handlePathChanges = () => {
@@ -452,30 +518,64 @@ type MetricEntry = PerformanceEntry & {
       }
     };
     const onClick = (e: MouseEvent) => {
-      const el = e.target as Element | null;
-      if (!el || typeof el.closest !== 'function') return;
-      const eventEl = el.closest(`[${eventNameAttribute}]`);
+      const target = e.target as Element | null;
+      if (!target || typeof target.closest !== 'function') return;
+      const eventEl = target.closest(`[${eventNameAttribute}]`);
       if (!eventEl) return;
 
       // Unloading the page would cancel an async beforeSend before the event is sent,
       // so same-tab links wait for the hook (not the collector) before navigating.
       const holdNavigation = (hook: Promise<unknown>) => {
-        if (eventEl.tagName !== 'A' || !(eventEl as HTMLAnchorElement).href) return;
-        const { href, target } = eventEl as HTMLAnchorElement;
-        if (target === '_blank' || e.ctrlKey || e.shiftKey || e.metaKey || e.button === 1) return;
+        if (e.defaultPrevented || eventEl.tagName !== 'A') return;
+        const anchor = eventEl as HTMLAnchorElement;
+        const href = anchor.href;
+        if (!href) return;
+
+        // Download links, named targets, and modifier clicks keep the browser's
+        // default behavior instead of being turned into a location change.
+        if (anchor.hasAttribute('download')) return;
+        const target = anchor.target.toLowerCase();
+        if (target && target !== '_self' && target !== '_top') return;
+        if (e.ctrlKey || e.shiftKey || e.metaKey || e.altKey || e.button === 1) return;
+
+        let destination: URL;
+        try {
+          destination = new URL(href, location.href);
+        } catch {
+          return;
+        }
+        // In-page anchors are not page navigations.
+        if (
+          destination.hash &&
+          destination.origin === location.origin &&
+          destination.pathname === location.pathname &&
+          destination.search === location.search
+        ) {
+          return;
+        }
 
         e.preventDefault();
-        // setTimeout lets send() start its keepalive fetch first.
-        const navigate = () =>
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        let finished = false;
+        const navigate = () => {
+          if (finished) return;
+          finished = true;
+          if (timeoutId !== undefined) clearTimeout(timeoutId);
+          // setTimeout lets send() start its keepalive fetch first.
           setTimeout(() => {
-            (target === '_top' ? (top as WindowProxy).location : location).href = href;
+            const destinationWindow = target === '_top' ? (top as WindowProxy) : window;
+            destinationWindow.location.href = href;
           });
+        };
+        timeoutId = setTimeout(navigate, asyncHookTimeout);
         hook.then(navigate, navigate);
       };
 
       return trackElement(eventEl, holdNavigation);
     };
-    document.addEventListener('click', onClick, true);
+    // Listen during bubbling so application click handlers can call
+    // preventDefault() before the tracker considers holding navigation.
+    document.addEventListener('click', onClick);
   };
 
   /* Tracking functions */
@@ -496,21 +596,46 @@ type MetricEntry = PerformanceEntry & {
   ): Promise<void> => {
     if (trackingDisabled()) return;
 
+    if (payload && typeof payload === 'object' && 'data' in payload) {
+      const normalized = normalizeEventData(payload.data);
+      if (normalized === undefined) {
+        const rest = { ...payload };
+        delete rest.data;
+        payload = rest;
+      } else {
+        payload = { ...payload, data: normalized };
+      }
+    }
+
     const callback = getBeforeSend();
 
     if (typeof callback === 'function') {
-      const result = callback(type, payload as Payload);
+      let result: unknown;
+      try {
+        result = callback(type, payload as Payload);
+      } catch {
+        return;
+      }
       // Any thenable, not only a native Promise (polyfills, other frames, promise libraries).
       if (typeof (result as PromiseLike<unknown> | null)?.then === 'function') {
-        onAsyncHook?.(Promise.resolve(result));
+        const promise = Promise.resolve(result);
+        try {
+          onAsyncHook?.(promise);
+        } catch {}
+        try {
+          payload = (await promise) as Payload | null | undefined;
+        } catch {
+          return;
+        }
+      } else {
+        payload = result as Payload | null | undefined;
       }
-      payload = await result;
     }
 
     if (!payload) return;
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetchWithTimeout(endpoint, {
         keepalive: true,
         method: 'POST',
         body: JSON.stringify({ type, payload }),
@@ -523,22 +648,32 @@ type MetricEntry = PerformanceEntry & {
         credentials,
       });
 
-      const data = (await res.json()) as { cache?: string; disabled?: boolean } | null;
+      if (!res.ok) return;
+
+      const data = (await res.json().catch(() => null)) as {
+        cache?: unknown;
+        disabled?: unknown;
+      } | null;
       if (data) {
-        disabled = !!data.disabled;
-        cache = data.cache;
+        if (typeof data.disabled === 'boolean') disabled = data.disabled;
+        if (typeof data.cache === 'string') cache = data.cache;
       }
     } catch {}
   };
 
   const init = () => {
-    if (!initialized) {
-      initialized = true;
-      if (autoPageview) track();
-      handlePathChanges();
-      handleClicks();
-      if (perf) initPerformance();
+    if (initialized) return;
+    initialized = true;
+
+    if (autoPageview) {
+      track();
+      window.addEventListener('pagehide', flushPendingPageview);
+      document.addEventListener('visibilitychange', handleVisibilityChange, true);
     }
+    handlePathChanges();
+    if (autoTrack) handleClicks();
+    if (perf) initPerformance();
+    if (autoPageview || perf) window.addEventListener('pageshow', handlePageShow);
   };
 
   const track = (
@@ -578,7 +713,6 @@ type MetricEntry = PerformanceEntry & {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     let isInitialLoad = true;
     let activationStart = 0;
-    let pageStartTime = 0;
 
     const getEntriesByType = (type: string): MetricEntry[] => {
       try {
@@ -728,7 +862,10 @@ type MetricEntry = PerformanceEntry & {
 
       applyFallbackMetrics();
       computeInp();
-      metrics.duration = Math.round(performance.now() - pageStartTime);
+
+      // Do not send an empty performance event when the browser reported no
+      // supported metrics. A later visibility/pagehide can still send it.
+      if (Object.keys(metrics).length === 0) return;
 
       sent = true;
       if (timeoutId) clearTimeout(timeoutId);
@@ -742,7 +879,6 @@ type MetricEntry = PerformanceEntry & {
         delete metrics[k];
       });
       activationStart = 0;
-      pageStartTime = performance.now();
       clsSessionValue = 0;
       clsSessionEntries = [];
       interactions = {};
@@ -770,6 +906,11 @@ type MetricEntry = PerformanceEntry & {
 
   let currentUrl = normalize(href);
   let currentRef = normalize(referrer);
+  // The last pageview that was actually committed, used to keep referrers
+  // stable while a debounced SPA pageview is still pending.
+  let committedUrl = currentUrl;
+  let committedRef = currentRef;
+  let pageviewTimer: ReturnType<typeof setTimeout> | undefined;
 
   let initialized = false;
   let disabled = false;
@@ -777,40 +918,40 @@ type MetricEntry = PerformanceEntry & {
   let identity = distinctId;
   let flushPerformance: (() => void) | undefined;
 
-  if (!window.umami) {
-    const errors = createErrorCollector({
-      endpoint,
-      enabled: config('errors') === _true,
-      disabled: () => !!trackingDisabled(),
-      context: getPayload,
-      cache: () => cache,
-      updateCache: token => {
-        cache = token;
-      },
-      release: config('release') || '',
-      environment: config('environment') || 'production',
-      beforeSend: async payload => {
-        const callback = getBeforeSend();
-        return typeof callback === 'function' ? callback('error', payload) : payload;
-      },
-    });
-    window.umami = {
-      track,
-      identify,
-      getSession: () => ({ cache, website: website ?? null }),
-      ...errors,
-    } as UmamiTracker;
-  }
+  const errors = createErrorCollector({
+    endpoint,
+    enabled: config('errors') === _true,
+    disabled: () => !!trackingDisabled(),
+    context: getPayload,
+    cache: () => cache,
+    updateCache: token => {
+      cache = token;
+    },
+    release: config('release') || '',
+    environment: config('environment') || 'production',
+    beforeSend: async payload => {
+      const callback = getBeforeSend();
+      return typeof callback === 'function' ? callback('error', payload) : payload;
+    },
+  });
+  window.umami = {
+    track,
+    identify,
+    getSession: () => ({ cache, website: website ?? null }),
+    ...errors,
+  } as UmamiTracker;
 
   if (distinctId) {
     void identify(distinctId);
   }
 
-  if (autoTrack && !trackingDisabled()) {
-    if (document.readyState === 'complete') {
-      init();
+  if ((autoPageview || autoTrack || perf) && !trackingDisabled()) {
+    // Deferred scripts run at "interactive"; don't wait for images and other
+    // slow resources to finish loading before initializing.
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init, { once: true });
     } else {
-      document.addEventListener('readystatechange', init, true);
+      init();
     }
   }
 })(window as TrackerWindow);

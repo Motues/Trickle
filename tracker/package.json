@@ -5,10 +5,13 @@
   "type": "module",
   "description": "Vendored Umami tracker, bundled for Trickle",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "vitest run"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@11.28.5"
 }
