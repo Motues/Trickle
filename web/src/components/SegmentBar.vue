@@ -7,6 +7,7 @@ import { errorMessage } from '../lib/errors'
 import { parseShareFilters, shareFilterParam } from '../lib/share'
 import { toast } from '../lib/toast'
 import OverlayPanel from './OverlayPanel.vue'
+import SelectMenu from './SelectMenu.vue'
 
 const props = defineProps<{
   websiteId: string
@@ -50,6 +51,13 @@ const selectedSegment = computed(
 const panelTitle = computed(() =>
   panel.value === 'rename' ? t('segments.renameTitle') : t('segments.saveTitle'),
 )
+const segmentOptions = computed(() => [
+  { value: '', label: t('segments.none') },
+  ...segments.value.map((segment) => ({
+    value: segment.id,
+    label: `${segment.name}${segment.websiteId === null ? t('segments.globalSuffix') : ''}`,
+  })),
+])
 
 function sortSegments(items: SavedSegment[]): SavedSegment[] {
   return [...items].sort((a, b) => {
@@ -75,8 +83,7 @@ async function load(): Promise<void> {
   }
 }
 
-function onSelect(event: Event): void {
-  const id = (event.target as HTMLSelectElement).value
+function onSelect(id: string): void {
   activeId.value = id
   if (!id) return
   const segment = segments.value.find((item) => item.id === id)
@@ -186,18 +193,15 @@ onMounted(() => {
   <div class="segment-bar">
     <div class="segment-controls">
       <span class="filter-label">{{ t('segments.label') }}</span>
-      <select
-        class="input segment-select"
-        :value="selectedId"
+      <SelectMenu
+        class="segment-select"
+        size="sm"
+        :model-value="selectedId"
+        :options="segmentOptions"
         :disabled="loading && segments.length === 0"
         :aria-label="t('segments.label')"
-        @change="onSelect"
-      >
-        <option value="">{{ t('segments.none') }}</option>
-        <option v-for="segment in segments" :key="segment.id" :value="segment.id">
-          {{ segment.name }}{{ segment.websiteId === null ? t('segments.globalSuffix') : '' }}
-        </option>
-      </select>
+        @update:model-value="onSelect"
+      />
       <button class="btn btn-sm" type="button" @click="openSave">
         {{ t('segments.save') }}
       </button>

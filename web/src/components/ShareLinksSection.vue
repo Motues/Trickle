@@ -10,7 +10,6 @@ import { filterFieldLabel } from '../lib/metrics'
 import {
   SHARE_FILTER_FIELDS,
   SHARE_FILTER_OPS,
-  datetimeLocalToMillis,
   parseShareFilters,
   shareFilterParam,
   shareStatus,
@@ -18,8 +17,10 @@ import {
 } from '../lib/share'
 import type { ShareStatus } from '../lib/share'
 import { toast } from '../lib/toast'
+import DateTimePicker from './DateTimePicker.vue'
 import OverlayPanel from './OverlayPanel.vue'
 import ErrorState from './ErrorState.vue'
+import SelectMenu from './SelectMenu.vue'
 
 const props = defineProps<{
   websiteId: string
@@ -31,7 +32,12 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 let loadSeq = 0
 
-const form = reactive({ name: '', expiresAt: '', password: '', includeAnnotations: false })
+const form = reactive<{
+  name: string
+  expiresAt: number | null
+  password: string
+  includeAnnotations: boolean
+}>({ name: '', expiresAt: null, password: '', includeAnnotations: false })
 const filterDraft = reactive<{ field: FilterField; op: FilterOp; value: string }>({
   field: 'path',
   op: 'eq',
@@ -58,8 +64,10 @@ const pendingAction = ref<PendingAction | null>(null)
 const actionBusy = ref(false)
 let actionBusyId: string | null = null
 
-const fields = SHARE_FILTER_FIELDS
-const ops = SHARE_FILTER_OPS
+const fieldOptions = computed(() =>
+  SHARE_FILTER_FIELDS.map((field) => ({ value: field, label: filterFieldLabel(field) })),
+)
+const opOptions = computed(() => SHARE_FILTER_OPS.map((op) => ({ value: op, label: opLabel(op) })))
 
 const actionTitle = computed(() => {
   const action = pendingAction.value
@@ -86,20 +94,6 @@ function opLabel(op: FilterOp): string {
       return t('share.op.contains')
     case 'in':
       return t('share.op.in')
-  }
-}
-
-function onFieldChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  if ((SHARE_FILTER_FIELDS as readonly string[]).includes(value)) {
-    filterDraft.field = value as FilterField
-  }
-}
-
-function onOpChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  if ((SHARE_FILTER_OPS as readonly string[]).includes(value)) {
-    filterDraft.op = value as FilterOp
   }
 }
 
@@ -134,7 +128,7 @@ function selectInput(event: Event): void {
 
 function resetCreateForm(): void {
   form.name = ''
-  form.expiresAt = ''
+  form.expiresAt = null
   form.password = ''
   form.includeAnnotations = false
   filterDraft.field = 'path'
@@ -152,8 +146,8 @@ async function create(): Promise<void> {
     formError.value = t('share.form.nameRequired')
     return
   }
-  const expiresAt = form.expiresAt.trim() ? datetimeLocalToMillis(form.expiresAt) : null
-  if (form.expiresAt.trim() && (expiresAt === null || expiresAt <= Date.now())) {
+  const expiresAt = form.expiresAt
+  if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) {
     formError.value = t('share.form.expiryFuture')
     return
   }
@@ -372,16 +366,17 @@ onMounted(() => {
             :disabled="creating"
           />
         </label>
-        <label class="field">
-          <span class="field-label">{{ t('share.form.expiresAt') }}</span>
-          <input
+        <div class="field">
+          <label class="field-label" for="share-expires-at">{{ t('share.form.expiresAt') }}</label>
+          <DateTimePicker
+            id="share-expires-at"
             v-model="form.expiresAt"
-            class="input"
-            type="datetime-local"
+            :timezone="timezone"
+            :aria-label="t('share.form.expiresAt')"
             :disabled="creating"
           />
           <span class="field-hint">{{ t('share.form.expiresAtHint') }}</span>
-        </label>
+        </div>
         <label class="field">
           <span class="field-label">{{ t('share.form.password') }}</span>
           <input
@@ -406,26 +401,20 @@ onMounted(() => {
         <div class="field share-field-wide">
           <span class="field-label">{{ t('share.form.filters') }}</span>
           <div class="share-filter-builder">
-            <select
-              class="input"
-              :value="filterDraft.field"
+            <SelectMenu
+              v-model="filterDraft.field"
+              class="select-block"
+              :options="fieldOptions"
               :aria-label="t('share.form.field')"
               :disabled="creating"
-              @change="onFieldChange"
-            >
-              <option v-for="field in fields" :key="field" :value="field">
-                {{ filterFieldLabel(field) }}
-              </option>
-            </select>
-            <select
-              class="input share-filter-op"
-              :value="filterDraft.op"
+            />
+            <SelectMenu
+              v-model="filterDraft.op"
+              class="select-block"
+              :options="opOptions"
               :aria-label="t('share.form.op')"
               :disabled="creating"
-              @change="onOpChange"
-            >
-              <option v-for="op in ops" :key="op" :value="op">{{ opLabel(op) }}</option>
-            </select>
+            />
             <input
               v-model="filterDraft.value"
               class="input"

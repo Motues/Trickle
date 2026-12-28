@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
 import { api } from '../api/client'
 import type { Annotation, AnnotationCategory } from '../api/types'
 import { t } from '../i18n'
-import {
-  ANNOTATION_CATEGORIES,
-  annotationCategoryLabel,
-  fromDateTimeLocalValue,
-  toDateTimeLocalValue,
-} from '../lib/annotations'
+import { ANNOTATION_CATEGORIES, annotationCategoryLabel } from '../lib/annotations'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime } from '../lib/format'
 import { toast } from '../lib/toast'
+import DateTimePicker from './DateTimePicker.vue'
 import OverlayPanel from './OverlayPanel.vue'
+import SelectMenu from './SelectMenu.vue'
 
 const props = defineProps<{
   websiteId: string
@@ -34,18 +31,30 @@ const formOpen = ref(false)
 const editing = ref<Annotation | null>(null)
 const saving = ref(false)
 const formError = ref<string | null>(null)
-const form = reactive({
+const form = reactive<{
+  title: string
+  description: string
+  category: AnnotationCategory
+  at: number | null
+}>({
   title: '',
   description: '',
-  category: 'other' as AnnotationCategory,
-  at: '',
+  category: 'other',
+  at: null,
 })
+const atInputId = `annotation-at-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
 
 const pendingDelete = ref<Annotation | null>(null)
 const deleting = ref(false)
 
 const formTitle = computed(() =>
   editing.value ? t('annotations.form.editTitle') : t('annotations.form.addTitle'),
+)
+const categoryOptions = computed(() =>
+  ANNOTATION_CATEGORIES.map((category) => ({
+    value: category,
+    label: annotationCategoryLabel(category),
+  })),
 )
 
 function defaultTime(): number {
@@ -79,7 +88,7 @@ function openCreate(): void {
   form.title = ''
   form.description = ''
   form.category = 'other'
-  form.at = toDateTimeLocalValue(defaultTime(), props.timezone)
+  form.at = defaultTime()
   formError.value = null
   formOpen.value = true
 }
@@ -89,7 +98,7 @@ function openEdit(annotation: Annotation): void {
   form.title = annotation.title
   form.description = annotation.description
   form.category = annotation.category
-  form.at = toDateTimeLocalValue(annotation.at, props.timezone)
+  form.at = annotation.at
   formError.value = null
   formOpen.value = true
 }
@@ -107,8 +116,8 @@ async function save(): Promise<void> {
     formError.value = t('annotations.form.titleRequired')
     return
   }
-  const at = fromDateTimeLocalValue(form.at, props.timezone)
-  if (at === null) {
+  const at = form.at
+  if (at === null || !Number.isFinite(at)) {
     formError.value = t('annotations.form.timeRequired')
     return
   }
@@ -235,19 +244,27 @@ onMounted(() => {
             data-autofocus
           />
         </label>
-        <label class="field">
+        <div class="field">
           <span class="field-label">{{ t('annotations.category') }}</span>
-          <select v-model="form.category" class="input" :disabled="saving">
-            <option v-for="category in ANNOTATION_CATEGORIES" :key="category" :value="category">
-              {{ annotationCategoryLabel(category) }}
-            </option>
-          </select>
-        </label>
-        <label class="field">
-          <span class="field-label">{{ t('annotations.at') }}</span>
-          <input v-model="form.at" class="input" type="datetime-local" :disabled="saving" />
+          <SelectMenu
+            v-model="form.category"
+            class="select-block"
+            :options="categoryOptions"
+            :aria-label="t('annotations.category')"
+            :disabled="saving"
+          />
+        </div>
+        <div class="field">
+          <label class="field-label" :for="atInputId">{{ t('annotations.at') }}</label>
+          <DateTimePicker
+            :id="atInputId"
+            v-model="form.at"
+            :timezone="timezone"
+            :aria-label="t('annotations.at')"
+            :disabled="saving"
+          />
           <span class="field-hint">{{ t('annotations.atHint') }}</span>
-        </label>
+        </div>
         <label class="field">
           <span class="field-label">{{ t('annotations.description') }}</span>
           <textarea

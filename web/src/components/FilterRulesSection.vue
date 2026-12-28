@@ -9,6 +9,7 @@ import { currentRange } from '../lib/range'
 import { toast } from '../lib/toast'
 import ErrorState from './ErrorState.vue'
 import OverlayPanel from './OverlayPanel.vue'
+import SelectMenu from './SelectMenu.vue'
 
 const props = defineProps<{ websiteId: string }>()
 
@@ -51,6 +52,16 @@ const deleting = ref(false)
 const formTitle = computed(() =>
   editing.value ? t('filterRules.form.editTitle') : t('filterRules.form.title'),
 )
+const typeOptions = computed(() =>
+  TYPE_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) })),
+)
+const actionOptions = computed(() =>
+  ACTION_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) })),
+)
+const scopeOptions = computed<{ value: 'site' | 'global'; label: string }[]>(() => [
+  { value: 'site', label: t('filterRules.form.scopeSite') },
+  { value: 'global', label: t('filterRules.form.scopeGlobal') },
+])
 
 const valuePlaceholderKey = computed<MessageKey>(() => {
   switch (form.type) {
@@ -337,29 +348,38 @@ onMounted(() => {
               data-autofocus
             />
           </label>
-          <label class="field">
+          <div class="field">
             <span class="field-label">{{ t('filterRules.form.type') }}</span>
-            <select v-model="form.type" class="input" :disabled="saving" @change="onTypeChange">
-              <option v-for="option in TYPE_OPTIONS" :key="option.value" :value="option.value">
-                {{ t(option.labelKey) }}
-              </option>
-            </select>
-          </label>
-          <label v-if="!editing" class="field">
+            <SelectMenu
+              v-model="form.type"
+              class="select-block"
+              :options="typeOptions"
+              :aria-label="t('filterRules.form.type')"
+              :disabled="saving"
+              @change="onTypeChange"
+            />
+          </div>
+          <div v-if="!editing" class="field">
             <span class="field-label">{{ t('filterRules.form.scope') }}</span>
-            <select v-model="form.scope" class="input" :disabled="saving">
-              <option value="site">{{ t('filterRules.form.scopeSite') }}</option>
-              <option value="global">{{ t('filterRules.form.scopeGlobal') }}</option>
-            </select>
-          </label>
-          <label class="field">
+            <SelectMenu
+              v-model="form.scope"
+              class="select-block"
+              :options="scopeOptions"
+              :aria-label="t('filterRules.form.scope')"
+              :disabled="saving"
+            />
+          </div>
+          <div class="field">
             <span class="field-label">{{ t('filterRules.form.action') }}</span>
-            <select v-model="form.action" class="input" :disabled="saving" @change="onTypeChange">
-              <option v-for="option in ACTION_OPTIONS" :key="option.value" :value="option.value">
-                {{ t(option.labelKey) }}
-              </option>
-            </select>
-          </label>
+            <SelectMenu
+              v-model="form.action"
+              class="select-block"
+              :options="actionOptions"
+              :aria-label="t('filterRules.form.action')"
+              :disabled="saving"
+              @change="onTypeChange"
+            />
+          </div>
           <label class="field filter-rule-wide">
             <span class="field-label">{{ t('filterRules.form.value') }}</span>
             <input

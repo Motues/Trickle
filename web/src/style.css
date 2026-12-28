@@ -414,19 +414,9 @@ html {
   font-size: 13px;
 }
 
-select.input {
-  appearance: none;
-  padding-right: 30px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 12px;
-  cursor: pointer;
-}
-
 /* ------------------------------ select menu ----------------------------- */
 
-/* Custom listbox used instead of <select>, so the popup matches the rest of
+/* Custom listbox used instead of the native select, so the popup matches the rest of
    the dashboard in both themes and is not rendered by the OS. */
 .select-menu {
   position: relative;
@@ -1823,8 +1813,11 @@ select.input {
   width: auto;
   min-width: 180px;
   max-width: 320px;
+}
+
+.segment-select .select-trigger {
   height: 30px;
-  padding: 0 30px 0 8px;
+  padding: 0 8px;
   font-size: 13px;
   line-height: 1.2;
 }
@@ -5163,6 +5156,10 @@ select.input {
 }
 
 .share-filter-builder .input {
+  min-width: 0;
+}
+
+.share-filter-builder .select-menu {
   min-width: 0;
 }
 

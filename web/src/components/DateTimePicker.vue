@@ -25,11 +25,14 @@ const props = withDefaults(
     id?: string
     ariaLabel?: string
     disabled?: boolean
+    /** IANA time zone used to display and parse the wall time; defaults to the browser zone. */
+    timezone?: string
   }>(),
   {
     id: undefined,
     ariaLabel: undefined,
     disabled: false,
+    timezone: undefined,
   },
 )
 
@@ -44,6 +47,7 @@ const triggerId = props.id ?? `datetime-picker-${uid}`
 const popoverId = `datetime-picker-popover-${uid}`
 const timeInputId = `${popoverId}-time`
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const zone = computed(() => props.timezone?.trim() || browserZone)
 
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
@@ -53,16 +57,16 @@ const open = ref(false)
 const popoverStyle = ref<Record<string, string>>({})
 
 const initialNow = Date.now()
-const draftDay = ref(zonedCalendarDate(initialNow, browserZone))
-const timeInput = ref(timeFieldValue(initialNow, browserZone))
-const viewMonth = ref(startOfMonth(initialNow, browserZone))
-const focusedKey = ref(zonedDateKey(initialNow, browserZone))
+const draftDay = ref(zonedCalendarDate(initialNow, zone.value))
+const timeInput = ref(timeFieldValue(initialNow, zone.value))
+const viewMonth = ref(startOfMonth(initialNow, zone.value))
+const focusedKey = ref(zonedDateKey(initialNow, zone.value))
 const errorKey = ref<MessageKey | null>(null)
 
 const displayText = computed(() => {
   const value = props.modelValue
   if (value === null || !Number.isFinite(value)) return ''
-  return dateTimeFieldValue(value, browserZone)
+  return dateTimeFieldValue(value, zone.value)
 })
 
 const triggerLabel = computed(() => {
@@ -73,7 +77,7 @@ const triggerLabel = computed(() => {
 })
 
 const popoverLabel = computed(() => props.ariaLabel?.trim() || t('components.dateTimePicker.aria'))
-const cells = computed(() => monthMatrix(viewMonth.value, browserZone))
+const cells = computed(() => monthMatrix(viewMonth.value, zone.value))
 const weekdays = computed(() => weekdayLabels())
 const monthLabel = computed(() => monthTitle(viewMonth.value))
 const draftKey = computed(() => dateKey(draftDay.value))
@@ -112,10 +116,10 @@ function updatePosition(): void {
 }
 
 function syncDraft(instant: number): void {
-  draftDay.value = zonedCalendarDate(instant, browserZone)
-  timeInput.value = timeFieldValue(instant, browserZone)
-  viewMonth.value = startOfMonth(instant, browserZone)
-  focusedKey.value = zonedDateKey(instant, browserZone)
+  draftDay.value = zonedCalendarDate(instant, zone.value)
+  timeInput.value = timeFieldValue(instant, zone.value)
+  viewMonth.value = startOfMonth(instant, zone.value)
+  focusedKey.value = zonedDateKey(instant, zone.value)
   errorKey.value = null
 }
 
@@ -175,10 +179,10 @@ function validateTimeInput(): void {
 
 function setNow(): void {
   const now = Date.now()
-  draftDay.value = zonedCalendarDate(now, browserZone)
-  timeInput.value = timeFieldValue(now, browserZone)
-  viewMonth.value = startOfMonth(now, browserZone)
-  focusedKey.value = zonedDateKey(now, browserZone)
+  draftDay.value = zonedCalendarDate(now, zone.value)
+  timeInput.value = timeFieldValue(now, zone.value)
+  viewMonth.value = startOfMonth(now, zone.value)
+  focusedKey.value = zonedDateKey(now, zone.value)
   errorKey.value = null
 }
 
@@ -195,7 +199,7 @@ function applyValue(): void {
     return
   }
   errorKey.value = null
-  emit('update:modelValue', combineDayAndMinutes(draftDay.value, minutes, browserZone))
+  emit('update:modelValue', combineDayAndMinutes(draftDay.value, minutes, zone.value))
   closePicker(true)
 }
 
@@ -244,8 +248,7 @@ function dayLabel(day: Date): string {
     dayText = key
   }
   const parts = [dayText]
-  if (key === zonedDateKey(Date.now(), browserZone))
-    parts.push(t('components.dateTimePicker.today'))
+  if (key === zonedDateKey(Date.now(), zone.value)) parts.push(t('components.dateTimePicker.today'))
   return parts.join(locale.value === 'en' ? ', ' : '，')
 }
 
@@ -522,7 +525,7 @@ onBeforeUnmount(() => {
           <div class="calendar-footer dtp-footer">
             <p v-if="errorText" class="calendar-error" role="alert">{{ errorText }}</p>
             <p v-else class="calendar-hint dtp-hint">
-              {{ t('components.dateTimePicker.timezone', { zone: browserZone }) }}
+              {{ t('components.dateTimePicker.timezone', { zone }) }}
             </p>
             <div class="calendar-actions dtp-actions">
               <button type="button" class="btn btn-sm btn-ghost" @click="clearValue">

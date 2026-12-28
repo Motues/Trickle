@@ -64,7 +64,7 @@ export const componentsEn = {
   'components.dateTimePicker.timeLabel': 'Time (HH:mm)',
   'components.dateTimePicker.now': 'Set to now',
   'components.dateTimePicker.invalidTime': 'Enter a valid time (HH:mm)',
-  'components.dateTimePicker.timezone': 'Times are shown in your local time zone ({zone})',
+  'components.dateTimePicker.timezone': 'Times are shown in {zone}',
   'components.dateTimePicker.today': 'Today',
   'components.dateTimePicker.clear': 'Clear',
   'components.dateTimePicker.cancel': 'Cancel',

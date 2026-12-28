@@ -58,7 +58,7 @@ export const componentsZh = {
   'components.dateTimePicker.timeLabel': '时间（HH:mm）',
   'components.dateTimePicker.now': '设为现在',
   'components.dateTimePicker.invalidTime': '请输入有效的时间（HH:mm）',
-  'components.dateTimePicker.timezone': '时间按本地时区 {zone} 显示',
+  'components.dateTimePicker.timezone': '时间按 {zone} 显示',
   'components.dateTimePicker.today': '今天',
   'components.dateTimePicker.clear': '清空',
   'components.dateTimePicker.cancel': '取消',
