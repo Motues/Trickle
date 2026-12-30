@@ -20,6 +20,7 @@ import SessionsView from './views/SessionsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import ShareView from './views/ShareView.vue'
 import SystemSettingsView from './views/SystemSettingsView.vue'
+import UtmView from './views/UtmView.vue'
 import VitalsView from './views/VitalsView.vue'
 import WebsitesView from './views/WebsitesView.vue'
 
@@ -47,6 +48,8 @@ const currentView = computed(() => {
       return EventsView
     case 'sessions':
       return SessionsView
+    case 'utm':
+      return UtmView
     case 'settings':
       return SettingsView
     case 'account':

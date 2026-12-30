@@ -4,6 +4,7 @@ export const shellEn = {
   'nav.realtime': 'Realtime',
   'nav.events': 'Events',
   'nav.sessions': 'Sessions',
+  'nav.utm': 'UTM',
   'nav.settings': 'Settings',
   'shell.mainNav': 'Main navigation',
   'shell.siteListAria': 'Trickle website list',

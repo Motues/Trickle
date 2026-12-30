@@ -4,6 +4,7 @@ export const shellZh = {
   'nav.realtime': '实时',
   'nav.events': '事件',
   'nav.sessions': '会话',
+  'nav.utm': 'UTM 报告',
   'nav.settings': '设置',
   'shell.mainNav': '主导航',
   'shell.siteListAria': 'Trickle 站点列表',

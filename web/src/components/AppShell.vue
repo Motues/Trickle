@@ -36,6 +36,7 @@ const SITE_ROUTES: readonly RouteName[] = [
   'errors',
   'events',
   'sessions',
+  'utm',
   'settings',
 ]
 const sitesActive = computed(() => SITE_ROUTES.includes(route.value.name))

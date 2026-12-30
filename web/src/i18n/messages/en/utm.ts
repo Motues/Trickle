@@ -1,0 +1,30 @@
+export const utmEn = {
+  'utm.title': 'UTM report',
+  'utm.description':
+    'Break down pageviews and visitors by source, medium, campaign, content, and term. Click a row to apply a filter and keep it when opening the overview.',
+  'utm.viewInOverview': 'View in overview',
+  'utm.viewInOverviewHint': 'Open the overview with the current filters',
+  'utm.tabsAria': 'UTM dimensions',
+  'utm.tab.source': 'Source',
+  'utm.tab.medium': 'Medium',
+  'utm.tab.campaign': 'Campaign',
+  'utm.tab.content': 'Content',
+  'utm.tab.term': 'Term',
+  'utm.col.value': 'UTM value',
+  'utm.sortedByPageviews': 'Ordered by pageviews',
+  'utm.searchPlaceholder': 'Search {dimension}',
+  'utm.searchAria': 'Search {dimension}',
+  'utm.filterBy': 'Filter by this value: {value}',
+  'utm.removeFilter': 'Click again to remove the filter: {value}',
+  'utm.clearSearch': 'Clear search',
+  'utm.pageIndicator': 'Page {page}',
+  'utm.loadFailed': 'Failed to load UTM data',
+  'utm.siteLoadFailed': 'Failed to load website',
+  'utm.empty.title': 'No UTM data in this range',
+  'utm.empty.description':
+    'Pageviews that carry utm_source, utm_medium, utm_campaign, utm_content, or utm_term appear here.',
+  'utm.empty.filteredTitle': 'No UTM data matches the current filters',
+  'utm.empty.filteredDescription':
+    'Try another search term, clear the filters, or widen the date range.',
+  'utm.empty.clearFilters': 'Clear filters and search',
+}

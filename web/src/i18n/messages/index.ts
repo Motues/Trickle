@@ -8,6 +8,7 @@ import { realtimeZh } from './zh-CN/realtime'
 import { eventsZh } from './zh-CN/events'
 import { sessionsZh } from './zh-CN/sessions'
 import { vitalsZh } from './zh-CN/vitals'
+import { utmZh } from './zh-CN/utm'
 import { systemSettingsZh } from './zh-CN/systemSettings'
 import { apiTokensZh } from './zh-CN/apiTokens'
 import { accountZh } from './zh-CN/account'
@@ -32,6 +33,7 @@ import { realtimeEn } from './en/realtime'
 import { eventsEn } from './en/events'
 import { sessionsEn } from './en/sessions'
 import { vitalsEn } from './en/vitals'
+import { utmEn } from './en/utm'
 import { systemSettingsEn } from './en/systemSettings'
 import { apiTokensEn } from './en/apiTokens'
 import { accountEn } from './en/account'
@@ -62,6 +64,7 @@ export const zhCN = {
   ...eventsZh,
   ...sessionsZh,
   ...vitalsZh,
+  ...utmZh,
   ...systemSettingsZh,
   ...apiTokensZh,
   ...accountZh,
@@ -90,6 +93,7 @@ export const en: Record<MessageKey, string> = {
   ...eventsEn,
   ...sessionsEn,
   ...vitalsEn,
+  ...utmEn,
   ...systemSettingsEn,
   ...apiTokensEn,
   ...accountEn,

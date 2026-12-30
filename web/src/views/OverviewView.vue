@@ -20,6 +20,7 @@ import {
 import type { OverviewState } from '../lib/overview'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
+import { useSiteFilters } from '../stores/siteFilters'
 import { websites } from '../stores/websites'
 import ErrorState from '../components/ErrorState.vue'
 import AnnotationsPanel from '../components/AnnotationsPanel.vue'
@@ -77,7 +78,7 @@ const metricCards = computed(() =>
   })),
 )
 
-const filters = ref<Filter[]>([])
+const filters = useSiteFilters(id)
 const annotations = ref<Annotation[]>([])
 const showComparison = ref(true)
 const range = computed(() => currentRange.value)
