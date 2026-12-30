@@ -252,10 +252,18 @@ func TestDashboardRenders(t *testing.T) {
 	}
 	chooseLocale := func(label string) {
 		t.Helper()
-		if _, err := chromedp.Run(runCtx, chromedp.Click(chromedp.CSS(`.locale-trigger`))); err != nil {
-			t.Fatalf("open the language menu: %v", err)
+		opened, err := chromedp.Run(runCtx, chromedp.Evaluate[bool](`(() => {
+			const trigger = document.querySelector(".locale-trigger");
+			if (!trigger) return false;
+			trigger.click();
+			return true;
+		})()`))
+		if err != nil || !opened {
+			t.Fatalf("open the language menu: %v (opened=%v)", err, opened)
 		}
-		if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.locale-popover`))); err != nil {
+		ctx, cancel := context.WithTimeout(runCtx, 10*time.Second)
+		defer cancel()
+		if _, err := chromedp.Run(ctx, chromedp.WaitVisible(chromedp.CSS(`.locale-popover`))); err != nil {
 			t.Fatalf("wait for the language menu: %v", err)
 		}
 		if _, err := chromedp.Run(runCtx, chromedp.Evaluate[any](fmt.Sprintf(`(() => {
@@ -629,6 +637,9 @@ func TestDashboardRenders(t *testing.T) {
 
 	gotoHash(fmt.Sprintf("#/websites/%s/sessions", site.ID))
 	waitText("会话")
+	if _, err := chromedp.Run(runCtx, chromedp.WaitVisible(chromedp.CSS(`.data-table tbody tr`))); err != nil {
+		t.Fatalf("sessions table did not render: %v", err)
+	}
 	assertLeftAligned(".data-table", "sessions")
 	saveShot("sessions")
 
@@ -736,7 +747,7 @@ func TestDashboardRenders(t *testing.T) {
 	if err := chromedp.Do(runCtx, chromedp.WaitVisible(chromedp.CSS(`.settings-toc`))); err != nil {
 		t.Fatalf("wait for the settings index: %v", err)
 	}
-	waitCount(`document.querySelectorAll('.settings-toc-item').length`, 3)
+	waitCount(`document.querySelectorAll('.settings-toc-item').length`, 6)
 	waitCount(`document.querySelectorAll('.settings-toc-item.is-active').length`, 1)
 
 	if err := chromedp.Do(runCtx,
@@ -909,7 +920,26 @@ func TestDashboardRenders(t *testing.T) {
 			t.Fatalf("measure overflow on %s: %v", label, err)
 		}
 		if overflow {
-			t.Fatalf("%s overflows horizontally in English", label)
+			offenders, detailErr := chromedp.Run(runCtx, chromedp.Evaluate[[]string](`(() => {
+				const width = document.documentElement.clientWidth;
+				const items = [...document.querySelectorAll("body *")]
+					.filter((el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right > width + 1 && !el.closest(".table-scroll, .site-tabs"))
+					.map((el) => ({
+						name: el.tagName.toLowerCase() + "." + [...el.classList].join("."),
+						right: Math.round(el.getBoundingClientRect().right),
+						scrollWidth: el.scrollWidth,
+						clientWidth: el.clientWidth,
+						overflowX: getComputedStyle(el).overflowX,
+					}));
+				items.sort((a, b) => b.right - a.right);
+				const scrollBox = document.querySelector(".table-scroll");
+				return [
+					"document scrollWidth=" + document.documentElement.scrollWidth + " clientWidth=" + width + " innerWidth=" + window.innerWidth,
+					"table-scroll right=" + (scrollBox ? Math.round(scrollBox.getBoundingClientRect().right) : -1) + " width=" + (scrollBox ? Math.round(scrollBox.getBoundingClientRect().width) : -1) + " overflowX=" + (scrollBox ? getComputedStyle(scrollBox).overflowX : "-"),
+				]
+					.concat(items.slice(0, 10).map((item) => item.name + " right=" + item.right + " scroll=" + item.scrollWidth + " client=" + item.clientWidth + " overflowX=" + item.overflowX));
+			})()`))
+			t.Fatalf("%s overflows horizontally in English (offenders: %v, diagnostics: %v)", label, offenders, detailErr)
 		}
 	}
 	gotoHash(fmt.Sprintf("#/websites/%s", site.ID))
