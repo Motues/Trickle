@@ -21,6 +21,8 @@ export interface RouteLocation {
   /** Normalised hash path, always starting with "/". */
   path: string
   params: Readonly<Record<string, string>>
+  /** Decoded query string parameters (the part after "?" in the hash). */
+  query: Readonly<Record<string, string>>
 }
 
 const SITE_SECTIONS: readonly RouteName[] = [
@@ -43,16 +45,33 @@ export const SETTINGS_SECTIONS = [
 ] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
-function readPath(): string {
-  const raw = window.location.hash.replace(/^#/, '')
-  if (!raw) return '/'
-  const withoutQuery = raw.split('?')[0]
-  // `#login` (no slash) is tolerated as `/login`.
-  const path = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`
-  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+interface RawLocation {
+  path: string
+  query: Readonly<Record<string, string>>
 }
 
-function matchPath(path: string): RouteLocation {
+function readLocation(): RawLocation {
+  const raw = window.location.hash.replace(/^#/, '')
+  if (!raw) return { path: '/', query: {} }
+  const queryIndex = raw.indexOf('?')
+  const withoutQuery = queryIndex >= 0 ? raw.slice(0, queryIndex) : raw
+  // `#login` (no slash) is tolerated as `/login`.
+  const path = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`
+  const normalized = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+  const query: Record<string, string> = {}
+  if (queryIndex >= 0) {
+    const params = new URLSearchParams(raw.slice(queryIndex + 1))
+    for (const [key, value] of params) {
+      // Keep the first value when a parameter is repeated, matching URLSearchParams.get.
+      if (!(key in query)) query[key] = value
+    }
+  }
+  return { path: normalized, query }
+}
+
+type MatchedRoute = Omit<RouteLocation, 'query'>
+
+function matchPathOnly(path: string): MatchedRoute {
   if (path === '/login') return { name: 'login', path, params: {} }
   if (path === '/') return { name: 'websites', path, params: {} }
   if (path === '/account') return { name: 'account', path, params: {} }
@@ -101,12 +120,19 @@ function matchPath(path: string): RouteLocation {
   return { name: 'not-found', path, params: {} }
 }
 
-const routeRef = shallowRef<RouteLocation>(matchPath(readPath()))
+function matchLocation(location: RawLocation): RouteLocation {
+  return { ...matchPathOnly(location.path), query: location.query }
+}
+
+const routeRef = shallowRef<RouteLocation>(matchLocation(readLocation()))
 let started = false
 
 function sync(): void {
-  routeRef.value = matchPath(readPath())
-  window.scrollTo({ top: 0 })
+  const next = matchLocation(readLocation())
+  const pathChanged = next.path !== routeRef.value.path
+  routeRef.value = next
+  // Query-only changes (e.g. opening a session drawer) keep the list position.
+  if (pathChanged) window.scrollTo({ top: 0 })
 }
 
 /** Installs the hashchange listener once; safe to call before mounting. */
@@ -115,7 +141,7 @@ export function startRouter(): void {
   started = true
   if (!window.location.hash) {
     window.history.replaceState(null, '', '#/')
-    routeRef.value = matchPath('/')
+    routeRef.value = matchLocation({ path: '/', query: {} })
   }
   window.addEventListener('hashchange', sync)
 }
@@ -132,7 +158,7 @@ export function navigate(path: string, options: NavigateOptions = {}): void {
   const target = path.startsWith('#') ? path : `#${path.startsWith('/') ? path : `/${path}`}`
   if (window.location.hash === target) {
     // Same hash: no hashchange event fires, so re-sync explicitly.
-    routeRef.value = matchPath(readPath())
+    routeRef.value = matchLocation(readLocation())
     return
   }
   if (options.replace) {

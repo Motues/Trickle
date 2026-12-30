@@ -10,6 +10,7 @@ import type {
   EventsQuery,
   EventsResponse,
   EventPropertiesResponse,
+  ErrorStatus,
   FilterRule,
   FilterRuleCreateInput,
   FilterRulePreview,
@@ -50,6 +51,7 @@ import type {
   TwoFactorRecoveryCodes,
   TwoFactorSetup,
   TwoFactorStatus,
+  UpdateErrorStatusResponse,
   User,
   VitalsQuery,
   VitalsResponse,
@@ -742,6 +744,8 @@ export const api = {
         release: query.release || undefined,
         page: query.page || undefined,
         browser: query.browser || undefined,
+        environment: query.environment || undefined,
+        status: query.status || undefined,
         search: query.search || undefined,
         limit: query.limit,
         offset: query.offset,
@@ -756,6 +760,16 @@ export const api = {
     return request<ErrorDetailResponse>(
       sitePath(id, `/errors/${encodeURIComponent(fingerprint)}`),
       { query: analyticsQuery(query) },
+    )
+  },
+  updateErrorStatus(
+    id: string,
+    fingerprint: string,
+    status: ErrorStatus,
+  ): Promise<UpdateErrorStatusResponse> {
+    return request<UpdateErrorStatusResponse>(
+      sitePath(id, `/errors/${encodeURIComponent(fingerprint)}`),
+      { method: 'PATCH', body: { status } },
     )
   },
   async listFilterRules(websiteId: string): Promise<FilterRule[]> {

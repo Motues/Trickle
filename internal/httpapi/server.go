@@ -309,6 +309,8 @@ func (s *Server) routes() http.Handler {
 			r.Post("/websites/{websiteID}/annotations", s.handleCreateAnnotation)
 			r.Patch("/websites/{websiteID}/annotations/{annotationID}", s.handleUpdateAnnotation)
 			r.Delete("/websites/{websiteID}/annotations/{annotationID}", s.handleDeleteAnnotation)
+
+			r.Patch("/websites/{websiteID}/errors/{fingerprint}", s.handleUpdateErrorStatus)
 		})
 
 		// Read-only endpoints: accept a dashboard session cookie or a

@@ -98,7 +98,7 @@ describe('request construction', () => {
     expect(init.body).toBe(JSON.stringify({ challenge: 'challenge-token', code: '123456' }))
   })
 
-  it('serialises 2FA management calls', async () => {
+  it('serialises 2FA management and error status calls', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ enabled: false, pending: false, recoveryCodesRemaining: 0 }),
     )
@@ -113,6 +113,17 @@ describe('request construction', () => {
     const [disableUrl, disableInit] = fetchCall(1)
     expect(disableUrl).toBe('/api/auth/2fa/disable')
     expect(disableInit.body).toBe(JSON.stringify({ currentPassword: 'pw' }))
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ fingerprint: 'fp', status: 'resolved', updatedAt: 1700000000000 }),
+    )
+    await expect(api.updateErrorStatus('site-1', 'fp', 'resolved')).resolves.toMatchObject({
+      status: 'resolved',
+    })
+    const [errorUrl, errorInit] = fetchCall(2)
+    expect(errorUrl).toBe('/api/websites/site-1/errors/fp')
+    expect(errorInit.method).toBe('PATCH')
+    expect(errorInit.body).toBe(JSON.stringify({ status: 'resolved' }))
   })
 
   it('URL-encodes website and session identifiers', async () => {

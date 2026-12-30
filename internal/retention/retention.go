@@ -492,12 +492,19 @@ func (m *Manager) deleteErrors(ctx context.Context, result *Result) error {
 			}
 		}
 		if n < int64(m.opts.BatchSize) {
-			return nil
+			break
 		}
 		if err := m.batchPause(ctx); err != nil {
 			return err
 		}
 	}
+
+	// A fingerprint with no remaining event has no live issue; drop its status
+	// so a later regression starts from a clean unresolved row.
+	if _, err := m.st.DeleteOrphanErrorIssues(ctx); err != nil {
+		return fmt.Errorf("delete orphan error issues: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) batchPause(ctx context.Context) error {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,9 @@ func TestErrorsAPIOverviewAndDetail(t *testing.T) {
 	if overview.Groups[0].Fingerprint != "fp-one" || overview.Groups[0].Count != 2 {
 		t.Fatalf("top group = %+v", overview.Groups[0])
 	}
+	if overview.Groups[0].Status != store.ErrorStatusUnresolved {
+		t.Fatalf("top group status = %q, want unresolved", overview.Groups[0].Status)
+	}
 	var seriesTotal int64
 	for _, point := range overview.Series {
 		seriesTotal += point.Count
@@ -83,6 +87,9 @@ func TestErrorsAPIOverviewAndDetail(t *testing.T) {
 	if len(overview.Releases) != 2 || len(overview.Pages) != 2 || len(overview.Browsers) != 2 {
 		t.Fatalf("dimensions = releases %v pages %v browsers %v",
 			overview.Releases, overview.Pages, overview.Browsers)
+	}
+	if len(overview.Environments) != 1 || overview.Environments[0].Value != "production" || overview.Environments[0].Count != 3 {
+		t.Fatalf("environments = %+v", overview.Environments)
 	}
 	if overview.Releases[0].Value != "v1.1" || overview.Releases[0].Count != 2 {
 		t.Fatalf("releases = %+v", overview.Releases)
@@ -115,8 +122,15 @@ func TestErrorsAPIOverviewAndDetail(t *testing.T) {
 	if detail.Group.Fingerprint != "fp-one" || len(detail.Occurrences) != 2 {
 		t.Fatalf("detail = %+v", detail)
 	}
+	if detail.Group.Status != store.ErrorStatusUnresolved {
+		t.Fatalf("detail group status = %q, want unresolved", detail.Group.Status)
+	}
 	if detail.Occurrences[0].CreatedAt < detail.Occurrences[1].CreatedAt {
 		t.Fatalf("occurrences not newest first: %+v", detail.Occurrences)
+	}
+	if detail.Occurrences[0].SessionID != "s2" || detail.Occurrences[1].SessionID != "s1" {
+		t.Fatalf("occurrence session ids = %q/%q, want s2/s1",
+			detail.Occurrences[0].SessionID, detail.Occurrences[1].SessionID)
 	}
 	if detail.Occurrences[0].Tags != `{"plan":"pro"}` {
 		t.Fatalf("occurrence tags = %q", detail.Occurrences[0].Tags)
@@ -145,6 +159,12 @@ func TestErrorsAPIDisabledReturnsEmpty(t *testing.T) {
 	}
 	if overview.Total != 0 || len(overview.Groups) != 0 {
 		t.Fatalf("disabled overview leaked data: %+v", overview)
+	}
+	if overview.Environments == nil || len(overview.Environments) != 0 {
+		t.Fatalf("disabled overview environments = %+v, want empty array", overview.Environments)
+	}
+	if !strings.Contains(string(raw), `"environments":[]`) {
+		t.Fatalf("disabled overview raw = %s, want environments empty array", raw)
 	}
 	status, _, _ = doClientJSON(t, client, http.MethodGet,
 		fmt.Sprintf("%s/api/websites/%s/errors/fp-one?%s", s.ts.URL, s.site.ID, query), nil, nil)

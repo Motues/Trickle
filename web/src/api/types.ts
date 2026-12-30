@@ -784,6 +784,7 @@ export interface ErrorGroup {
   fingerprint: string
   name: string
   message: string
+  status: ErrorStatus
   release: string
   page: string
   count: number
@@ -803,10 +804,12 @@ export interface ErrorsResponse {
   releases: ErrorDimension[]
   pages: ErrorDimension[]
   browsers: ErrorDimension[]
+  environments: ErrorDimension[]
 }
 
 export interface ErrorOccurrence {
   id: number
+  sessionId: string
   /** Unix milliseconds. */
   createdAt: number
   page: string
@@ -834,9 +837,20 @@ export interface ErrorsQuery extends AnalyticsQuery {
   release?: string
   page?: string
   browser?: string
+  environment?: string
+  status?: ErrorStatus | ''
   search?: string
   limit?: number
   offset?: number
+}
+
+export type ErrorStatus = 'unresolved' | 'resolved' | 'ignored'
+
+export interface UpdateErrorStatusResponse {
+  fingerprint: string
+  status: ErrorStatus
+  /** Unix milliseconds. */
+  updatedAt: number
 }
 
 // -- traffic filter rules ----------------------------------------------------

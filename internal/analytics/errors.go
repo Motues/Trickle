@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/Motues/trickle/internal/store"
 )
 
 // ErrorsQuery narrows the browser error dashboard. Empty filter fields are
@@ -13,6 +15,8 @@ type ErrorsQuery struct {
 	Release     string
 	Page        string
 	Browser     string
+	Environment string
+	Status      string
 	Search      string
 	Limit       int
 	Offset      int
@@ -36,6 +40,7 @@ type ErrorGroup struct {
 	Fingerprint string `json:"fingerprint"`
 	Name        string `json:"name"`
 	Message     string `json:"message"`
+	Status      string `json:"status"`
 	Release     string `json:"release"`
 	Page        string `json:"page"`
 	Count       int64  `json:"count"`
@@ -46,19 +51,21 @@ type ErrorGroup struct {
 
 // ErrorsResult is the browser error overview payload.
 type ErrorsResult struct {
-	Range    RangeInfo         `json:"range"`
-	Total    int64             `json:"total"`
-	Sessions int64             `json:"sessions"`
-	Groups   []ErrorGroup      `json:"groups"`
-	Series   []ErrorTrendPoint `json:"series"`
-	Releases []ErrorDimension  `json:"releases"`
-	Pages    []ErrorDimension  `json:"pages"`
-	Browsers []ErrorDimension  `json:"browsers"`
+	Range        RangeInfo         `json:"range"`
+	Total        int64             `json:"total"`
+	Sessions     int64             `json:"sessions"`
+	Groups       []ErrorGroup      `json:"groups"`
+	Series       []ErrorTrendPoint `json:"series"`
+	Releases     []ErrorDimension  `json:"releases"`
+	Pages        []ErrorDimension  `json:"pages"`
+	Browsers     []ErrorDimension  `json:"browsers"`
+	Environments []ErrorDimension  `json:"environments"`
 }
 
 // ErrorOccurrence is one stored error event shown in the detail view.
 type ErrorOccurrence struct {
 	ID          int64  `json:"id"`
+	SessionID   string `json:"sessionId"`
 	CreatedAt   int64  `json:"createdAt"`
 	Page        string `json:"page"`
 	Release     string `json:"release"`
@@ -81,7 +88,12 @@ type ErrorDetailResult struct {
 	Occurrences []ErrorOccurrence `json:"occurrences"`
 }
 
-func errorWhere(q Query, eq ErrorsQuery) (string, []any) {
+// errorStatusExpr resolves the triage status of an error event. Fingerprints
+// without an error_issue row (including rows inserted before the issue table
+// existed) are treated as unresolved.
+const errorStatusExpr = `COALESCE((SELECT ei.status FROM error_issue ei WHERE ei.website_id = e.website_id AND ei.fingerprint = e.fingerprint), 'unresolved')`
+
+func errorWhere(q Query, eq ErrorsQuery) (string, []any, error) {
 	clauses := []string{"e.website_id = ?", "e.created_at >= ?", "e.created_at < ?"}
 	args := []any{q.WebsiteID, q.Start, q.End}
 	add := func(column, value string) {
@@ -96,12 +108,20 @@ func errorWhere(q Query, eq ErrorsQuery) (string, []any) {
 	add("release", eq.Release)
 	add("page_path", eq.Page)
 	add("browser", eq.Browser)
+	add("environment", eq.Environment)
+	if eq.Status != "" {
+		if !store.ValidErrorStatus(eq.Status) {
+			return "", nil, fmt.Errorf("%w: unknown error status %q", ErrInvalid, eq.Status)
+		}
+		clauses = append(clauses, errorStatusExpr+" = ?")
+		args = append(args, eq.Status)
+	}
 	if search := strings.TrimSpace(eq.Search); search != "" {
 		pattern := likePattern(truncateString(search, 200))
 		clauses = append(clauses, "(e.name LIKE ? ESCAPE '\\' OR e.message LIKE ? ESCAPE '\\' OR e.stack LIKE ? ESCAPE '\\')")
 		args = append(args, pattern, pattern, pattern)
 	}
-	return strings.Join(clauses, " AND "), args
+	return strings.Join(clauses, " AND "), args, nil
 }
 
 // Errors returns browser error groups, the overall trend and breakdowns.
@@ -124,15 +144,19 @@ func (s *Service) Errors(ctx context.Context, q Query, eq ErrorsQuery) (*ErrorsR
 	if err != nil {
 		return nil, err
 	}
-	whereSQL, whereArgs := errorWhere(q, eq)
+	whereSQL, whereArgs, err := errorWhere(q, eq)
+	if err != nil {
+		return nil, err
+	}
 
 	out := &ErrorsResult{
-		Range:    q.RangeInfo(),
-		Groups:   []ErrorGroup{},
-		Series:   make([]ErrorTrendPoint, len(layout.starts)),
-		Releases: []ErrorDimension{},
-		Pages:    []ErrorDimension{},
-		Browsers: []ErrorDimension{},
+		Range:        q.RangeInfo(),
+		Groups:       []ErrorGroup{},
+		Series:       make([]ErrorTrendPoint, len(layout.starts)),
+		Releases:     []ErrorDimension{},
+		Pages:        []ErrorDimension{},
+		Browsers:     []ErrorDimension{},
+		Environments: []ErrorDimension{},
 	}
 	if err := s.st.Reader().QueryRowContext(ctx,
 		`SELECT COUNT(*), COUNT(DISTINCT e.session_id) FROM error_event e WHERE `+whereSQL,
@@ -141,7 +165,7 @@ func (s *Service) Errors(ctx context.Context, q Query, eq ErrorsQuery) (*ErrorsR
 	}
 
 	rows, err := s.st.Reader().QueryContext(ctx,
-		`SELECT e.fingerprint, MAX(e.name), MAX(e.message), MAX(e.release), MAX(e.page_path),
+		`SELECT e.fingerprint, MAX(e.name), MAX(e.message), MAX(`+errorStatusExpr+`), MAX(e.release), MAX(e.page_path),
 		       COUNT(*), COUNT(DISTINCT e.session_id), MIN(e.created_at), MAX(e.created_at)
 		 FROM error_event e WHERE `+whereSQL+
 			` GROUP BY e.fingerprint ORDER BY COUNT(*) DESC, MAX(e.created_at) DESC LIMIT ? OFFSET ?`,
@@ -154,7 +178,7 @@ func (s *Service) Errors(ctx context.Context, q Query, eq ErrorsQuery) (*ErrorsR
 			group               ErrorGroup
 			firstSeen, lastSeen int64
 		)
-		if err := rows.Scan(&group.Fingerprint, &group.Name, &group.Message, &group.Release, &group.Page,
+		if err := rows.Scan(&group.Fingerprint, &group.Name, &group.Message, &group.Status, &group.Release, &group.Page,
 			&group.Count, &group.Sessions, &firstSeen, &lastSeen); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("analytics: scan error group: %w", err)
@@ -206,6 +230,7 @@ func (s *Service) Errors(ctx context.Context, q Query, eq ErrorsQuery) (*ErrorsR
 		{"release", &out.Releases},
 		{"page_path", &out.Pages},
 		{"browser", &out.Browsers},
+		{"environment", &out.Environments},
 	}
 	for _, dimension := range dimensions {
 		query := `SELECT e.` + dimension.column + `, COUNT(*), COUNT(DISTINCT e.session_id)
@@ -250,9 +275,12 @@ func (s *Service) ErrorDetail(ctx context.Context, q Query, fingerprint string) 
 	if err != nil {
 		return nil, err
 	}
-	whereSQL, whereArgs := errorWhere(normalized, ErrorsQuery{Fingerprint: fingerprint})
+	whereSQL, whereArgs, err := errorWhere(normalized, ErrorsQuery{Fingerprint: fingerprint})
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.st.Reader().QueryContext(ctx,
-		`SELECT e.id, e.created_at, e.page_path, e.release, e.environment, e.browser,
+		`SELECT e.id, e.session_id, e.created_at, e.page_path, e.release, e.environment, e.browser,
 		        e.os, e.device, e.country, e.message, e.stack, e.handled, e.tags
 		 FROM error_event e WHERE `+whereSQL+
 			` ORDER BY e.created_at DESC, e.id DESC LIMIT 50`, whereArgs...)
@@ -272,7 +300,7 @@ func (s *Service) ErrorDetail(ctx context.Context, q Query, fingerprint string) 
 			createdAt  int64
 			handled    int
 		)
-		if err := rows.Scan(&occurrence.ID, &createdAt, &occurrence.Page, &occurrence.Release,
+		if err := rows.Scan(&occurrence.ID, &occurrence.SessionID, &createdAt, &occurrence.Page, &occurrence.Release,
 			&occurrence.Environment, &occurrence.Browser, &occurrence.OS, &occurrence.Device,
 			&occurrence.Country, &occurrence.Message, &occurrence.Stack, &handled,
 			&occurrence.Tags); err != nil {

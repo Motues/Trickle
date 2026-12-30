@@ -6,6 +6,32 @@ import (
 	"fmt"
 )
 
+// Error issue triage statuses. A fingerprint without an error_issue row is
+// treated as unresolved by readers.
+const (
+	ErrorStatusUnresolved = "unresolved"
+	ErrorStatusResolved   = "resolved"
+	ErrorStatusIgnored    = "ignored"
+)
+
+const maxErrorFingerprintBytes = 128
+
+// ValidErrorStatus reports whether status is one of the stored issue statuses.
+func ValidErrorStatus(status string) bool {
+	switch status {
+	case ErrorStatusUnresolved, ErrorStatusResolved, ErrorStatusIgnored:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidErrorFingerprint reports whether fingerprint is non-empty and fits the
+// limit shared by the error detail and issue status endpoints.
+func ValidErrorFingerprint(fingerprint string) bool {
+	return fingerprint != "" && len(fingerprint) <= maxErrorFingerprintBytes
+}
+
 // ErrorEvent is one scrubbed browser exception. Tags is a JSON object string.
 type ErrorEvent struct {
 	ID          int64  `json:"id"`
@@ -31,6 +57,8 @@ type ErrorEvent struct {
 
 // InsertErrorEvent inserts one error event and reports whether it was new.
 // A duplicate event_key for the same website (a tracker retry) is ignored.
+// A newly inserted fingerprint also gets an unresolved issue row; an existing
+// row is never overwritten, so resolved/ignored decisions survive new events.
 func (s *Store) InsertErrorEvent(ctx context.Context, event ErrorEvent) (bool, error) {
 	if event.WebsiteID == "" || event.SessionID == "" {
 		return false, fmt.Errorf("%w: error event requires website and session", ErrInvalid)
@@ -54,7 +82,12 @@ func (s *Store) InsertErrorEvent(ctx context.Context, event ErrorEvent) (bool, e
 	if event.Handled {
 		handled = 1
 	}
-	res, err := s.w.ExecContext(ctx,
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: insert error event: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
 		`INSERT OR IGNORE INTO error_event
 			(website_id, session_id, visit_id, created_at, fingerprint, name, message,
 			 stack, page_path, release, environment, browser, os, device, country,
@@ -70,6 +103,18 @@ func (s *Store) InsertErrorEvent(ctx context.Context, event ErrorEvent) (bool, e
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("store: insert error event: %w", err)
+	}
+	if affected > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO error_issue (website_id, fingerprint, status, updated_at)
+			 VALUES (?, ?, ?, ?)`,
+			event.WebsiteID, event.Fingerprint, ErrorStatusUnresolved, nowUnix(),
+		); err != nil {
+			return false, fmt.Errorf("store: insert error issue: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: insert error event commit: %w", err)
 	}
 	return affected > 0, nil
 }
@@ -91,6 +136,69 @@ func (s *Store) DeleteErrorsBefore(ctx context.Context, cutoff int64, limit int)
 	removed, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("store: delete expired error events: %w", err)
+	}
+	return removed, nil
+}
+
+// ErrorFingerprintExists reports whether the website has at least one stored
+// error event for the fingerprint, regardless of its age.
+func (s *Store) ErrorFingerprintExists(ctx context.Context, websiteID, fingerprint string) (bool, error) {
+	if websiteID == "" || fingerprint == "" {
+		return false, fmt.Errorf("%w: website and fingerprint are required", ErrInvalid)
+	}
+	var exists int
+	err := s.r.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM error_event WHERE website_id = ? AND fingerprint = ?)`,
+		websiteID, fingerprint,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("store: check error fingerprint: %w", err)
+	}
+	return exists != 0, nil
+}
+
+// UpdateErrorIssue atomically inserts or updates the triage status of one
+// website fingerprint and returns its updated_at in unix seconds.
+func (s *Store) UpdateErrorIssue(ctx context.Context, websiteID, fingerprint, status string) (int64, error) {
+	if websiteID == "" {
+		return 0, fmt.Errorf("%w: error issue requires website", ErrInvalid)
+	}
+	if !ValidErrorFingerprint(fingerprint) {
+		return 0, fmt.Errorf("%w: invalid error fingerprint", ErrInvalid)
+	}
+	if !ValidErrorStatus(status) {
+		return 0, fmt.Errorf("%w: unknown error status %q", ErrInvalid, status)
+	}
+	updatedAt := nowUnix()
+	_, err := s.w.ExecContext(ctx,
+		`INSERT INTO error_issue (website_id, fingerprint, status, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT (website_id, fingerprint) DO UPDATE SET
+		     status = excluded.status, updated_at = excluded.updated_at`,
+		websiteID, fingerprint, status, updatedAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: update error issue: %w", err)
+	}
+	return updatedAt, nil
+}
+
+// DeleteOrphanErrorIssues removes issue rows whose fingerprint no longer has
+// any error event. It is called after error retention deletes old events.
+func (s *Store) DeleteOrphanErrorIssues(ctx context.Context) (int64, error) {
+	res, err := s.w.ExecContext(ctx,
+		`DELETE FROM error_issue
+		 WHERE NOT EXISTS (
+		     SELECT 1 FROM error_event e
+		     WHERE e.website_id = error_issue.website_id
+		       AND e.fingerprint = error_issue.fingerprint
+		 )`)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete orphan error issues: %w", err)
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete orphan error issues: %w", err)
 	}
 	return removed, nil
 }

@@ -18,9 +18,14 @@ import {
 } from '../lib/format'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
+import { navigate, useRoute } from '../router'
 import { websites } from '../stores/websites'
 
 const { id, timezone, detailError } = useSite()
+const route = useRoute()
+
+/** Session opened through `?session=<id>` deep links. */
+const linkedSessionId = computed(() => (route.value.query.session ?? '').trim())
 
 const searchInput = ref('')
 const appliedSearch = ref('')
@@ -33,6 +38,10 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 
 const selected = ref<SessionRow | null>(null)
+/** True while a deep-linked session is fetched and only a stub row exists. */
+const placeholderSelected = ref(false)
+/** Whether the open drawer is driven by the URL query. */
+const linkedToQuery = ref(false)
 const detailState = reactive<{
   loading: boolean
   error: string | null
@@ -40,6 +49,7 @@ const detailState = reactive<{
 }>({ loading: false, error: null, data: null })
 
 let requestId = 0
+let detailRequestId = 0
 let debounceTimer: number | null = null
 
 function applySearch(): void {
@@ -113,29 +123,149 @@ function retrySite(): void {
   void websites.ensure(id.value).then(() => load())
 }
 
-async function openSession(row: SessionRow): Promise<void> {
+/** Builds the list summary for a session that is not on the current page. */
+function rowFromDetail(detail: SessionDetail): SessionRow {
+  const session = detail.session
+  const createdAt = session.createdAt
+  const lastAt = detail.events.length
+    ? Math.max(...detail.events.map((event) => event.createdAt))
+    : createdAt
+  let pageviews = 0
+  let events = 0
+  for (const event of detail.events) {
+    if (event.eventType === 2 || event.eventType === 5) events++
+    else pageviews++
+  }
+  return {
+    id: session.id,
+    browser: session.browser,
+    os: session.os,
+    device: session.device,
+    screen: session.screen,
+    language: session.language,
+    country: session.country,
+    region: session.region,
+    city: session.city,
+    distinctId: session.distinctId,
+    props: session.props,
+    createdAt,
+    lastAt,
+    pageviews,
+    events,
+    visits: detail.visits.length,
+    duration: Math.max(0, lastAt - createdAt),
+  }
+}
+
+function placeholderRow(sessionId: string): SessionRow {
+  return {
+    id: sessionId,
+    browser: '',
+    os: '',
+    device: '',
+    screen: '',
+    language: '',
+    country: '',
+    region: '',
+    city: '',
+    distinctId: '',
+    props: '',
+    createdAt: 0,
+    lastAt: 0,
+    pageviews: 0,
+    events: 0,
+    visits: 0,
+    duration: 0,
+  }
+}
+
+function isCurrentDetail(request: number, siteId: string, sessionId: string): boolean {
+  return request === detailRequestId && id.value === siteId && selected.value?.id === sessionId
+}
+
+async function openSession(row: SessionRow, fromLink = false): Promise<void> {
+  const siteId = id.value
+  if (!siteId) return
+  const request = ++detailRequestId
+  linkedToQuery.value = fromLink
+  placeholderSelected.value = false
   selected.value = row
   detailState.loading = true
   detailState.error = null
   detailState.data = null
   try {
-    const detail = await api.sessionDetail(id.value, row.id)
-    if (selected.value?.id !== row.id) return
+    const detail = await api.sessionDetail(siteId, row.id)
+    if (!isCurrentDetail(request, siteId, row.id)) return
     detailState.data = detail
   } catch (err) {
-    if (selected.value?.id === row.id) {
-      detailState.error = errorMessage(err, 'sessions.detailLoadFailed')
-    }
+    if (!isCurrentDetail(request, siteId, row.id)) return
+    detailState.error = errorMessage(err, 'sessions.detailLoadFailed')
   } finally {
-    if (selected.value?.id === row.id) detailState.loading = false
+    if (isCurrentDetail(request, siteId, row.id)) detailState.loading = false
   }
 }
 
-function closeDrawer(): void {
+/** Opens the session referenced by `?session=`, fetching it when off-page. */
+async function openLinkedSession(sessionId: string): Promise<void> {
+  const siteId = id.value
+  if (!siteId || !sessionId) return
+  linkedToQuery.value = true
+  if (selected.value?.id === sessionId) {
+    if (detailState.loading) return
+    if (detailState.data && !placeholderSelected.value) return
+  }
+
+  const row = rows.value.find((item) => item.id === sessionId)
+  if (row) {
+    await openSession(row, true)
+    return
+  }
+
+  const request = ++detailRequestId
+  placeholderSelected.value = true
+  selected.value = placeholderRow(sessionId)
+  detailState.loading = true
+  detailState.error = null
+  detailState.data = null
+  try {
+    const detail = await api.sessionDetail(siteId, sessionId)
+    if (!isCurrentDetail(request, siteId, sessionId)) return
+    detailState.data = detail
+    selected.value = rowFromDetail(detail)
+    placeholderSelected.value = false
+    detailState.loading = false
+  } catch (err) {
+    if (!isCurrentDetail(request, siteId, sessionId)) return
+    detailState.loading = false
+    detailState.error = errorMessage(err, 'sessions.detailLoadFailed')
+  }
+}
+
+function retrySelected(): void {
+  const row = selected.value
+  if (!row) return
+  if (placeholderSelected.value) {
+    void openLinkedSession(row.id)
+    return
+  }
+  void openSession(row, linkedToQuery.value)
+}
+
+function resetDrawer(): void {
+  detailRequestId++
   selected.value = null
+  placeholderSelected.value = false
+  linkedToQuery.value = false
   detailState.loading = false
   detailState.error = null
   detailState.data = null
+}
+
+function closeDrawer(): void {
+  resetDrawer()
+  if (route.value.query.session !== undefined) {
+    navigate(route.value.path, { replace: true })
+  }
 }
 
 function clientLabel(row: SessionRow): string {
@@ -219,16 +349,27 @@ watch(id, (value) => {
   if (value) {
     page.value = 1
     cursors.value = []
+    resetDrawer()
     void load()
   }
+})
+watch([linkedSessionId, id], ([sessionId, siteId]) => {
+  if (!siteId) return
+  if (!sessionId) {
+    if (linkedToQuery.value && selected.value) resetDrawer()
+    return
+  }
+  void openLinkedSession(sessionId)
 })
 
 onMounted(() => {
   if (id.value) void load()
+  if (linkedSessionId.value) void openLinkedSession(linkedSessionId.value)
 })
 
 onBeforeUnmount(() => {
   requestId++
+  detailRequestId++
   if (debounceTimer !== null) window.clearTimeout(debounceTimer)
 })
 </script>
@@ -367,121 +508,136 @@ onBeforeUnmount(() => {
         @close="closeDrawer"
       >
         <div v-if="selected" class="drawer-content">
-          <section class="detail-section">
-            <h3 class="detail-heading">{{ t('sessions.overviewHeading') }}</h3>
-            <dl class="detail-grid detail-grid-compact">
-              <div>
-                <dt>{{ t('sessions.colFirstVisit') }}</dt>
-                <dd class="num">{{ formatDateTime(selected.createdAt * 1000, timezone) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('sessions.lastActivity') }}</dt>
-                <dd class="num">{{ formatDateTime(selected.lastAt * 1000, timezone) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('sessions.durationLabel') }}</dt>
-                <dd class="num">{{ formatDuration(selected.duration) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('sessions.visitsLabel') }}</dt>
-                <dd class="num">{{ formatNumber(selected.visits) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('sessions.pagesLabel') }}</dt>
-                <dd class="num">{{ formatNumber(selected.pageviews) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('sessions.eventsLabel') }}</dt>
-                <dd class="num">{{ formatNumber(selected.events) }}</dd>
-              </div>
-              <div class="detail-wide">
-                <dt>{{ t('sessions.sessionId') }}</dt>
-                <dd class="mono">{{ selected.id }}</dd>
-              </div>
-            </dl>
-          </section>
-
-          <section v-if="sessionMeta.length" class="detail-section">
-            <h3 class="detail-heading">{{ t('sessions.environmentHeading') }}</h3>
-            <dl class="detail-grid detail-grid-compact">
-              <div v-for="field in sessionMeta" :key="field.label">
-                <dt>{{ field.label }}</dt>
-                <dd>{{ field.value }}</dd>
-              </div>
-            </dl>
-          </section>
-
-          <section class="detail-section">
-            <h3 class="detail-heading">{{ t('sessions.propsHeading') }}</h3>
-            <pre class="code-block">{{ prettyProps(detailState.data?.session.props) }}</pre>
-          </section>
-
-          <section class="detail-section">
+          <section v-if="placeholderSelected && !detailState.data" class="detail-section">
             <h3 class="detail-heading">{{ t('sessions.timelineHeading') }}</h3>
-
             <div v-if="detailState.loading" class="timeline-skeleton">
               <div v-for="index in 4" :key="index" class="skeleton skeleton-row" />
             </div>
-
             <div v-else-if="detailState.error" class="detail-error">
               <p>{{ detailState.error }}</p>
-              <button class="btn btn-sm" type="button" @click="openSession(selected)">
+              <button class="btn btn-sm" type="button" @click="retrySelected">
                 {{ t('common.retry') }}
               </button>
             </div>
-
-            <EmptyState
-              v-else-if="timeline.length === 0"
-              :title="t('sessions.timelineEmptyTitle')"
-              :description="t('sessions.timelineEmptyDescription')"
-            />
-
-            <ol v-else class="visit-list">
-              <li v-for="group in timeline" :key="group.key" class="visit-group">
-                <header class="visit-head">
-                  <span class="visit-index">
-                    {{ t('sessions.visitIndex', { index: group.index }) }}
-                  </span>
-                  <span class="visit-time num">
-                    {{ formatEventTime(group.visit.startAt, timezone) }} –
-                    {{ formatEventTime(group.visit.endAt, timezone) }}
-                  </span>
-                  <span class="visit-meta num">
-                    {{
-                      t('sessions.visitMeta', {
-                        pageviews: group.visit.pageviews,
-                        events: group.visit.events,
-                      })
-                    }}
-                  </span>
-                </header>
-                <p class="visit-pages">
-                  {{ t('sessions.entry') }} <code>{{ group.visit.entry || '—' }}</code>
-                  <span class="visit-arrow" aria-hidden="true">→</span>
-                  {{ t('sessions.exit') }} <code>{{ group.visit.exit || '—' }}</code>
-                </p>
-
-                <ol class="timeline">
-                  <li v-for="event in group.events" :key="event.id" class="timeline-item">
-                    <span class="timeline-dot" aria-hidden="true" />
-                    <div class="timeline-body">
-                      <p class="timeline-main">
-                        <span class="timeline-time num">
-                          {{ formatEventTime(event.createdAt, timezone) }}
-                        </span>
-                        <span class="mono">{{ event.urlPath || '/' }}</span>
-                        <span v-if="event.eventName" class="badge">{{ event.eventName }}</span>
-                        <span v-if="event.tag" class="badge badge-muted">{{ event.tag }}</span>
-                      </p>
-                      <p v-if="event.pageTitle" class="timeline-sub">{{ event.pageTitle }}</p>
-                    </div>
-                  </li>
-                </ol>
-              </li>
-            </ol>
           </section>
 
-          <p class="drawer-footnote">{{ t('sessions.timelineNote') }}</p>
+          <template v-else>
+            <section class="detail-section">
+              <h3 class="detail-heading">{{ t('sessions.overviewHeading') }}</h3>
+              <dl class="detail-grid detail-grid-compact">
+                <div>
+                  <dt>{{ t('sessions.colFirstVisit') }}</dt>
+                  <dd class="num">{{ formatDateTime(selected.createdAt * 1000, timezone) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('sessions.lastActivity') }}</dt>
+                  <dd class="num">{{ formatDateTime(selected.lastAt * 1000, timezone) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('sessions.durationLabel') }}</dt>
+                  <dd class="num">{{ formatDuration(selected.duration) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('sessions.visitsLabel') }}</dt>
+                  <dd class="num">{{ formatNumber(selected.visits) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('sessions.pagesLabel') }}</dt>
+                  <dd class="num">{{ formatNumber(selected.pageviews) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('sessions.eventsLabel') }}</dt>
+                  <dd class="num">{{ formatNumber(selected.events) }}</dd>
+                </div>
+                <div class="detail-wide">
+                  <dt>{{ t('sessions.sessionId') }}</dt>
+                  <dd class="mono">{{ selected.id }}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section v-if="sessionMeta.length" class="detail-section">
+              <h3 class="detail-heading">{{ t('sessions.environmentHeading') }}</h3>
+              <dl class="detail-grid detail-grid-compact">
+                <div v-for="field in sessionMeta" :key="field.label">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section class="detail-section">
+              <h3 class="detail-heading">{{ t('sessions.propsHeading') }}</h3>
+              <pre class="code-block">{{ prettyProps(detailState.data?.session.props) }}</pre>
+            </section>
+
+            <section class="detail-section">
+              <h3 class="detail-heading">{{ t('sessions.timelineHeading') }}</h3>
+
+              <div v-if="detailState.loading" class="timeline-skeleton">
+                <div v-for="index in 4" :key="index" class="skeleton skeleton-row" />
+              </div>
+
+              <div v-else-if="detailState.error" class="detail-error">
+                <p>{{ detailState.error }}</p>
+                <button class="btn btn-sm" type="button" @click="retrySelected">
+                  {{ t('common.retry') }}
+                </button>
+              </div>
+
+              <EmptyState
+                v-else-if="timeline.length === 0"
+                :title="t('sessions.timelineEmptyTitle')"
+                :description="t('sessions.timelineEmptyDescription')"
+              />
+
+              <ol v-else class="visit-list">
+                <li v-for="group in timeline" :key="group.key" class="visit-group">
+                  <header class="visit-head">
+                    <span class="visit-index">
+                      {{ t('sessions.visitIndex', { index: group.index }) }}
+                    </span>
+                    <span class="visit-time num">
+                      {{ formatEventTime(group.visit.startAt, timezone) }} –
+                      {{ formatEventTime(group.visit.endAt, timezone) }}
+                    </span>
+                    <span class="visit-meta num">
+                      {{
+                        t('sessions.visitMeta', {
+                          pageviews: group.visit.pageviews,
+                          events: group.visit.events,
+                        })
+                      }}
+                    </span>
+                  </header>
+                  <p class="visit-pages">
+                    {{ t('sessions.entry') }} <code>{{ group.visit.entry || '—' }}</code>
+                    <span class="visit-arrow" aria-hidden="true">→</span>
+                    {{ t('sessions.exit') }} <code>{{ group.visit.exit || '—' }}</code>
+                  </p>
+
+                  <ol class="timeline">
+                    <li v-for="event in group.events" :key="event.id" class="timeline-item">
+                      <span class="timeline-dot" aria-hidden="true" />
+                      <div class="timeline-body">
+                        <p class="timeline-main">
+                          <span class="timeline-time num">
+                            {{ formatEventTime(event.createdAt, timezone) }}
+                          </span>
+                          <span class="mono">{{ event.urlPath || '/' }}</span>
+                          <span v-if="event.eventName" class="badge">{{ event.eventName }}</span>
+                          <span v-if="event.tag" class="badge badge-muted">{{ event.tag }}</span>
+                        </p>
+                        <p v-if="event.pageTitle" class="timeline-sub">{{ event.pageTitle }}</p>
+                      </div>
+                    </li>
+                  </ol>
+                </li>
+              </ol>
+            </section>
+
+            <p class="drawer-footnote">{{ t('sessions.timelineNote') }}</p>
+          </template>
         </div>
       </OverlayPanel>
     </template>
