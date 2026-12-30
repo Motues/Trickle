@@ -26,6 +26,34 @@ export interface AuthStatus {
   user?: User
 }
 
+export interface LoginResponse {
+  twoFactorRequired: boolean
+  challenge?: string
+}
+
+export interface TwoFactorStatus {
+  enabled: boolean
+  /** True after setup started but before the first code was confirmed. */
+  pending: boolean
+  recoveryCodesRemaining: number
+}
+
+export interface TwoFactorSetup {
+  secret: string
+  otpauthUri: string
+  /** Data URL containing the QR SVG. */
+  qrCode: string
+}
+
+export interface TwoFactorRecoveryCodes {
+  recoveryCodes: string[]
+}
+
+export interface TwoFactorProof {
+  currentPassword?: string
+  code?: string
+}
+
 export interface Website {
   id: string
   name: string

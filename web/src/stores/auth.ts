@@ -10,6 +10,13 @@ export interface AuthState {
   user: User | null
 }
 
+/** Result of the password step: when 2FA is enabled no session exists yet. */
+export interface LoginResult {
+  twoFactorRequired: boolean
+  /** Short-lived, single-use challenge for the second step. */
+  challenge?: string
+}
+
 const state = reactive<AuthState>({
   ready: false,
   authenticated: false,
@@ -47,8 +54,21 @@ function init(force = false): Promise<void> {
   return statusPromise
 }
 
-async function login(username: string, password: string): Promise<void> {
-  await api.login(username, password)
+async function login(username: string, password: string): Promise<LoginResult> {
+  const result = await api.login(username, password)
+  if (result?.twoFactorRequired) {
+    // The server did not issue a session cookie. Leave the cached state alone
+    // until LoginView completes the second step with the challenge.
+    return { twoFactorRequired: true, challenge: result.challenge }
+  }
+  applyStatus(await api.authStatus())
+  state.ready = true
+  return { twoFactorRequired: false }
+}
+
+/** Completes login with a TOTP code or a one-time recovery code. */
+async function loginTwoFactor(challenge: string, code: string): Promise<void> {
+  await api.loginTwoFactor(challenge, code)
   applyStatus(await api.authStatus())
   state.ready = true
 }
@@ -80,6 +100,7 @@ export const auth = {
   state,
   init,
   login,
+  loginTwoFactor,
   logout,
   logoutAll,
   reset,

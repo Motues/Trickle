@@ -63,6 +63,9 @@ func (s *Server) pruneAuthSessions(ctx context.Context) {
 	if _, err := s.auth.PruneSessions(ctx); err != nil {
 		s.log.Warn("prune auth sessions", "err", err)
 	}
+	if _, err := s.st.DeleteExpiredAuthChallenges(ctx, s.auth.Now().Unix()); err != nil {
+		s.log.Warn("prune auth challenges", "err", err)
+	}
 }
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
@@ -164,6 +167,11 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+type loginResponse struct {
+	TwoFactorRequired bool   `json:"twoFactorRequired"`
+	Challenge         string `json:"challenge,omitempty"`
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var req loginRequest
@@ -201,6 +209,44 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		s.limiter.fail(key, time.Now())
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+
+	// A verified password only proves the first factor. Accounts with TOTP
+	// enabled receive a short-lived single-use challenge instead of a session;
+	// the cookie is issued only after the second-factor endpoint succeeds.
+	totp, err := s.st.GetUserTOTP(r.Context(), user.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.log.Error("login: read two-factor state", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if totp.Enabled() {
+		s.limiter.reset(key)
+		token, hash, err := newChallengeToken()
+		if err != nil {
+			s.log.Error("login: create challenge token", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		now := time.Now()
+		if err := s.st.DeleteAuthChallengesForUser(r.Context(), user.ID); err != nil {
+			s.log.Error("login: clear old challenges", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if err := s.st.CreateAuthChallenge(r.Context(), store.AuthChallenge{
+			ID:        hash,
+			UserID:    user.ID,
+			CreatedAt: now.Unix(),
+			ExpiresAt: now.Add(challengeTTL).Unix(),
+		}); err != nil {
+			s.log.Error("login: create challenge", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		s.pruneAuthSessions(r.Context())
+		writeJSON(w, http.StatusOK, loginResponse{TwoFactorRequired: true, Challenge: token})
 		return
 	}
 

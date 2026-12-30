@@ -12,7 +12,7 @@ import (
 )
 
 // wantSchemaVersion is bumped whenever a migration is added.
-const wantSchemaVersion = 13
+const wantSchemaVersion = 14
 
 // newTestStore opens a store on a fresh temporary file. When migrate is true
 // the schema is applied before the store is returned.
@@ -66,7 +66,7 @@ func TestOpenCreatesSchema(t *testing.T) {
 		t.Fatalf("schema version = %d, want %d", version, wantSchemaVersion)
 	}
 
-	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "share_link", "saved_segment", "annotation", "webhook", "import_checkpoint", "error_event", "filter_rule", "goose_db_version"} {
+	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "share_link", "saved_segment", "annotation", "webhook", "import_checkpoint", "error_event", "filter_rule", "user_totp", "user_recovery_code", "auth_challenge", "goose_db_version"} {
 		if !tableExists(t, st, table) {
 			t.Errorf("table %q was not created", table)
 		}
@@ -153,7 +153,7 @@ func TestMigrateDownAndUp(t *testing.T) {
 	if err := st.MigrateDown(ctx); err != nil {
 		t.Fatalf("MigrateDown: %v", err)
 	}
-	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "share_link"} {
+	for _, table := range []string{"app_user", "website", "session", "event", "auth_session", "api_token", "share_link", "user_totp", "user_recovery_code", "auth_challenge"} {
 		if tableExists(t, st, table) {
 			t.Errorf("table %q still exists after MigrateDown", table)
 		}

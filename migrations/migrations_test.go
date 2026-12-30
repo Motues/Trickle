@@ -57,7 +57,7 @@ func TestMigrationFilesAreWellFormed(t *testing.T) {
 	if latest != highest {
 		t.Fatalf("LatestVersion = %d, highest file = %d", latest, highest)
 	}
-	if latest != 13 {
-		t.Fatalf("LatestVersion = %d, want 13 after the source_attribution migration", latest)
+	if latest != 14 {
+		t.Fatalf("LatestVersion = %d, want 14 after the two_factor migration", latest)
 	}
 }

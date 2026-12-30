@@ -22,6 +22,7 @@ import type {
   GeoIPSettingsInput,
   GeoIPTestResult,
   GeoIPLocalStatus,
+  LoginResponse,
   MetricType,
   MetricsQuery,
   MetricsResponse,
@@ -45,6 +46,10 @@ import type {
   ShareUnlockResult,
   StatsResponse,
   StorageStatus,
+  TwoFactorProof,
+  TwoFactorRecoveryCodes,
+  TwoFactorSetup,
+  TwoFactorStatus,
   User,
   VitalsQuery,
   VitalsResponse,
@@ -289,8 +294,41 @@ export const api = {
   authStatus(): Promise<AuthStatus> {
     return request<AuthStatus>('/api/auth/status')
   },
-  login(username: string, password: string): Promise<void> {
-    return request<void>('/api/auth/login', { method: 'POST', body: { username, password } })
+  login(username: string, password: string): Promise<LoginResponse | undefined> {
+    return request<LoginResponse | undefined>('/api/auth/login', {
+      method: 'POST',
+      body: { username, password },
+    })
+  },
+  loginTwoFactor(challenge: string, code: string): Promise<void> {
+    return request<void>('/api/auth/login/2fa', {
+      method: 'POST',
+      body: { challenge, code },
+    })
+  },
+  twoFactorStatus(): Promise<TwoFactorStatus> {
+    return request<TwoFactorStatus>('/api/auth/2fa')
+  },
+  setupTwoFactor(currentPassword: string): Promise<TwoFactorSetup> {
+    return request<TwoFactorSetup>('/api/auth/2fa/setup', {
+      method: 'POST',
+      body: { currentPassword },
+    })
+  },
+  enableTwoFactor(code: string): Promise<TwoFactorRecoveryCodes> {
+    return request<TwoFactorRecoveryCodes>('/api/auth/2fa/enable', {
+      method: 'POST',
+      body: { code },
+    })
+  },
+  disableTwoFactor(proof: TwoFactorProof): Promise<void> {
+    return request<void>('/api/auth/2fa/disable', { method: 'POST', body: proof })
+  },
+  regenerateRecoveryCodes(proof: TwoFactorProof): Promise<TwoFactorRecoveryCodes> {
+    return request<TwoFactorRecoveryCodes>('/api/auth/2fa/recovery-codes', {
+      method: 'POST',
+      body: proof,
+    })
   },
   logout(): Promise<void> {
     return request<void>('/api/auth/logout', { method: 'POST' })

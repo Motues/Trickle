@@ -21,6 +21,20 @@ export const errorsEn = {
   'errors.passwordTooShort': 'The new password must be at least 8 characters',
   'errors.invalidCredentials': 'Incorrect username or password',
   'errors.tooManyLogins': 'Too many failed sign-in attempts. Try again later.',
+  'errors.invalidVerificationCode': 'The verification code is incorrect',
+  'errors.loginChallengeInvalid':
+    'The sign-in challenge expired. Enter your username and password again.',
+  'errors.tooManyTwoFactorAttempts': 'Too many failed verification attempts. Try again later.',
+  'errors.currentPasswordRequired': 'Enter your current password',
+  'errors.proofRequired': 'Enter your current password or a valid verification code',
+  'errors.invalidPasswordOrCode': 'The current password or verification code is incorrect',
+  'errors.twoFactorAlreadyEnabled': 'Two-factor authentication is already enabled',
+  'errors.twoFactorNotEnabled': 'Two-factor authentication is not enabled',
+  'errors.twoFactorSetupNotStarted': 'Two-factor setup has not started. Start it again.',
+  'errors.twoFactorUnavailable':
+    'Two-factor authentication is unavailable. Use a recovery code or reset it offline.',
+  'errors.twoFactorUnavailablePassword':
+    'Two-factor authentication is unavailable. Use your current password or reset it offline.',
   'errors.sharePasswordTooShort': 'The share password must be at least 8 characters',
   'errors.shareFilterFixed': 'Filters are fixed by the share link and cannot be changed',
   'errors.shareNotFound': 'Share link not found',

@@ -65,6 +65,10 @@ type Server struct {
 	started   time.Time
 	cache     *responseCache
 	limiter   *loginLimiter
+	// totpLimiter bounds failed second-factor attempts per account separately
+	// from the password/IP limiter so password failures and TOTP guessing do
+	// not share one budget.
+	totpLimiter *loginLimiter
 	// shareLimiter throttles public password unlocks separately from dashboard
 	// logins, so a brute-force attack on one share link cannot lock the admin
 	// out of the dashboard (and vice versa).
@@ -148,6 +152,7 @@ func New(deps Deps) *Server {
 		started:      time.Now(),
 		cache:        newResponseCache(30*time.Second, 256),
 		limiter:      newLoginLimiter(5, 15*time.Minute),
+		totpLimiter:  newLoginLimiter(5, 15*time.Minute),
 		shareLimiter: newLoginLimiter(5, 15*time.Minute),
 		badgeLimit:   newTokenLimiter(badgeRatePerMin, badgeBurst),
 		tokenUsage:   newUsageTracker(),
@@ -222,6 +227,7 @@ func (s *Server) routes() http.Handler {
 	mux.Route("/api", func(r chi.Router) {
 		r.Get("/auth/status", s.handleAuthStatus)
 		r.Post("/auth/login", s.handleLogin)
+		r.Post("/auth/login/2fa", s.handleLoginTwoFactor)
 		r.Post("/auth/logout", s.handleLogout)
 
 		// Public read-only share endpoints. They never require the dashboard
@@ -242,6 +248,11 @@ func (s *Server) routes() http.Handler {
 			r.Get("/auth/me", s.handleMe)
 			r.Patch("/auth/me", s.handleUpdateUsername)
 			r.Post("/auth/password", s.handleChangePassword)
+			r.Get("/auth/2fa", s.handleTwoFactorStatus)
+			r.Post("/auth/2fa/setup", s.handleTwoFactorSetup)
+			r.Post("/auth/2fa/enable", s.handleTwoFactorEnable)
+			r.Post("/auth/2fa/disable", s.handleTwoFactorDisable)
+			r.Post("/auth/2fa/recovery-codes", s.handleRegenerateRecoveryCodes)
 
 			r.Get("/settings/geoip", s.handleGetGeoIPSettings)
 			r.Put("/settings/geoip", s.handleUpdateGeoIPSettings)

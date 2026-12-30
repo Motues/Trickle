@@ -284,6 +284,75 @@ func TestResetPasswordCLI(t *testing.T) {
 	}
 }
 
+func TestResetTwoFactorCLI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reset2fa.db"), store.DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	hash, _ := auth.HashPassword("old-password")
+	user, err := st.CreateUser(ctx, "operator", hash, "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	now := time.Now().Unix()
+	if err := st.UpsertPendingTOTP(ctx, user.ID, "cipher", now); err != nil {
+		t.Fatalf("UpsertPendingTOTP: %v", err)
+	}
+	if err := st.EnableTOTP(ctx, user.ID, now, 1, []string{auth.HashRecoveryCode("AAAABBBBCCCCDDDD")}); err != nil {
+		t.Fatalf("EnableTOTP: %v", err)
+	}
+	if err := st.CreateAuthSession(ctx, store.AuthSession{ID: "sess-2fa", UserID: user.ID, CreatedAt: now, ExpiresAt: now + 3600}); err != nil {
+		t.Fatalf("CreateAuthSession: %v", err)
+	}
+	if err := st.CreateAuthChallenge(ctx, store.AuthChallenge{ID: "challenge-2fa", UserID: user.ID, CreatedAt: now, ExpiresAt: now + 300}); err != nil {
+		t.Fatalf("CreateAuthChallenge: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := resetTwoFactorCLI(ctx, st, "operator", true, &out); err != nil {
+		t.Fatalf("resetTwoFactorCLI: %v", err)
+	}
+	var payload struct {
+		Username       string `json:"username"`
+		TwoFactorReset bool   `json:"twoFactorReset"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("decode reset-2fa JSON: %v\n%s", err, out.String())
+	}
+	if payload.Username != "operator" || !payload.TwoFactorReset {
+		t.Fatalf("reset-2fa payload = %+v", payload)
+	}
+	if _, err := st.GetUserTOTP(ctx, user.ID); err == nil {
+		t.Fatal("reset-2fa did not remove the TOTP row")
+	}
+	if codes, err := st.ListUnusedRecoveryCodes(ctx, user.ID); err != nil || len(codes) != 0 {
+		t.Fatalf("recovery codes after reset-2fa = %d, %v; want 0", len(codes), err)
+	}
+	if _, err := st.GetAuthChallenge(ctx, "challenge-2fa"); err == nil {
+		t.Fatal("reset-2fa did not remove pending challenges")
+	}
+	session, err := st.GetAuthSession(ctx, "sess-2fa")
+	if err != nil {
+		t.Fatalf("GetAuthSession: %v", err)
+	}
+	if session.RevokedAt == nil {
+		t.Fatal("reset-2fa did not revoke existing sessions")
+	}
+
+	out.Reset()
+	if err := resetTwoFactorCLI(ctx, st, "operator", false, &out); err != nil {
+		t.Fatalf("resetTwoFactorCLI text: %v", err)
+	}
+	if !strings.Contains(out.String(), "two_factor_reset=true") {
+		t.Errorf("text output = %q", out.String())
+	}
+	if err := resetTwoFactorCLI(ctx, st, "missing", false, &out); err == nil {
+		t.Fatal("resetTwoFactorCLI accepted a missing user")
+	}
+}
+
 func TestPurgeWebsiteCLI(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "purge.db"), store.DefaultOptions())
 	if err != nil {
@@ -381,7 +450,7 @@ func TestVerifyDatabaseCLI(t *testing.T) {
 	if err := verifyDatabaseFile(context.Background(), path, false, &out); err != nil {
 		t.Fatalf("verifyDatabaseFile: %v", err)
 	}
-	if !strings.Contains(out.String(), "database ok") || !strings.Contains(out.String(), "schema version 13") {
+	if !strings.Contains(out.String(), "database ok") || !strings.Contains(out.String(), "schema version 14") {
 		t.Errorf("verify output = %q", out.String())
 	}
 	out.Reset()
@@ -389,7 +458,7 @@ func TestVerifyDatabaseCLI(t *testing.T) {
 		t.Fatalf("verifyDatabaseFile JSON: %v", err)
 	}
 	var payload verifyResult
-	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || !payload.OK || payload.SchemaVersion != 13 {
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || !payload.OK || payload.SchemaVersion != 14 {
 		t.Fatalf("verify JSON = %+v, %v (%s)", payload, err, out.String())
 	}
 	if err := verifyDatabaseFile(context.Background(), filepath.Join(dir, "missing.db"), false, &out); err == nil {

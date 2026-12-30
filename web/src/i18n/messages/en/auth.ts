@@ -28,4 +28,18 @@ export const authEn = {
   'auth.forcePassword.required': 'Enter your current and new password',
   'auth.forcePassword.tooShort': 'The new password must be at least 8 characters',
   'auth.forcePassword.mismatch': 'The new passwords do not match',
+  'auth.twoFactor.title': 'Two-factor authentication',
+  'auth.twoFactor.sub':
+    'Enter the 6-digit code from your authenticator app, or use a one-time recovery code to finish signing in.',
+  'auth.twoFactor.account': 'Signing in as {username}',
+  'auth.twoFactor.label': 'Verification or recovery code',
+  'auth.twoFactor.placeholder': '6-digit code or recovery code',
+  'auth.twoFactor.hint': 'Codes change every 30 seconds; each recovery code can be used only once.',
+  'auth.twoFactor.submit': 'Verify and sign in',
+  'auth.twoFactor.loading': 'Verifying…',
+  'auth.twoFactor.back': 'Back to password',
+  'auth.twoFactor.codeRequired': 'Enter a verification code or recovery code',
+  'auth.twoFactor.error.rateLimitRetry':
+    'Too many failed verification attempts. Try again in {seconds}s.',
+  'auth.twoFactor.error.rateLimit': 'Too many failed verification attempts. Try again later.',
 }

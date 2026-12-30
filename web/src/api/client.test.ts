@@ -81,6 +81,40 @@ describe('request construction', () => {
     await expect(api.logout()).resolves.toBeUndefined()
   })
 
+  it('returns the 2FA challenge from a 200 login response and posts the second step', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ twoFactorRequired: true, challenge: 'challenge-token' }),
+    )
+    await expect(api.login('admin', 'correct horse')).resolves.toEqual({
+      twoFactorRequired: true,
+      challenge: 'challenge-token',
+    })
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await api.loginTwoFactor('challenge-token', '123456')
+    const [url, init] = fetchCall(1)
+    expect(url).toBe('/api/auth/login/2fa')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(JSON.stringify({ challenge: 'challenge-token', code: '123456' }))
+  })
+
+  it('serialises 2FA management calls', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ enabled: false, pending: false, recoveryCodesRemaining: 0 }),
+    )
+    await expect(api.twoFactorStatus()).resolves.toEqual({
+      enabled: false,
+      pending: false,
+      recoveryCodesRemaining: 0,
+    })
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await api.disableTwoFactor({ currentPassword: 'pw' })
+    const [disableUrl, disableInit] = fetchCall(1)
+    expect(disableUrl).toBe('/api/auth/2fa/disable')
+    expect(disableInit.body).toBe(JSON.stringify({ currentPassword: 'pw' }))
+  })
+
   it('URL-encodes website and session identifiers', async () => {
     fetchMock.mockResolvedValue(jsonResponse({}))
     await api.getWebsite('site a/b')

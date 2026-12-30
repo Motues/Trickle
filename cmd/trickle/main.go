@@ -59,6 +59,7 @@ func run() error {
 		backupPath    = flag.String("backup", "", "write a consistent database snapshot to this path and exit")
 		listSites     = flag.Bool("list-websites", false, "list all websites (live and in the recycle bin) with row counts and exit")
 		resetPass     = flag.String("reset-password", "", "set a password for this dashboard user and revoke their sessions, then exit")
+		reset2FA      = flag.String("reset-2fa", "", "disable two-factor authentication for this dashboard user, revoke their sessions and exit")
 		purgeSite     = flag.String("purge-website", "", "permanently delete this soft-deleted website and its data (requires -yes)")
 		cleanupNow    = flag.Bool("cleanup", false, "run one retention cleanup pass using TRICKLE_RETENTION_DAYS and exit")
 		importPath    = flag.String("import", "", "import an Umami or Plausible export file and exit")
@@ -84,6 +85,7 @@ func run() error {
 		modeFlag{name: "-create-user", set: *createUser != ""},
 		modeFlag{name: "-list-websites", set: *listSites},
 		modeFlag{name: "-reset-password", set: *resetPass != ""},
+		modeFlag{name: "-reset-2fa", set: *reset2FA != ""},
 		modeFlag{name: "-purge-website", set: *purgeSite != ""},
 		modeFlag{name: "-cleanup", set: *cleanupNow},
 		modeFlag{name: "-import", set: *importPath != ""},
@@ -127,7 +129,7 @@ func run() error {
 	storeOpts.MigrateBackupKeep = cfg.MigrateBackupKeep
 	// One-off administrative flags are short-lived and intentionally allowed to
 	// operate against a database that a serving instance currently holds.
-	if *migrateDown || *createSite != "" || *createUser != "" || *listSites || *resetPass != "" || *purgeSite != "" || *cleanupNow || *importPath != "" {
+	if *migrateDown || *createSite != "" || *createUser != "" || *listSites || *resetPass != "" || *reset2FA != "" || *purgeSite != "" || *cleanupNow || *importPath != "" {
 		storeOpts.SkipLock = true
 	}
 	storeOpts.CacheSizeKiB = cfg.DBCacheMiB * 1024
@@ -191,6 +193,9 @@ func run() error {
 	}
 	if *resetPass != "" {
 		return resetPasswordCLI(context.Background(), st, *resetPass, *userPass, *asJSON, os.Stdout)
+	}
+	if *reset2FA != "" {
+		return resetTwoFactorCLI(context.Background(), st, *reset2FA, *asJSON, os.Stdout)
 	}
 	if *purgeSite != "" {
 		return purgeWebsiteCLI(context.Background(), st, *purgeSite, *confirmYes, *asJSON, os.Stdout)
@@ -451,6 +456,35 @@ func resetPasswordCLI(ctx context.Context, st *store.Store, username, password s
 		fmt.Fprintf(out, "password=%s\n", password)
 	}
 	fmt.Fprintf(out, "must_change_password=%t\n", user.MustChangePassword)
+	return nil
+}
+
+// resetTwoFactorCLI is the offline unlock for a lost authenticator or a
+// changed TRICKLE_SECRET. It removes the TOTP secret, recovery codes and
+// pending challenges, then revokes every dashboard session of the account.
+func resetTwoFactorCLI(ctx context.Context, st *store.Store, username string, asJSON bool, out io.Writer) error {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return errors.New("reset-2fa: username is empty")
+	}
+	user, err := st.GetUserByUsername(ctx, username)
+	if err != nil {
+		return fmt.Errorf("reset-2fa: %w", err)
+	}
+	if err := st.DisableTOTP(ctx, user.ID); err != nil {
+		return fmt.Errorf("reset-2fa: %w", err)
+	}
+	if _, err := st.RevokeUserAuthSessions(ctx, user.ID, time.Now().Unix()); err != nil {
+		return fmt.Errorf("reset-2fa: %w", err)
+	}
+	if asJSON {
+		return writeJSONResult(out, map[string]any{
+			"userId":         user.ID,
+			"username":       user.Username,
+			"twoFactorReset": true,
+		})
+	}
+	fmt.Fprintf(out, "user_id=%s\nusername=%s\ntwo_factor_reset=true\n", user.ID, user.Username)
 	return nil
 }
 

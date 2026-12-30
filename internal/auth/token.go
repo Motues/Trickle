@@ -52,6 +52,7 @@ type SessionStore interface {
 // state and hashes passwords.
 type Manager struct {
 	secret   []byte
+	totpKey  []byte
 	ttl      time.Duration
 	sessions SessionStore
 	now      func() time.Time
@@ -75,7 +76,13 @@ func NewManager(secret []byte, ttl time.Duration, sessions SessionStore) *Manage
 	if ttl > MaxTTL {
 		ttl = MaxTTL
 	}
-	return &Manager{secret: secret, ttl: ttl, sessions: sessions, now: time.Now}
+	return &Manager{
+		secret:   secret,
+		totpKey:  deriveTOTPKey(secret),
+		ttl:      ttl,
+		sessions: sessions,
+		now:      time.Now,
+	}
 }
 
 // TTL returns the cookie lifetime.

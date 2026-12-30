@@ -20,6 +20,19 @@ const CODE_KEYS: Readonly<Record<string, MessageKey>> = {
 const MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   'invalid username or password': 'errors.invalidCredentials',
   'too many failed login attempts': 'errors.tooManyLogins',
+  'invalid verification code': 'errors.invalidVerificationCode',
+  'invalid or expired login challenge': 'errors.loginChallengeInvalid',
+  'too many failed verification attempts': 'errors.tooManyTwoFactorAttempts',
+  'current password is required': 'errors.currentPasswordRequired',
+  'current password or verification code is required': 'errors.proofRequired',
+  'invalid password or verification code': 'errors.invalidPasswordOrCode',
+  'two-factor authentication is already enabled': 'errors.twoFactorAlreadyEnabled',
+  'two-factor authentication is not enabled': 'errors.twoFactorNotEnabled',
+  'two-factor authentication setup has not started': 'errors.twoFactorSetupNotStarted',
+  'two-factor authentication is unavailable; use a recovery code or reset it offline':
+    'errors.twoFactorUnavailable',
+  'two-factor authentication is unavailable; use the current password or reset it offline':
+    'errors.twoFactorUnavailablePassword',
   'username already taken': 'errors.usernameTaken',
   'invalid username': 'errors.invalidUsername',
   'current password is incorrect': 'errors.currentPasswordIncorrect',
