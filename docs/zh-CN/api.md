@@ -10,8 +10,8 @@
 - 时间范围语义是 `[startAt, endAt)`。
 - 错误格式：`{"error":{"code":"400","message":"..."},"requestId":"..."}`，HTTP 状态码同时表达类别。`requestId` 是新增字段，与响应头 `X-Request-ID` 一致。
 - 每个响应都带 `X-Request-ID`。格式合法的入站值会被复用，让关联 ID 能跨反向代理传递；否则生成随机的 128 位十六进制 ID。
-- 所有 `/api` 下的写请求（包括登录和登出）都必须带 `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。只有 `/api/send` 和 `/api/batch` 例外。
-- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`；有效期由 `TRICKLE_SESSION_TTL` 控制，默认 30 天、最长 90 天）鉴权。签名 token 内带随机 `jti`，指向 `auth_session` 表的一行；只有该行存在、未撤销且未过期时请求才算已登录。退出登录、退出所有设备、修改密码或用户名都会撤销对应会话，撤销状态持久化在 SQLite 中，重启后仍然有效。同源浏览器请求会自动携带该 Cookie。
+- 所有 `/api` 下的写请求（包括登录、双因素验证和登出）都必须带 `X-Trickle-Client: dashboard`；如果带 `Origin`，其 host 必须与请求 host 一致。只有 `/api/send` 和 `/api/batch` 例外。
+- 仪表盘使用 HttpOnly Cookie `trickle_session`（`SameSite=Lax`；有效期由 `TRICKLE_SESSION_TTL` 控制，默认 30 天、最长 90 天）鉴权。签名 token 内带随机 `jti`，指向 `auth_session` 表的一行；只有该行存在、未撤销且未过期时请求才算已登录。退出登录、退出所有设备、修改密码或用户名、启用或关闭双因素认证、重新生成恢复码都会撤销对应会话（后三者会为当前浏览器重发 Cookie），撤销状态持久化在 SQLite 中，重启后仍然有效。同源浏览器请求会自动携带该 Cookie。
 - 过期的 `auth_session` 行会在登录和退出登录时顺带清理；已撤销的行保留到其原本的过期时间，这样重启后仍能看到撤销状态。
 - 只读 API 令牌（`trickle_ro_...`）用于只读统计端点与徽章端点：既可通过 `Authorization: Bearer` 传给 API，也可在 README 徽章中放在 `token` 查询参数里。令牌在 `/api/tokens` 下用管理员会话 Cookie 管理，服务端只保存 SHA-256 哈希，可以限定单个站点、设置过期时间或撤销。详见第 5 节。
 
@@ -20,12 +20,18 @@
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | GET | `/api/auth/status` | 否 | 当前登录状态 + 是否已有账号 |
-| POST | `/api/auth/login` | 否 | 登录，成功返回 `204` 并设置 Cookie |
+| POST | `/api/auth/login` | 否 | 密码登录；未启用 2FA 时返回 `204` 并设置 Cookie，已启用时返回 `200` 和一次性 challenge |
+| POST | `/api/auth/login/2fa` | 否 | 用 challenge + TOTP 验证码或恢复码完成双因素登录；成功返回 `204` 并设置 Cookie |
 | POST | `/api/auth/logout` | 否 | 撤销当前会话并清除 Cookie，总是返回 `204` |
 | POST | `/api/auth/logout-all` | 是 | 撤销当前用户的全部会话并清除 Cookie |
 | GET | `/api/auth/me` | 是 | 当前用户 |
 | PATCH | `/api/auth/me` | 是 | 修改当前用户名 |
 | POST | `/api/auth/password` | 是 | 修改当前密码 |
+| GET | `/api/auth/2fa` | 是 | 当前账号的双因素认证状态 |
+| POST | `/api/auth/2fa/setup` | 是 | 开始设置 TOTP，返回待确认密钥与二维码 |
+| POST | `/api/auth/2fa/enable` | 是 | 校验待确认 TOTP 并启用，一次性返回 10 个恢复码 |
+| POST | `/api/auth/2fa/disable` | 是 | 关闭双因素认证（需当前密码或有效验证码） |
+| POST | `/api/auth/2fa/recovery-codes` | 是 | 重新生成恢复码（需当前密码或有效验证码） |
 
 ### `GET /api/auth/status`
 
@@ -46,7 +52,7 @@
 
 未登录时 `authenticated=false`，且没有 `user` 字段。`hasUsers=false` 只会出现在首次启动尚未创建管理员时；正常启动会立即创建。
 
-`mustChangePassword` 在使用日志中打印的随机首次启动密码创建账号时为 `true`。该标记为 `true` 时，除 `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/logout-all` 和 `POST /api/auth/password` 外，所有需要鉴权的管理/只读端点都返回 `403`，错误码为 `password_change_required`。成功改密后会清除该标记；显式配置的密码和已有账号默认为 `false`。
+`mustChangePassword` 在使用日志中打印的随机首次启动密码创建账号时为 `true`。该标记为 `true` 时，除 `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/logout-all` 和 `POST /api/auth/password` 外，所有需要鉴权的管理/只读端点都返回 `403`，错误码为 `password_change_required`（双因素认证管理端点同样被禁止）。成功改密后会清除该标记；显式配置的密码和已有账号默认为 `false`。
 
 ### `POST /api/auth/login`
 
@@ -58,9 +64,10 @@ X-Trickle-Client: dashboard
 {"username":"admin","password":"..."}
 ```
 
-- `204 No Content`，并返回 `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`。
+- 未启用双因素认证：`204 No Content`，并返回 `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`。
+- 已启用双因素认证：`200 OK`，响应体为 `{"twoFactorRequired":true,"challenge":"..."}`，且不下发会话 Cookie。`challenge` 5 分钟内有效、成功验证一次即失效；需要再调用 `POST /api/auth/login/2fa` 提交 TOTP 验证码或恢复码换取会话。同一账号再次完成密码登录会清除尚未使用的旧 challenge。
 - `401` 用户名或密码错误，响应不区分具体是哪个错。
-- `429` 失败次数过多（默认同一 IP 15 分钟内失败 5 次后锁定 15 分钟），响应带 `Retry-After` 秒数。
+- `429` 失败次数过多：默认同一 IP 15 分钟内失败 5 次后锁定 15 分钟；此外全部 IP 的失败登录在 5 分钟窗口内合计达到 50 次时会全局锁定 5 分钟。响应带 `Retry-After` 秒数。双因素验证失败也计入同一登录限流。
 - `400` body 非法，或用户名/密码为空。
 - `403` 缺少客户端头，或 `Origin` 与请求 host 不匹配。
 
@@ -70,6 +77,25 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
   -H 'X-Trickle-Client: dashboard' \
   -d '{"username":"admin","password":"change-me"}'
 ```
+
+### `POST /api/auth/login/2fa`
+
+无需会话，但和所有写请求一样需要 `X-Trickle-Client: dashboard`（受 CSRF 保护）。
+
+```http
+POST /api/auth/login/2fa
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"challenge":"...","code":"123456"}
+```
+
+- `challenge` 是密码登录返回的一次性 challenge；`code` 为 6 位 TOTP 验证码或一次性恢复码。两者缺一返回 `400`。
+- TOTP 遵循 RFC 6238（HMAC-SHA1、6 位、30 秒步长），接受当前步及前后各 1 步。同一 TOTP 步长只能成功使用一次（包括启用 2FA 时确认的那一步），服务端会原子推进最后使用的步长以防止重放。
+- 成功返回 `204 No Content`，设置 `trickle_session` Cookie；challenge 成功使用一次即失效。
+- `401`：`invalid verification code`（验证码或恢复码错误）或 `invalid or expired login challenge`（challenge 不存在、已过期或已使用）。失败会计入登录限流。
+- `429` 并带 `Retry-After`：`too many failed login attempts`（登录限流，见上文）或 `too many failed verification attempts`（该账号 15 分钟内失败 5 次）。后者是按账号独立的 TOTP 限流，独立于 IP/全局登录限流，验证成功后清零；它自身也有 5 分钟 50 次失败的全局上限。
+- `500`：TOTP 密钥因 `TRICKLE_SECRET` 变更而无法解密时返回 `two-factor authentication is unavailable; use a recovery code or reset it offline`。此时一次性恢复码仍然可以登录，或使用 `trickle -reset-2fa <username>` 离线关闭双因素认证。
 
 ### `POST /api/auth/logout`
 
@@ -123,6 +149,86 @@ X-Trickle-Client: dashboard
 - 改密成功后会清除 `mustChangePassword`。
 - `400` 新密码短于 8 位。
 - `401` 当前密码错误。
+
+### 双因素认证管理
+
+双因素认证使用 TOTP（RFC 6238）和 10 个一次性恢复码。以下端点均需要管理员会话和 `X-Trickle-Client: dashboard`；`mustChangePassword` 为 `true` 时会被拒绝并返回 `403 password_change_required`。
+
+通用约定：
+
+- TOTP 密钥使用由 `TRICKLE_SECRET` 经 HMAC-SHA256 域分离派生的 AES-256-GCM 密钥加密存储，使用随机 nonce，密文编码为无填充标准 Base64 的 `nonce||ciphertext||tag`；密钥从不明文保存，也不会在接口中返回（`setup` 返回的明文密钥仅用于本次绑定）。
+- 恢复码共 10 个、一次性，服务端只保存 SHA-256 哈希，仅在启用或重新生成时一次性返回。输入时归一化忽略大小写、空格和连字符。
+- 设置流程分两步：`setup` 生成待确认密钥，`enable` 用该密钥的 TOTP 验证码确认后才会启用。待确认期间不会要求双因素登录；重复调用 `setup` 会替换未确认的密钥，旧密钥生成的验证码随即失效。
+- 启用、关闭或重新生成恢复码成功后，会撤销该账号的所有其他会话，并通过响应 `Set-Cookie` 为当前浏览器重新下发 `trickle_session`。
+- `setup` 的当前密码校验与 `enable`、`disable`、`recovery-codes` 的凭据校验共用按账号的限流：15 分钟内失败 5 次后返回 `429` 和 `Retry-After`（`too many failed verification attempts`）。成功验证后该账号的计数清零。该限流器与登录限流器实现相同，另带全局上限：5 分钟内 50 次失败会全局锁定验证 5 分钟。
+
+#### `GET /api/auth/2fa`
+
+返回当前账号状态：
+
+```json
+{"enabled":false,"pending":false,"recoveryCodesRemaining":0}
+```
+
+- `pending` 表示已调用 `setup` 但尚未 `enable`。
+- `recoveryCodesRemaining` 只在已启用时统计剩余未使用恢复码数量。
+
+#### `POST /api/auth/2fa/setup`
+
+```http
+POST /api/auth/2fa/setup
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"..."}
+```
+
+- `200`，返回 `{"secret","otpauthUri","qrCode"}`：`secret` 是用于手动输入的 Base32 TOTP 密钥，`otpauthUri` 可用于生成二维码，`qrCode` 是 `data:image/svg+xml;base64,...` 形式的二维码数据 URL。三者都只用于本次设置。
+- 已启用双因素认证时返回 `409`；重复调用会生成新密钥并覆盖尚未确认的待确认密钥。
+- `400` 缺少 `currentPassword`；`401` 当前密码错误；密码校验失败计入上述按账号限流，超限返回 `429`。
+
+#### `POST /api/auth/2fa/enable`
+
+```http
+POST /api/auth/2fa/enable
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"code":"123456"}
+```
+
+- 只接受待确认密钥生成的 6 位 TOTP 验证码。成功返回 `200 {"recoveryCodes":[...]}`，包含 10 个带连字符分组的恢复码；这是完整恢复码唯一一次显示的机会。
+- 启用时使用的 TOTP 步长会被记为已使用，不能再次用于登录。
+- 成功后会撤销该账号的其他会话，并为当前浏览器重发 Cookie。
+- `400` 验证码缺失，或尚未调用 `setup`（`two-factor authentication setup has not started`）；`401` 验证码错误；`409` 已启用；`429` 超过按账号限流；`500` TOTP 密钥无法解密（例如 `TRICKLE_SECRET` 已变更）。
+
+#### `POST /api/auth/2fa/disable`
+
+```http
+POST /api/auth/2fa/disable
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"..."}
+```
+
+- 请求体传 `currentPassword`、验证码（TOTP 或恢复码）`code`，或两者都传；至少提供一项。任一凭据有效即可关闭双因素认证。
+- 成功返回 `204`，删除 TOTP 密钥、全部恢复码和未使用的登录 challenge，撤销该账号的其他会话并重发当前浏览器 Cookie。
+- `400` 两项都缺失（`current password or verification code is required`）或双因素认证未启用；`401` 凭据无效；`429` 超过按账号限流；`500` 仅使用 TOTP 凭据且密钥无法解密。只提供 `currentPassword` 时不受 TOTP 密钥解密影响。
+
+#### `POST /api/auth/2fa/recovery-codes`
+
+```http
+POST /api/auth/2fa/recovery-codes
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"..."}
+```
+
+- 请求体与 `disable` 相同（`currentPassword` 和/或 `code`），至少提供一项；需要双因素认证已启用。
+- 成功返回 `200 {"recoveryCodes":[...]}`，包含 10 个新恢复码，旧恢复码立即全部失效；新恢复码仅此一次显示。同时撤销该账号的其他会话并重发当前浏览器 Cookie。
+- 错误状态与 `disable` 相同（`400`/`401`/`429`/`500`）。
 
 ## 2. 站点与实例设置
 
@@ -1208,14 +1314,19 @@ signature = "sha256=" + hex(HMAC-SHA256(secret, timestamp + "." + raw_body))
 
 ### 8.4 浏览器错误监控
 
-默认关闭。设置 `TRICKLE_ERRORS_ENABLED=true` 开启；保留期通过 `TRICKLE_ERROR_RETENTION_DAYS` 单独设置（默认 30，`0` 关闭错误清理）。关闭时 `type=error` 采集请求保持历史 no-op 响应，错误查询接口返回空结果/404。
+默认关闭。设置 `TRICKLE_ERRORS_ENABLED=true` 开启；保留期通过 `TRICKLE_ERROR_RETENTION_DAYS` 单独设置（默认 30，`0` 关闭错误清理）。关闭时 `type=error` 采集请求保持历史 no-op 响应，错误列表返回空结果（各数组为空，含 `environments: []`），详情和状态更新端点返回 `404`。
 
 开启后采集器接受 tracker 错误载荷（`type:"error"`），写入 `error_event`，按站点每分钟限流（默认 60 条），按 `eventId`（或派生键）对重试去重，并限制字段长度（name 100、message 500、stack 8000、page 500、release 100、environment 50，最多 20 个 tag）。服务端与 tracker 都会清理邮箱、JWT、Bearer 令牌、密钥类键值、URL 查询串与卡号样式数字。错误按指纹分组：优先使用显式 tracker 指纹，否则由 name/message/首帧堆栈/页面/release/environment 计算。
 
+每个 `(website_id, fingerprint)` 在 `error_issue` 表中最多有一行处置状态：`unresolved`（默认）、`resolved` 或 `ignored`。迁移会为已有 fingerprint 回填 `unresolved`；新事件只为新的 fingerprint 创建 `unresolved` 记录，不会改写已有 `resolved`/`ignored` 状态。状态只影响问题列表的筛选与展示，不停止采集，也不阻止新事件归入该问题；新发生的事件不会自动重开或改写状态。错误保留清理删除事件后，会一并移除已无任何事件引用的 `error_issue` 行，之后相同 fingerprint 再次出现时按新的 `unresolved` 问题处理。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/api/websites/{id}/errors` | 查询参数 `startAt`/`endAt`/`unit`，可选 `fingerprint`、`release`、`page`、`browser`、`search`、`limit`（1–100）、`offset`。返回总计、指纹分组、趋势序列及 release/page/browser 分布。 |
-| `GET` | `/api/websites/{id}/errors/{fingerprint}` | 返回分组、趋势与最多 50 条最近发生记录（含脱敏后堆栈与标签）。 |
+| `GET` | `/api/websites/{id}/errors` | 查询参数 `startAt`/`endAt`/`unit`，可选 `fingerprint`、`release`、`page`、`browser`、`environment`、`status`、`search`、`limit`（1–100）、`offset`，可自由组合。`status` 为 `unresolved`、`resolved` 或 `ignored`（区分大小写，非法值返回 `400`）。返回总计、指纹分组（`groups[].status` 为当前状态）、趋势序列，以及 `releases`/`pages`/`browsers`/`environments` 分布数组（每项 `{value,count,sessions}`）。 |
+| `GET` | `/api/websites/{id}/errors/{fingerprint}` | 返回分组（含当前 `status`）、趋势与最多 50 条最近发生记录（含 `sessionId`、脱敏后堆栈与标签）。 |
+| `PATCH` | `/api/websites/{id}/errors/{fingerprint}` | 设置问题处置状态。请求体 `{"status":"unresolved|resolved|ignored"}`；成功返回 `200 {"fingerprint","status","updatedAt"}`，`updatedAt` 为 Unix 毫秒。需要管理员会话，只读 API 令牌不可写。 |
+
+`PATCH` 请求体非法、`status` 缺失或不在允许值内（区分大小写）时返回 `400`；站点不存在或已软删除、错误监控关闭、fingerprint 没有任何错误事件、fingerprint 为空或超过 128 字节时返回 `404`。只读 API 令牌仍可读取上面的 `GET` 端点。
 
 ### 8.5 流量过滤规则
 

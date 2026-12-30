@@ -51,7 +51,7 @@ You can also remove the `ports` section and connect the proxy over a shared Dock
 
 ### Environment
 
-All variables are documented in [Configuration](configuration.md). The Compose example leaves `TRICKLE_ADMIN_PASSWORD` empty (which generates a random password and logs it once) and sets `TRICKLE_COOKIE_SECURE`; add any other setting under `environment:`. Edit the Compose file directly; it does not require an `.env` file.
+All variables are documented in [Configuration](configuration.md). The Compose example leaves `TRICKLE_ADMIN_PASSWORD` empty (which generates a random password and logs it once) and sets `TRICKLE_COOKIE_SECURE`; add any other setting under `environment:`. Edit the Compose file directly; it does not require an `.env` file. If you set `TRICKLE_SECRET` explicitly, keep the same value for backups and restores; otherwise accounts with two-factor authentication enabled can no longer sign in with TOTP codes. See [`TRICKLE_SECRET` and two-factor authentication](#trickle_secret-and-two-factor-authentication).
 
 ### Container hardening
 
@@ -65,7 +65,7 @@ Verify the effective configuration with `docker compose config`, start it with `
 
 ## Single-instance database lock
 
-Every serving instance takes an exclusive OS lock on `<database>.lock` next to the SQLite file (flock on Unix, `LockFileEx` on Windows). Starting a second server on the same database exits non-zero with `store: database is already in use by another Trickle instance: <path>.lock`. The OS releases the lock when the process exits (a leftover `.lock` file is harmless), so after stopping the first instance the next start succeeds. Short-lived maintenance commands (`-backup`, `-create-user`, `-create-website`, `-list-websites`, `-reset-password`, `-purge-website`, `-cleanup`, `-migrate-down`) skip the lock so they can run against a live data volume; only use them deliberately while a server is running.
+Every serving instance takes an exclusive OS lock on `<database>.lock` next to the SQLite file (flock on Unix, `LockFileEx` on Windows). Starting a second server on the same database exits non-zero with `store: database is already in use by another Trickle instance: <path>.lock`. The OS releases the lock when the process exits (a leftover `.lock` file is harmless), so after stopping the first instance the next start succeeds. Short-lived maintenance commands (`-backup`, `-create-user`, `-create-website`, `-list-websites`, `-reset-password`, `-reset-2fa`, `-purge-website`, `-cleanup`, `-migrate-down`) skip the lock so they can run against a live data volume; only use them deliberately while a server is running.
 
 ## Native binary
 
@@ -186,7 +186,7 @@ docker compose cp "trickle:/data/backups/$name" "backups/$name"
 ```
 
 - A successful run prints `backup written: <path> (<bytes>)`. The target must not exist: an existing file (or any I/O failure) exits non-zero, so scripts can detect it and a backup never overwrites the previous one. Use a fresh timestamped name each time.
-- The backup file is created with mode `0600`. Keep backups outside the Docker volume and copy them off the host. A backup contains password hashes and analytics data; protect it accordingly.
+- The backup file is created with mode `0600`. Keep backups outside the Docker volume and copy them off the host. A backup contains password hashes, two-factor ciphertext and analytics data; protect it accordingly.
 - The output is a normal SQLite database file with no dependency on the server's WAL or on this instance. You can open it by restoring it as described below.
 - `-backup` cannot be combined with `-create-website`, `-create-user`, or `-migrate-down`.
 
@@ -230,11 +230,28 @@ docker compose run --rm --user root --entrypoint sh trickle -c \
 docker compose start trickle
 ```
 
-Verify with `curl -fsS http://127.0.0.1:3000/readyz`, `trickle -check`, and by logging in. The backup command creates standalone SQLite files, so there is no WAL/SHM pair to copy with the backup; removing any stale `data.db-wal` / `data.db-shm` from the previous database is still required.
+Verify with `curl -fsS http://127.0.0.1:3000/readyz`, `trickle -check`, and by logging in (including a TOTP verification for any account with two-factor authentication enabled). The backup command creates standalone SQLite files, so there is no WAL/SHM pair to copy with the backup; removing any stale `data.db-wal` / `data.db-shm` from the previous database is still required.
 
 If you use a bind mount, replace the host file the same way after stopping the container (fix ownership for uid 10001 and remove stale WAL/SHM files next to it).
 
 To roll back a schema upgrade, restore the automatic pre-migration snapshot (`data.db.pre-migrate-<version>-<timestamp>.bak`) or a manual backup as `/data/data.db`, remove stale WAL/SHM files, and start the **older** image. The snapshot is named after the schema version that was current before the upgrade, so you can pick the right one from the directory listing.
+
+### `TRICKLE_SECRET` and two-factor authentication
+
+`TRICKLE_SECRET` not only signs dashboard sessions but also derives the encryption key for TOTP secrets, so back it up and restore it as a pair with the database:
+
+- When `TRICKLE_SECRET` is empty (the default), the generated secret lives in the database's `app_setting` table. A `trickle -backup` snapshot restored as the database brings back both the secret and the TOTP ciphertext, so enabled two-factor authentication keeps working without extra steps.
+- When `TRICKLE_SECRET` is set explicitly, it is not stored in the database. Restoring a backup requires the same `TRICKLE_SECRET` value that was in effect when the backup was taken. With a different value, old TOTP secrets cannot be decrypted: the account can still sign in with a one-time recovery code (recovery codes store only a SHA-256 hash and do not depend on the secret), but TOTP logins fail with `two-factor authentication is unavailable`. Switch back to the original secret, or sign in with a recovery code and disable and re-enroll 2FA, or reset the factor offline.
+- The offline reset command deletes the target user's TOTP secret, all recovery codes and pending login challenges, and revokes all of that user's dashboard sessions; the user can then sign in with a password and enroll two-factor authentication again:
+
+```bash
+# Works against a running service (it skips the instance lock).
+docker compose exec trickle trickle -db /data/data.db -reset-2fa admin
+# Native binary
+./bin/trickle -db /var/lib/trickle/data.db -reset-2fa admin
+```
+
+It prints `user_id=...`, `username=...`, `two_factor_reset=true` (or JSON with `-json`) and exits non-zero when the user does not exist. Keep the same `TRICKLE_SECRET` with your backups (or leave the variable empty from the start so the secret travels with the database) to avoid losing 2FA after a restore.
 
 ## Data retention and disk space
 
@@ -447,6 +464,8 @@ services:
 |---|---|
 | `permission denied` opening `/data/data.db` | Bind mount ownership; the process is uid 10001. |
 | Login succeeds but the session immediately expires | `TRICKLE_COOKIE_SECURE=true` while using plain HTTP, or a proxy that drops `Set-Cookie`. |
+| TOTP login fails with `two-factor authentication is unavailable` | `TRICKLE_SECRET` differs from the value in effect when 2FA was enabled (changed secret, or restored with the wrong environment). Restore the original secret, sign in with a recovery code and re-enroll 2FA, or run `trickle -reset-2fa <username>` offline; see [`TRICKLE_SECRET` and two-factor authentication](#trickle_secret-and-two-factor-authentication). |
+| Authenticator lost or recovery codes exhausted | Run `trickle -reset-2fa <username>` offline to disable 2FA for that account and revoke its sessions; then sign in with the password and enroll again. |
 | All visitors show the proxy IP | Proxy does not set `X-Forwarded-For`, or its address is not in `TRICKLE_TRUSTED_PROXIES`. See [Behind a reverse proxy](#behind-a-reverse-proxy). |
 | `website not found` in tracker requests | The site has no matching domain and no `data-website-id`. |
 | Dashboard says assets are not built | You built the Go binary without `web/dist`; run `make release`, or `make web-build` before `docker build`. |

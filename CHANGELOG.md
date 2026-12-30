@@ -4,6 +4,25 @@ All notable changes to Trickle are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Two-factor authentication for dashboard accounts: TOTP (RFC 6238, 6 digits, 30-second period, one step of clock skew) and 10 one-time recovery codes. Accounts can enroll with a QR code or manual secret, confirm enrollment, disable 2FA, and regenerate recovery codes through the `/api/auth/2fa` endpoints, and log in with a password plus a TOTP or recovery code at `POST /api/auth/login/2fa`. TOTP secrets are encrypted at rest with a key derived from `TRICKLE_SECRET`, TOTP steps cannot be replayed, and verification failures are throttled per account. Migration 14 adds `user_totp`, `user_recovery_code` and `auth_challenge`; enabling, disabling or regenerating recovery codes revokes the account's other sessions and refreshes the current browser's cookie.
+- Operator command `-reset-2fa <username>` (supports `-json`) disables two-factor authentication for one account by deleting its TOTP secret, recovery codes and pending login challenges, and revokes all of its sessions. It skips the instance lock and works against a running database, reporting `two_factor_reset=true`.
+- Error triage statuses for browser error monitoring. Migration 15 adds `error_issue` with per-website fingerprint statuses `unresolved`, `resolved` and `ignored`, backfilling existing fingerprints as `unresolved`. `PATCH /api/websites/{id}/errors/{fingerprint}` changes an issue status (administrator sessions only), and `GET /api/websites/{id}/errors` gains `environment` and `status` filters. Changing a status only affects filtering and display; collection continues, new occurrences never reopen or overwrite a resolved or ignored issue, and error retention cleanup removes issue rows that no longer have events.
+- Optional client session salt through `TRICKLE_ENABLE_CLIENT_SALT` (off by default). When enabled, the tracker's validated `salt` payload is mixed with the server salt for session derivation; when off it is ignored and session IDs stay unchanged. Raw salts are never stored, logged or returned, and server-side salt rotation and website isolation are unchanged. The tracking guide now documents the tracker's `data-distinct-id`, `data-salt`, `data-salt-rotation`, `data-release` and `data-environment` options, `window.umamiConfig`, and the privacy boundaries.
+- UTM report page (`#/websites/:id/utm`) with five tabs for `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term`, showing pageviews and visitors with search, pagination and empty states. Clicking a row applies or removes its filter; the page shares the date range, website timezone, segments and filter chips with the overview and links back to it with filters preserved. It reuses the existing `metrics` API and cache.
+
+### Changed
+
+- `POST /api/auth/login` now returns `200 {"twoFactorRequired":true,"challenge":...}` without a session cookie for accounts with two-factor authentication enabled; clients must finish the login at `POST /api/auth/login/2fa`. Accounts without 2FA keep the `204` cookie response. Failed second-factor verifications count toward the existing per-IP and global login limiter, and a separate per-account limiter caps failures at 5 per 15 minutes.
+- `GET /api/websites/{id}/errors` now returns an `environments` breakdown and each group's current `status`; error detail occurrences include `sessionId`, which the Errors dashboard uses to jump to the corresponding session. The dashboard exposes the new filters and issue status actions.
+- Changing `TRICKLE_SECRET` now also makes stored TOTP secrets undecryptable, so TOTP logins for accounts with 2FA enabled return `500` asking for a recovery code or an offline reset. Recovery codes keep working because they are stored as SHA-256 hashes, and `-reset-2fa <username>` is the offline unlock. Backups and restores must keep the same `TRICKLE_SECRET` (or rely on the auto-generated secret stored in the database) or 2FA stops working; the configuration and deployment guides document this.
+
+### Fixed
+
+- Dashboard pagination controls wrap on narrow viewports, so the English Sessions and Events pages no longer overflow horizontally on phones.
+- Error retention cleanup removes `error_issue` status rows whose fingerprint has no remaining events, so a later recurrence starts as a new `unresolved` issue.
+
 ## [0.1.5] - 2026-12-27
 
 ### Added

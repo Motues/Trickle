@@ -10,7 +10,7 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 |---|---|---|
 | `TRICKLE_ADDR` | `:3000` | HTTP 监听地址。`127.0.0.1:3000` 表示只监听本机。 |
 | `TRICKLE_DB` | `data.db` | SQLite 数据库文件；父目录不存在时会自动创建。 |
-| `TRICKLE_SECRET` | 自动生成并保存到数据库 | 用于会话 Cookie、会话 ID 和缓存令牌的 HMAC 密钥。 |
+| `TRICKLE_SECRET` | 自动生成并保存到数据库 | 用于会话 Cookie、会话 ID 和缓存令牌的 HMAC 密钥，并作为双因素认证 TOTP 密钥加密密钥的派生根。 |
 | `TRICKLE_ADMIN_PASSWORD` | 空 | 只在数据库没有用户时使用；为空时生成随机密码并打印一次。 |
 | `TRICKLE_COOKIE_SECURE` | `false` | 给会话 Cookie 加 `Secure`；HTTPS 部署应设为 `true`。 |
 | `TRICKLE_SESSION_TTL` | `720h` | 仪表盘会话有效期（Go duration）。必须为正数，最长 `2160h`（90 天）；只影响之后的新登录。 |
@@ -18,6 +18,7 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_DB_READ_CACHE_MIB` | `4` | 每个只读连接的 SQLite 页缓存，单位 MiB（`1`–`4096`）。 |
 | `TRICKLE_DB_READ_CONNS` | `4` | 只读连接池大小（`1`–`64`）。 |
 | `TRICKLE_SALT_ROTATION` | `month` | 访客身份轮换周期：`month`、`day` 或 `none`。 |
+| `TRICKLE_ENABLE_CLIENT_SALT` | `false` | 开启后把 tracker 载荷中校验过的客户端 salt 混入会话 ID 的 HMAC；关闭时完全忽略，旧会话 ID 保持不变。 |
 | `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | 反向代理传递真实客户端 IP 的请求头。 |
 | `TRICKLE_TRUSTED_PROXIES` | 环回 + 私有网段 | 允许提供客户端 IP 头的 CIDR，逗号分隔。 |
 | `TRICKLE_DISABLE_BOT_CHECK` | `false` | 关闭基于 User-Agent 的机器人过滤。 |
@@ -42,7 +43,7 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 | `TRICKLE_RETENTION_INTERVAL` | `1h` | 清理任务的运行间隔，也是启动后首次运行前的等待时间。 |
 | `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | 自启动或上次 `VACUUM` 以来累计删除多少行后执行一次回收空间的 `VACUUM`；`0` 关闭自动 `VACUUM`。 |
 | `TRICKLE_ERRORS_ENABLED` | `false` | 是否存储 tracker 通过 `data-errors` 发送的浏览器异常。默认关闭；关闭时错误请求返回 no-op 响应。 |
-| `TRICKLE_ERROR_RETENTION_DAYS` | `30` | 删除超过该天数的浏览器错误记录；独立于 `TRICKLE_RETENTION_DAYS`，`0` 关闭错误清理。只有 `TRICKLE_ERRORS_ENABLED=true` 时才执行错误清理。 |
+| `TRICKLE_ERROR_RETENTION_DAYS` | `30` | 删除超过该天数的浏览器错误记录；独立于 `TRICKLE_RETENTION_DAYS`，`0` 关闭错误清理。只有 `TRICKLE_ERRORS_ENABLED=true` 时才执行错误清理，清理时会同时删除已无任何事件引用的 `error_issue` 状态行。 |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`、`info`、`warn` 或 `error`。 |
 | `TRICKLE_LOG_FORMAT` | `text` | 日志格式：`text`（`key=value`）或 `json`（每行一个 JSON 对象）。 |
 | `TRICKLE_METRICS_TOKEN` | 空 | `/metrics` 的 Bearer token；为空时 `/metrics` 仅允许已登录的管理员会话访问。 |
@@ -51,9 +52,15 @@ Trickle 通过环境变量配置。两个命令行参数（`-db`、`-addr`）可
 
 ### `TRICKLE_SECRET`
 
-为空时，Trickle 会在首次启动生成 32 字节随机密钥，并保存到 `app_setting` 表。保持密钥稳定，会话和访客身份才能在重启后延续。
+为空时，Trickle 会在首次启动生成 32 字节随机密钥，并保存到 `app_setting` 表。保持密钥稳定，会话、访客身份和双因素认证才能在重启后延续。
 
 显式设置 `TRICKLE_SECRET` 会覆盖数据库中的值，且长度必须至少 32 字节：该密钥用于签名仪表盘会话，过短或可猜测的值会让攻击者伪造管理员 Cookie，因此 Trickle 会拒绝启动而不是静默接受。更换有效密钥会使现有仪表盘会话失效，并改变访客/会话 ID 的派生方式，已有访客可能被重新计数。单实例部署通常留空即可。
+
+双因素认证的 TOTP 密钥也依赖这个 secret：TOTP 密钥使用由 `TRICKLE_SECRET` 经 HMAC-SHA256 域分离派生的 AES-256-GCM 密钥加密存储。更换 `TRICKLE_SECRET` 后，旧 TOTP 密钥将无法解密：
+
+- 已启用 2FA 的账号用 TOTP 验证码登录时会得到 `500`，并提示改用恢复码或离线重置。恢复码只保存 SHA-256 哈希，不依赖 secret，仍然可以登录。
+- 用恢复码登录后可以关闭再重新启用 2FA；也可以直接运行 `trickle -reset-2fa <username>` 离线删除旧 TOTP 密钥、恢复码和未完成 challenge，并撤销该用户全部会话，之后只需密码登录即可重新设置。
+- 默认留空时，自动生成的 secret 保存在数据库的 `app_setting` 中，备份和恢复数据库会一并保留它。显式配置 `TRICKLE_SECRET` 时，请在所有实例和备份恢复流程中保持同一个值，详见[部署文档的备份与恢复](deployment.md#备份与恢复)。
 
 ### `TRICKLE_SESSION_TTL`
 
@@ -112,6 +119,18 @@ curl -fsS -H "Authorization: Bearer $TRICKLE_METRICS_TOKEN" http://127.0.0.1:300
 - `month`（默认）：每个 UTC 月更换一次。
 - `day`：每个 UTC 日更换一次；更注重隐私，但跨月的访客数会变得不连续。
 - `none`：使用固定盐值，访客历史保持连续。
+
+以上服务端盐始终参与派生；可选的客户端 salt（`TRICKLE_ENABLE_CLIENT_SALT`）会在此基础上叠加，见下节和[埋点](tracking.md#客户端会话盐client-salt)。
+
+### `TRICKLE_ENABLE_CLIENT_SALT`
+
+默认关闭（`false`）。开启后，tracker 载荷里的客户端 salt（`data-salt` 或 `data-salt-rotation` 生成的值，对应载荷字段 `salt`）会在校验后与服务端盐一起参与会话 ID 的 HMAC；关闭时该字段被完全忽略，会话 ID 与旧版本逐字节一致。
+
+- 服务端先去掉首尾空白，只接受 ASCII 字母、数字以及 `.`、`_`、`:`、`-`，并将有效值截断到最多 64 字节。空值或包含其他字符的 salt 会整体忽略，不报错也不丢弃事件，退回只使用服务端盐的旧算法。
+- 客户端 salt 与服务端 `TRICKLE_SALT_ROTATION` 轮换叠加：任一变化都会产生新会话。站点之间仍按站点 ID 隔离，缓存 token 绑定派生出的会话，因此 salt 变化后旧 token 自然失效。
+- 原始 salt 不写入数据库、不写入日志，也不出现在任何 API 响应中；它只作为 HMAC 输入参与派生会话 ID。
+- tracker 侧通过 `data-salt` 使用固定 salt，或通过 `data-salt-rotation` 按 UTC 小时/日/周/月自动轮换（`data-salt` 优先）。字段和示例见[埋点](tracking.md#客户端会话盐client-salt)。
+- 客户端 salt 不是身份认证，不能防止伪造请求：任何人都可以直接向公开采集端点发送任意 `salt`。不要把敏感信息放进 salt。
 
 ### `TRICKLE_TRUSTED_PROXIES`
 
@@ -251,6 +270,7 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 | `-backup <path>` | 将数据库一致快照写入 `<path>` 后退出；目标不能已存在。 |
 | `-list-websites` | 列出在线与回收站站点，含 ID、域名、事件/会话计数与状态；支持 `-json`。 |
 | `-reset-password <user>` | 重置用户密码（省略 `-user-password` 时随机生成）并撤销其会话后退出；支持 `-json`。 |
+| `-reset-2fa <user>` | 关闭该用户的全部双因素认证（删除 TOTP 密钥、恢复码与待验证 challenge）并撤销其全部会话后退出；支持 `-json`。 |
 | `-purge-website <id>` | 彻底删除回收站站点及其数据（需要 `-yes`）；支持 `-json`。 |
 | `-cleanup` | 按 `TRICKLE_RETENTION_DAYS` 执行一次保留期清理后退出；支持 `-json`。 |
 | `-import <path>` | 导入 Umami 或 Plausible 的事件级导出文件后退出；支持 `-json`。详见[从 Umami/Plausible 迁移](migrate-from-umami.md)。 |
@@ -260,7 +280,7 @@ DB-IP Lite 采用 CC BY 4.0 许可，署名记录在随容器和发布包分发�
 | `-import-restart` | 忽略已保存的导入检查点并从文件开头扫描；去重仍会阻止重复事件。 |
 | `-verify <path>` | 以只读方式校验已有数据库文件的完整性与 schema；支持 `-json`。 |
 | `-yes` | 确认 `-purge-website` 等破坏性运维命令。 |
-| `-json` | 为 `-list-websites`、`-reset-password`、`-purge-website`、`-cleanup`、`-import`、`-verify` 输出 JSON。 |
+| `-json` | 为 `-list-websites`、`-reset-password`、`-reset-2fa`、`-purge-website`、`-cleanup`、`-import`、`-verify` 输出 JSON。 |
 | `-migrate-down` | 回滚**全部**迁移后退出。破坏性操作。 |
 
 示例：
@@ -285,6 +305,7 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 ./bin/trickle -db /var/lib/trickle/data.db -list-websites
 ./bin/trickle -db /var/lib/trickle/data.db -list-websites -json
 ./bin/trickle -db /var/lib/trickle/data.db -reset-password admin
+./bin/trickle -db /var/lib/trickle/data.db -reset-2fa admin
 ./bin/trickle -db /var/lib/trickle/data.db -purge-website <id> -yes
 TRICKLE_RETENTION_DAYS=90 ./bin/trickle -db /var/lib/trickle/data.db -cleanup -json
 ./bin/trickle -verify /var/backups/trickle/data-latest.db
@@ -298,11 +319,15 @@ TRICKLE_RETENTION_DAYS=90 ./bin/trickle -db /var/lib/trickle/data.db -cleanup -j
 ./bin/trickle -db /var/lib/trickle/data.db -import umami-export.json
 ```
 
-动作参数 `-backup`、`-create-website`、`-create-user`、`-list-websites`、`-reset-password`、`-purge-website`、`-cleanup`、`-import`、`-verify`、`-migrate-down` 与 `-check` 互斥：每个参数只执行一个动作并退出。`-backup` 打开数据库时不会执行迁移，因此可安全用于运行中的实例，并保持与运行进程当前一致的表结构。备份目标必须不存在；目标已存在时命令会以非零状态退出，不会覆盖。成功时打印 `backup written: <path> (<bytes>)`。
+动作参数 `-backup`、`-create-website`、`-create-user`、`-list-websites`、`-reset-password`、`-reset-2fa`、`-purge-website`、`-cleanup`、`-import`、`-verify`、`-migrate-down` 与 `-check` 互斥：每个参数只执行一个动作并退出。`-backup` 打开数据库时不会执行迁移，因此可安全用于运行中的实例，并保持与运行进程当前一致的表结构。备份目标必须不存在；目标已存在时命令会以非零状态退出，不会覆盖。成功时打印 `backup written: <path> (<bytes>)`。
 
 `-migrate-down` 会删除表结构。执行前务必先备份，且没有自动回滚。
 
-`-reset-password` 会撤销该用户的所有现有仪表盘会话。随机生成的密码只打印一次，并把 `mustChangePassword` 设为 true，下次登录必须改密。`-purge-website` 只接受回收站中的站点，未带 `-yes` 会拒绝执行；删除后执行 `VACUUM` 释放磁盘空间。`-cleanup` 是一次性保留期清理（正常服务自带后台调度）。`-verify` 不会以读写方式打开数据库，文件缺失、损坏或没有 Trickle schema 时以非零状态退出。
+`-reset-password` 会撤销该用户的所有现有仪表盘会话。随机生成的密码只打印一次，并把 `mustChangePassword` 设为 true，下次登录必须改密。
+
+`-reset-2fa` 是丢失验证器或更换 `TRICKLE_SECRET` 后的离线解锁方式：删除目标用户的 TOTP 密钥、全部恢复码和未使用的登录 challenge，并撤销该用户全部仪表盘会话；之后用户只需密码即可登录并重新设置 2FA。用户不存在时以非零状态退出。输出文本为 `user_id=...`、`username=...`、`two_factor_reset=true`，带 `-json` 时为 `{"userId":...,"username":...,"twoFactorReset":true}`。该命令会跳过实例锁，可在服务运行时对数据库执行。
+
+`-purge-website` 只接受回收站中的站点，未带 `-yes` 会拒绝执行；删除后执行 `VACUUM` 释放磁盘空间。`-cleanup` 是一次性保留期清理（正常服务自带后台调度）。`-verify` 不会以读写方式打开数据库，文件缺失、损坏或没有 Trickle schema 时以非零状态退出。
 
 `-check` 每项检查输出一行，以 `OK`、`WARN`、`FAIL`、`SKIP` 或 `INFO` 开头；存在关键失败时以非零状态退出。数据库以只读方式打开，不会创建、迁移或修改数据库。数据库文件不存在只记为警告（首次启动会创建并迁移）；未内嵌仪表盘和可选的 GeoIP 数据库不可用也是警告。配置非法、`TRICKLE_SECRET` 过短、数据库不可读或损坏、以及数据库 schema 比当前二进制更新属于失败。
 
@@ -322,6 +347,7 @@ TRICKLE_RETENTION_DAYS=90 ./bin/trickle -db /var/lib/trickle/data.db -cleanup -j
 - SQLite 中的时间戳统一为 UTC Unix 秒；仪表盘按站点配置的 IANA 时区展示。“今日”“本月”等预设、自定义日期选择器、图表分桶与导出范围文案都按站点时区计算，不受浏览器时区影响。例外是 `share_link.expires_at`，为匹配分享 API 契约而以 Unix 毫秒保存。
 - 删除站点是软删除：它会立即从仪表盘和 API 消失，但数据库中的行仍然保留。软删除站点本身不会自动删除；它的事件和会话与其他数据一样按保留策略过期。
 - 自动数据保留默认关闭。设置 `TRICKLE_RETENTION_DAYS=N` 后，清理任务删除超过 N 天的事件（`created_at < now - N*24h`），再删除超过同一截止时间且不再被任何事件引用的会话。删除按小批次执行（默认每批 2000 行），批次之间短暂停顿，让写入队列在唯一的写连接上仍能获得执行机会。任务在启动后很快运行一次，之后每 `TRICKLE_RETENTION_INTERVAL`（默认 `1h`）运行一次。状态查询与暂停/恢复位于 **系统设置 → 数据保留与存储** 和 API；暂停标志保存在 `app_setting` 中，重启后仍然有效。暂停时不会开始新的清理，进行中的清理会在当前批次后停止。清理不会修改站点记录或备份文件。
+- 浏览器错误保留期独立运行（仅当 `TRICKLE_ERRORS_ENABLED=true` 且 `TRICKLE_ERROR_RETENTION_DAYS>0`）：删除超过保留期的 `error_event` 后，会一并删除已无任何事件引用的 `error_issue` 状态行；仍保留事件的 fingerprint 保持原状态。关闭错误监控不会删除已有数据。
 - 磁盘回收：SQLite 删除行后不会自动把空闲页还给操作系统。当自启动或上次 `VACUUM` 以来的累计删除行数达到 `TRICKLE_RETENTION_VACUUM_THRESHOLD`（默认 `50000`）时，本次清理结束时会执行 `VACUUM` 并做截断 WAL 的 checkpoint，从而缩小数据库文件。`VACUUM` 期间会占用唯一的写连接（采集写入会等待，很大的数据库可能耗时数秒），因此刻意采用阈值触发，而不是每次清理都执行。将阈值设为 `0` 可关闭自动 `VACUUM`，需要时自己在维护窗口执行。`VACUUM` 不会影响备份文件。
 - 当前版本没有内置的定时备份调度。请用 cron 或 systemd timer 定期调用 `trickle -backup <path>` 并使用带时间戳的新目标，然后把备份复制到其他机器。参见[部署文档](deployment.md#备份与恢复)。
 - 仪表盘会话保存在 `auth_session` 表。过期的行会在下一次登录或退出登录时删除；已撤销的行保留到原本的过期时间。没有后台清理任务。

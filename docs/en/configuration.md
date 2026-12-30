@@ -10,7 +10,7 @@ Trickle is configured with environment variables. Two command-line flags (`-db` 
 |---|---|---|
 | `TRICKLE_ADDR` | `:3000` | HTTP listen address. Use `127.0.0.1:3000` to bind only loopback. |
 | `TRICKLE_DB` | `data.db` | SQLite database file. The parent directory is created if needed. |
-| `TRICKLE_SECRET` | generated and stored in the database | HMAC key used for session cookies, session IDs, and cache tokens. |
+| `TRICKLE_SECRET` | generated and stored in the database | HMAC key used for session cookies, session IDs, and cache tokens, and the root for the derived two-factor TOTP encryption key. |
 | `TRICKLE_ADMIN_PASSWORD` | empty | Password used only when the database has no users. Empty means generate a random password and log it once. |
 | `TRICKLE_COOKIE_SECURE` | `false` | Adds `Secure` to the session cookie. Set to `true` behind HTTPS. |
 | `TRICKLE_SESSION_TTL` | `720h` | Dashboard session lifetime as a Go duration. Positive, at most `2160h` (90 days). Applies to new logins. |
@@ -18,6 +18,7 @@ Trickle is configured with environment variables. Two command-line flags (`-db` 
 | `TRICKLE_DB_READ_CACHE_MIB` | `4` | SQLite page cache of each read-only connection, in MiB (`1`–`4096`). |
 | `TRICKLE_DB_READ_CONNS` | `4` | Read-only connection pool size (`1`–`64`). |
 | `TRICKLE_SALT_ROTATION` | `month` | Visitor identity rotation: `month`, `day`, or `none`. |
+| `TRICKLE_ENABLE_CLIENT_SALT` | `false` | Mix the validated client salt from tracker payloads into the session ID HMAC; off ignores it and keeps existing session IDs unchanged. |
 | `TRICKLE_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header carrying the client IP behind a reverse proxy. |
 | `TRICKLE_TRUSTED_PROXIES` | loopback and private CIDRs | Comma-separated CIDRs allowed to supply the client IP header. |
 | `TRICKLE_DISABLE_BOT_CHECK` | `false` | Disable user-agent bot filtering. |
@@ -42,7 +43,7 @@ Trickle is configured with environment variables. Two command-line flags (`-db` 
 | `TRICKLE_RETENTION_INTERVAL` | `1h` | How often cleanup runs, and how long after startup the first run happens. |
 | `TRICKLE_RETENTION_VACUUM_THRESHOLD` | `50000` | Deleted rows since startup or the last `VACUUM` that trigger a space-reclaiming `VACUUM`. `0` disables automatic `VACUUM`. |
 | `TRICKLE_ERRORS_ENABLED` | `false` | Store browser exception reports sent by the tracker with `data-errors`. Disabled by default; when off, error requests return a no-op response. |
-| `TRICKLE_ERROR_RETENTION_DAYS` | `30` | Delete stored browser errors older than this many days. Independent of `TRICKLE_RETENTION_DAYS`; `0` disables error cleanup. Error cleanup only runs while `TRICKLE_ERRORS_ENABLED=true`. |
+| `TRICKLE_ERROR_RETENTION_DAYS` | `30` | Delete stored browser errors older than this many days. Independent of `TRICKLE_RETENTION_DAYS`; `0` disables error cleanup. Error cleanup only runs while `TRICKLE_ERRORS_ENABLED=true`, and it also removes `error_issue` status rows that no longer have any events. |
 | `TRICKLE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `TRICKLE_LOG_FORMAT` | `text` | `text` (`key=value`) or `json` (one JSON object per line). |
 | `TRICKLE_METRICS_TOKEN` | empty | Bearer token for `/metrics`. When empty, `/metrics` requires an authenticated administrator session. |
@@ -51,9 +52,15 @@ Booleans accept the usual Go/strconv forms: `true`, `false`, `1`, `0`, `t`, `f`.
 
 ### `TRICKLE_SECRET`
 
-When empty, Trickle generates a 32-byte random secret on first start and stores it in the `app_setting` table. Keeping it stable means sessions and visitor identity survive restarts.
+When empty, Trickle generates a 32-byte random secret on first start and stores it in the `app_setting` table. Keeping it stable means sessions, visitor identity and two-factor authentication survive restarts.
 
 If you set `TRICKLE_SECRET` explicitly, it overrides the stored value. It must be at least 32 bytes: the secret signs dashboard sessions, so a short or guessable value would let anyone forge an administrator cookie, and Trickle refuses to start instead of silently accepting one. Changing the effective secret invalidates existing dashboard sessions and changes how visitor and session IDs are derived, so existing visitors may be counted again. For a normal single-instance deployment, leaving it empty is the simplest safe choice.
+
+Two-factor TOTP secrets also depend on this secret: each TOTP secret is encrypted at rest with AES-256-GCM under a key derived from `TRICKLE_SECRET` through domain-separated HMAC-SHA256. After `TRICKLE_SECRET` changes, old TOTP secrets can no longer be decrypted:
+
+- A login using a TOTP code for an account with 2FA enabled returns `500` and tells the user to use a recovery code or reset offline. Recovery codes store only a SHA-256 hash and do not depend on the secret, so they still work for login.
+- After signing in with a recovery code, the user can disable and re-enable 2FA. Alternatively, run `trickle -reset-2fa <username>` offline to delete the old TOTP secret, recovery codes and pending challenges and revoke all of that user's sessions; password login then works and 2FA can be enrolled again.
+- When the variable is left empty, the generated secret lives in the database's `app_setting` table, so backing up and restoring the database preserves it. When `TRICKLE_SECRET` is set explicitly, keep the same value across every instance and backup/restore workflow; see [Backup and restore](deployment.md#backup-and-restore) in the deployment guide.
 
 ### `TRICKLE_SESSION_TTL`
 
@@ -112,6 +119,18 @@ The salt is part of the derived visitor/session identity:
 - `month` (default): a new salt each UTC month.
 - `day`: a new salt each UTC day; useful for privacy-sensitive sites but makes month-long unique-visitor counts less meaningful.
 - `none`: one stable salt, so visitor history is continuous.
+
+The server salt above always takes part in derivation; the optional client salt (`TRICKLE_ENABLE_CLIENT_SALT`) is layered on top, as described below and in [Tracking](tracking.md#client-session-salt).
+
+### `TRICKLE_ENABLE_CLIENT_SALT`
+
+Off by default (`false`). When enabled, the client salt in the tracker payload (the value from `data-salt` or generated by `data-salt-rotation`, sent as the payload `salt` field) is validated and mixed with the server salt in the session ID HMAC. When disabled, the field is ignored completely and session IDs remain byte-for-byte identical to earlier versions.
+
+- The server trims surrounding whitespace, accepts only ASCII letters, digits and `.`, `_`, `:` and `-`, and truncates valid values to at most 64 bytes. An empty or otherwise invalid salt is ignored as a whole without an error or a dropped event, falling back to the server-salt-only algorithm.
+- The client salt stacks with the server-side `TRICKLE_SALT_ROTATION`: a change in either produces a new session. Websites stay isolated by website ID, and cache tokens are bound to the derived session, so old tokens stop matching when the salt changes.
+- The raw salt is never written to the database or logs and never appears in an API response; it only enters the session ID derivation as HMAC input.
+- The tracker uses a fixed salt via `data-salt` or rotates one from UTC time via `data-salt-rotation` (hourly, daily, weekly or monthly; `data-salt` wins). See [Tracking](tracking.md#client-session-salt) for fields and examples.
+- A client salt is not authentication and does not prevent forged requests: anyone can post any `salt` directly to the public collection endpoints. Do not put sensitive data in a salt.
 
 ### `TRICKLE_TRUSTED_PROXIES`
 
@@ -251,6 +270,7 @@ The defaults (120/min, burst 60, 512 concurrent) leave normal browsing untouched
 | `-backup <path>` | Write a consistent snapshot of the database to `<path>` and exit; the target must not exist. |
 | `-list-websites` | List live and soft-deleted websites with ID, domain, event/session counts and state. Supports `-json`. |
 | `-reset-password <user>` | Replace a user's password (generated when `-user-password` is omitted), revoke their sessions, and exit. Supports `-json`. |
+| `-reset-2fa <user>` | Disable all two-factor authentication for this user (delete the TOTP secret, recovery codes and pending challenges), revoke all their sessions, and exit. Supports `-json`. |
 | `-purge-website <id>` | Permanently delete a soft-deleted website and its data (requires `-yes`). Supports `-json`. |
 | `-cleanup` | Run one retention cleanup pass using `TRICKLE_RETENTION_DAYS` and exit. Supports `-json`. |
 | `-import <path>` | Import an Umami or Plausible event-level export file and exit. Supports `-json`. See [Migrating historical data](migrate-from-umami.md). |
@@ -260,7 +280,7 @@ The defaults (120/min, burst 60, 512 concurrent) leave normal browsing untouched
 | `-import-restart` | Ignore a saved import checkpoint and scan the file from the start; dedup still prevents duplicate events. |
 | `-verify <path>` | Check an existing database file's integrity and schema without modifying it. Supports `-json`. |
 | `-yes` | Confirm destructive operator commands such as `-purge-website`. |
-| `-json` | Emit machine-readable JSON for `-list-websites`, `-reset-password`, `-purge-website`, `-cleanup`, `-import` and `-verify`. |
+| `-json` | Emit machine-readable JSON for `-list-websites`, `-reset-password`, `-reset-2fa`, `-purge-website`, `-cleanup`, `-import` and `-verify`. |
 | `-migrate-down` | Roll back **all** migrations and exit. Destructive. |
 
 Examples:
@@ -285,6 +305,7 @@ docker compose exec trickle trickle -backup "/data/backups/data-$(date +%F-%H%M%
 ./bin/trickle -db /var/lib/trickle/data.db -list-websites
 ./bin/trickle -db /var/lib/trickle/data.db -list-websites -json
 ./bin/trickle -db /var/lib/trickle/data.db -reset-password admin
+./bin/trickle -db /var/lib/trickle/data.db -reset-2fa admin
 ./bin/trickle -db /var/lib/trickle/data.db -purge-website <id> -yes
 TRICKLE_RETENTION_DAYS=90 ./bin/trickle -db /var/lib/trickle/data.db -cleanup -json
 ./bin/trickle -verify /var/backups/trickle/data-latest.db
@@ -298,11 +319,15 @@ Historical data can be imported offline from Umami or Plausible event exports; s
 ./bin/trickle -db /var/lib/trickle/data.db -import umami-export.json
 ```
 
-The action flags `-backup`, `-create-website`, `-create-user`, `-list-websites`, `-reset-password`, `-purge-website`, `-cleanup`, `-import`, `-verify`, `-migrate-down` and `-check` are mutually exclusive: each performs one action and exits. `-backup` opens the database without migrating, so it is safe against a live server and captures the schema the running process uses. The backup target must not exist; the command exits non-zero instead of overwriting it. A successful run prints `backup written: <path> (<bytes>)`.
+The action flags `-backup`, `-create-website`, `-create-user`, `-list-websites`, `-reset-password`, `-reset-2fa`, `-purge-website`, `-cleanup`, `-import`, `-verify`, `-migrate-down` and `-check` are mutually exclusive: each performs one action and exits. `-backup` opens the database without migrating, so it is safe against a live server and captures the schema the running process uses. The backup target must not exist; the command exits non-zero instead of overwriting it. A successful run prints `backup written: <path> (<bytes>)`.
 
 `-migrate-down` drops the schema. Back up the database first; there is no undo.
 
-`-reset-password` revokes all existing dashboard sessions for that user. When the password is generated it is printed once and sets `mustChangePassword=true` so the next login must change it. `-purge-website` only accepts websites in the recycle bin and refuses to run without `-yes`; after deleting rows it runs `VACUUM` to release disk space. `-cleanup` is a one-shot retention run (the normal server has its own background scheduler). `-verify` never opens the database read-write and exits non-zero if the file is missing, corrupt or has no Trickle schema.
+`-reset-password` revokes all existing dashboard sessions for that user. When the password is generated it is printed once and sets `mustChangePassword=true` so the next login must change it.
+
+`-reset-2fa` is the offline unlock for a lost authenticator or a changed `TRICKLE_SECRET`: it deletes the target user's TOTP secret, every recovery code and unused login challenge, and revokes all of that user's dashboard sessions, so the user can sign in with just the password and enroll 2FA again. It exits non-zero when the user does not exist. The text output is `user_id=...`, `username=...`, `two_factor_reset=true`; with `-json` the payload is `{"userId":...,"username":...,"twoFactorReset":true}`. The command skips the instance lock and works against a live database.
+
+`-purge-website` only accepts websites in the recycle bin and refuses to run without `-yes`; after deleting rows it runs `VACUUM` to release disk space. `-cleanup` is a one-shot retention run (the normal server has its own background scheduler). `-verify` never opens the database read-write and exits non-zero if the file is missing, corrupt or has no Trickle schema.
 
 `-check` prints one line per check with an `OK`, `WARN`, `FAIL`, `SKIP` or `INFO` tag and exits non-zero when a critical check fails. It opens the database read-only and never creates, migrates or modifies it. A missing database file is a warning (it will be created and migrated on first start); a missing embedded dashboard and an unusable optional GeoIP database are also warnings. Invalid configuration, a short `TRICKLE_SECRET`, an unreadable or corrupt database, and a schema newer than the binary are failures.
 
@@ -322,6 +347,7 @@ The action flags `-backup`, `-create-website`, `-create-user`, `-list-websites`,
 - Timestamps are UTC Unix seconds in SQLite; the dashboard displays them in the website's IANA timezone. Range presets such as Today/This month, the custom date picker, chart buckets, and export range labels all use that timezone instead of the browser's timezone. The exception is `share_link.expires_at`, which is stored in Unix milliseconds to match the share API contract.
 - Deleting a website is a soft delete: it disappears from the dashboard and API, but its rows remain in the database. Soft-deleted website rows are not purged automatically; their events and sessions age out under the same retention setting as every other row.
 - Automatic retention is off by default. With `TRICKLE_RETENTION_DAYS=N`, the cleanup job deletes events older than N days (`created_at < now - N*24h`), then sessions older than the same cutoff that are no longer referenced by a remaining event. Rows are removed in short batches (2000 by default) with a pause between batches so ingestion keeps getting turns on the single write connection. It runs once shortly after startup and then every `TRICKLE_RETENTION_INTERVAL` (default `1h`). Status, pause, and resume are available under **System settings → Data retention and storage** and through the API; the pause flag is stored in `app_setting` and survives restarts. A paused job starts no new run, and an in-flight run stops after its current batch. Cleanup never touches websites or backups.
+- Browser error retention runs independently (only while `TRICKLE_ERRORS_ENABLED=true` and `TRICKLE_ERROR_RETENTION_DAYS>0`): after deleting expired `error_event` rows it also removes `error_issue` status rows that no longer have any events; fingerprints with remaining events keep their status. Disabling error monitoring does not delete existing data.
 - Disk reclamation: SQLite keeps freed pages in the database file. When the cumulative number of deleted rows since startup or the last `VACUUM` reaches `TRICKLE_RETENTION_VACUUM_THRESHOLD` (default `50000`), the cleanup ends with `VACUUM` plus a WAL-truncating checkpoint so the file shrinks. `VACUUM` blocks the single write connection for its duration (ingest waits and very large databases can take seconds), so it is deliberately threshold-based and never runs after every cleanup. Set the threshold to `0` to disable automatic `VACUUM` and run it yourself during a maintenance window if you prefer. Backups are not affected by `VACUUM`.
 - There is no built-in scheduler for backups in this release. Run `trickle -backup <path>` from cron or a systemd timer with a fresh timestamped target, and copy the files off the host. See [Deployment](deployment.md#backup-and-restore).
 - Dashboard sessions live in `auth_session`. Expired rows are removed on the next login or logout; revoked rows stay until their original expiry. There is no background cleanup job.

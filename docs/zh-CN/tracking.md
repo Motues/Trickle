@@ -114,6 +114,9 @@ window.umami.track()
 | 属性 | 默认值 | 说明 |
 |---|---|---|
 | `data-website-id` | 空 | 站点 UUID；优先于域名匹配。 |
+| `data-distinct-id` | 空 | 访客的 distinct ID。设置后 tracker 启动时会先发送一次 `identify`，后续载荷也会携带 `id`；服务端最多保留前 50 字节。建议使用内部 ID 或哈希，不要传邮箱、手机号等直接标识。 |
+| `data-salt` | 空 | 固定客户端 salt；仅在服务端设置 `TRICKLE_ENABLE_CLIENT_SALT=true` 后生效，且优先于 `data-salt-rotation`。 |
+| `data-salt-rotation` | 空 | 按 UTC 时间自动派生客户端 salt：`hourly`、`daily`、`weekly`、`monthly`；设置 `data-salt` 时忽略。仅在服务端开启客户端 salt 后生效。 |
 | `data-host-url` | 脚本所在源 | 接收 `/api/send` 的源；脚本放在 CDN 时使用。 |
 | `data-domains` | 空 | 允许统计的 hostname，逗号分隔，**精确匹配**。 |
 | `data-auto-pageview` | `true` | 设为 `false` 关闭自动页面浏览。 |
@@ -123,6 +126,8 @@ window.umami.track()
 | `data-exclude-hash` | `false` | 设为 `true` 从统计 URL 中去掉 fragment。 |
 | `data-performance` | `false` | 设为 `true` 采集 Core Web Vitals。 |
 | `data-errors` | `false` | 设为 `true` 上报浏览器异常；服务端还需设置 `TRICKLE_ERRORS_ENABLED=true`。 |
+| `data-release` | 空 | 浏览器异常报告的发布版本或构建号，参与错误分组，并可用于错误列表筛选；服务端最多保留 100 字节。仅用于浏览器异常报告。 |
+| `data-environment` | `production` | 浏览器异常报告的默认环境标签，参与错误分组；服务端最多保留 50 字节。仅用于浏览器异常报告。 |
 | `data-tag` | 空 | 附加到事件上的标签。 |
 | `data-before-send` | 空 | 发送前可修改或丢弃载荷的全局函数名。 |
 | `data-fetch-credentials` | `omit` | 采集请求的 fetch credentials 模式。 |
@@ -156,6 +161,59 @@ window.umami.track()
 
 返回 `null` 丢弃事件；也可以返回 Promise。
 
+### `window.umamiConfig`
+
+除了 script 标签属性，也可以在加载 tracker 之前通过 `window.umamiConfig` 传入选项。字段名使用小驼峰；同一选项同时出现在属性和 `window.umamiConfig` 时，**标签属性优先**：
+
+```html
+<script>
+  window.umamiConfig = {
+    websiteId: '6d1c2b3a-0000-0000-0000-000000000000',
+    hostUrl: 'https://analytics.example.com',
+    saltRotation: 'daily',
+    release: 'web-2026.12',
+    environment: 'production',
+    errors: true,
+    beforeSend: (type, payload) => {
+      if (payload.url && payload.url.includes('/private')) return null
+      return payload
+    },
+  }
+</script>
+<script defer src="https://analytics.example.com/script.js"></script>
+```
+
+- 支持 `websiteId`、`hostUrl`、`domains`（字符串或数组）、`autoPageview`、`autoTrack`、`doNotTrack`、`excludeSearch`、`excludeHash`、`performance`、`errors`、`tag`、`distinctId`、`salt`、`saltRotation`、`release`、`environment`、`beforeSend`、`fetchCredentials`。
+- tracker 在脚本执行时读取 `window.umamiConfig`，因此必须在加载 tracker 脚本之前赋值。
+- 没有 `data-before-send` 时，`umamiConfig.beforeSend` 可以直接是函数（如上例），也可以是全局函数名的字符串。
+
+## 客户端会话盐（client salt）
+
+Trickle 默认的会话 ID 由服务端密钥对 `站点 + IP + User-Agent + 服务端盐` 做 HMAC 得到，服务端盐按 `TRICKLE_SALT_ROTATION` 轮换（默认每月）。站点所有者还可以让 tracker 发送客户端 salt，让会话按业务维度或更短周期切分。
+
+该能力默认关闭：只有设置 `TRICKLE_ENABLE_CLIENT_SALT=true` 后，服务端才会读取 tracker 发送的 `payload.salt`。关闭时客户端 salt 被完全忽略，会话 ID 的计算结果与旧版本逐字节一致。
+
+- **固定 salt**：在 script 标签上设置 `data-salt="..."`，该站点的所有载荷使用同一个客户端 salt。修改 salt 后访客会得到新的会话。
+- **自动轮换**：设置 `data-salt-rotation` 为 `hourly`、`daily`、`weekly` 或 `monthly`，tracker 从当前 UTC 时间派生 salt，并在每次发送载荷时重新计算，因此长时间打开的页面也会按时切换。`data-salt` 优先于 `data-salt-rotation`。
+  - `hourly`：`YYYY-MM-DDTHH`（UTC 小时）；
+  - `daily`：`YYYY-MM-DD`（UTC 日）；
+  - `weekly`：以 UTC 星期日为一周起点的日期；
+  - `monthly`：`YYYY-MM`（UTC 月）。
+- **校验与截断**：服务端先去掉 salt 首尾空白；只允许 ASCII 字母、数字和 `.`、`_`、`:`、`-`；超过 64 字节截断到 64 字节。空值或包含其他字符的 salt 会被忽略，但事件仍会正常采集，并退回只使用服务端盐的旧会话计算方式。
+- **与服务端轮换叠加**：客户端 salt 和服务端盐同时参与会话 HMAC，任一变化都会产生新会话。缓存 token 绑定派生出的会话，因此 salt 变化后旧 token 自然失效；不同站点之间不会共享会话。
+
+示例：
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-salt-rotation="daily"></script>
+```
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-salt="campaign-2026-12"></script>
+```
+
 ## 隐私边界与查询串
 
 Tracker 发送的页面地址取自 `location.href`。默认情况下（`TRICKLE_QUERY_PARAMS=all`），服务端会把完整查询串保存到事件的 `url_query`，并在仪表盘事件列表/详情、API 和 CSV 导出中展示。查询串可能包含密码重置 token、OAuth `code`、登录或邀请令牌、邮件跟踪参数等，不应原样长期保存。Trickle 的隐私边界如下：
@@ -163,6 +221,7 @@ Tracker 发送的页面地址取自 `location.href`。默认情况下（`TRICKLE
 - **服务端策略（推荐）**：设置 `TRICKLE_QUERY_PARAMS=redact` 把常见敏感参数的值替换为 `redacted`，或设为 `strip` 完全丢弃查询串；也可以用 `TRICKLE_QUERY_PARAM_ALLOWLIST` 只保留分析所需参数，例如 `utm_source,utm_medium,utm_campaign,page`。策略在入库前生效，因此数据库、仪表盘、API 和导出都看不到被遮蔽或丢弃的值。组合语义见[配置文档](configuration.md)。
 - **UTM 仍然可用**：`utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term` 归因列始终从原始 URL 解析；`redact` 保留这些参数原文，`strip` 或白名单只会让它们从 `url_query` 中消失，不影响 UTM 统计字段。注意即使在 `strip` 下，`utm_*` 参数的值仍会写入归因列，不要把敏感信息伪装成 UTM 参数。
 - **客户端 opt-out（辅助）**：tracker 的 `data-exclude-search="true"` 会在发送前去掉查询串；`beforeSend` 可以改写或丢弃 `payload.url`。客户端处理只能约束使用该脚本的浏览器，无法阻止直接调用公开采集端点的请求，因此不能替代服务端策略。
+- **客户端会话盐（可选）**：默认关闭；只有设置 `TRICKLE_ENABLE_CLIENT_SALT=true` 后，服务端才会把校验过的客户端 salt 混入会话 HMAC。原始 salt 不写入数据库、不写入日志、也不出现在 API 响应中，只作为 HMAC 输入参与派生会话 ID。客户端 salt 不是身份认证，不能防止伪造请求——任何人都可以直接向公开采集端点发送任意 `salt`。`data-salt-rotation` 会按 UTC 小时/日/周/月生成 salt 并切分会话。不要把敏感信息放进 salt。
 - **其他字段不由查询串策略覆盖**：`url_path`（包括 hash/fragment）、页面标题、自定义事件属性（`data-umami-event-*` 或 `track()` 的 data）会按发送内容保存；来源地址只保存 hostname 和 path，不保存查询串。不要在标题、路径、hash、自定义属性或 Referer 中放入敏感数据；需要去掉 hash 时可设 `data-exclude-hash="true"`。
 - **历史数据不会回填或清理**：修改策略只影响之后采集的事件。已有行的 `url_query`、备份和导出保持原样；如曾采集敏感参数，请在停写后手动清理数据库中的 `url_query` 并更换已泄露的令牌或密码。软删除站点也不会自动删除其事件行。
 

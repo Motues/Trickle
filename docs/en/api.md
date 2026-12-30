@@ -10,8 +10,8 @@ The same binary serves the dashboard, the management API, and the collection end
 - Time ranges are `[startAt, endAt)`.
 - Error format: `{"error":{"code":"400","message":"..."},"requestId":"..."}`; the HTTP status is also set. `requestId` is additive and mirrors the `X-Request-ID` response header.
 - Every response carries `X-Request-ID`. A well-formed inbound value is reused so a correlation id can cross reverse proxies; otherwise a random 128-bit hex id is generated.
-- Every state-changing request under `/api` (including login and logout) must send `X-Trickle-Client: dashboard`. If an `Origin` header is present, its host must equal the request `Host`. The only exceptions are `/api/send` and `/api/batch`.
-- Dashboard authentication uses the HttpOnly cookie `trickle_session` (`SameSite=Lax`; lifetime `TRICKLE_SESSION_TTL`, 30 days by default and at most 90 days). The signed token carries a random `jti` naming a row in the `auth_session` table; a request is authenticated only while that row exists, is unrevoked and has not expired. Logging out, signing out of all devices, and changing the password or username all revoke the stored session(s), and the revocation is persisted in SQLite so it survives restarts. Browser requests on the same origin carry the cookie automatically.
+- Every state-changing request under `/api` (including login, two-factor verification and logout) must send `X-Trickle-Client: dashboard`. If an `Origin` header is present, its host must equal the request `Host`. The only exceptions are `/api/send` and `/api/batch`.
+- Dashboard authentication uses the HttpOnly cookie `trickle_session` (`SameSite=Lax`; lifetime `TRICKLE_SESSION_TTL`, 30 days by default and at most 90 days). The signed token carries a random `jti` naming a row in the `auth_session` table; a request is authenticated only while that row exists, is unrevoked and has not expired. Logging out, signing out of all devices, changing the password or username, enabling or disabling two-factor authentication, and regenerating recovery codes all revoke the stored session(s) — the last three also set a fresh cookie for the current browser — and the revocation is persisted in SQLite so it survives restarts. Browser requests on the same origin carry the cookie automatically.
 - Expired `auth_session` rows are pruned on login and logout. Revoked rows are kept until their original expiry so the revocation state is still present after a restart.
 - Read-only API tokens (`trickle_ro_...`) authenticate the read-only analytics endpoints and the badge endpoint through `Authorization: Bearer` or, for README badges, a `token` query parameter. They are managed with an admin session cookie under `/api/tokens`, store only a SHA-256 hash, and can be scoped to one website, expired or revoked. See §5.
 
@@ -20,12 +20,18 @@ The same binary serves the dashboard, the management API, and the collection end
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/api/auth/status` | no | Current session and whether any user exists |
-| POST | `/api/auth/login` | no | Log in; returns `204` and sets the cookie |
+| POST | `/api/auth/login` | no | Password login; returns `204` and sets the cookie, or `200` with a one-time challenge when 2FA is enabled |
+| POST | `/api/auth/login/2fa` | no | Complete two-factor login with the challenge plus a TOTP or recovery code; returns `204` and sets the cookie |
 | POST | `/api/auth/logout` | no | Revoke the current session and clear the cookie; always `204` |
 | POST | `/api/auth/logout-all` | yes | Revoke every session of the current user and clear the cookie |
 | GET | `/api/auth/me` | yes | Current user |
 | PATCH | `/api/auth/me` | yes | Rename the current user |
 | POST | `/api/auth/password` | yes | Change the current password |
+| GET | `/api/auth/2fa` | yes | Two-factor authentication state of the current account |
+| POST | `/api/auth/2fa/setup` | yes | Start TOTP enrollment and return the pending secret and QR code |
+| POST | `/api/auth/2fa/enable` | yes | Confirm the pending TOTP and enable 2FA; reveals 10 recovery codes once |
+| POST | `/api/auth/2fa/disable` | yes | Disable two-factor authentication (requires the current password or a valid code) |
+| POST | `/api/auth/2fa/recovery-codes` | yes | Regenerate recovery codes (requires the current password or a valid code) |
 
 ### `GET /api/auth/status`
 
@@ -46,7 +52,7 @@ The same binary serves the dashboard, the management API, and the collection end
 
 When not logged in, `authenticated` is `false` and `user` is absent. `hasUsers=false` is only possible before the first admin is created; normal startup creates one immediately.
 
-`mustChangePassword` is true when the account was created from a generated first-run password (printed once in the startup log). While it is true, every authenticated admin/read endpoint except `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/logout-all` and `POST /api/auth/password` returns `403` with error code `password_change_required`. A successful password change clears the flag; explicitly configured passwords and existing accounts start with `false`.
+`mustChangePassword` is true when the account was created from a generated first-run password (printed once in the startup log). While it is true, every authenticated admin/read endpoint except `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/logout-all` and `POST /api/auth/password` returns `403` with error code `password_change_required` (the two-factor management endpoints are blocked too). A successful password change clears the flag; explicitly configured passwords and existing accounts start with `false`.
 
 ### `POST /api/auth/login`
 
@@ -58,9 +64,10 @@ X-Trickle-Client: dashboard
 {"username":"admin","password":"..."}
 ```
 
-- `204 No Content` plus `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`.
+- Two-factor authentication disabled: `204 No Content` plus `Set-Cookie: trickle_session=...; Path=/; HttpOnly; SameSite=Lax`.
+- Two-factor authentication enabled: `200 OK` with `{"twoFactorRequired":true,"challenge":"..."}` and **no** session cookie. The `challenge` is valid for 5 minutes and succeeds once; call `POST /api/auth/login/2fa` with a TOTP code or recovery code to obtain a session. Another successful password login for the same account clears any unused old challenge.
 - `401` for a wrong username or password; the response does not say which.
-- `429` after too many failures (default: 5 failures from one IP in 15 minutes, locked for 15 minutes). The response includes `Retry-After`.
+- `429` after too many failures: by default 5 failures from one IP in 15 minutes lock that IP for 15 minutes; in addition, 50 failed logins across all IPs within a 5-minute window lock logins globally for 5 minutes. The response includes `Retry-After` in seconds. Failed second-factor verifications count toward the same login limiter.
 - `400` for an invalid body or empty username/password.
 - `403` when the client header is missing or `Origin` does not match.
 
@@ -70,6 +77,25 @@ curl -i -c cookies.txt http://127.0.0.1:3000/api/auth/login \
   -H 'X-Trickle-Client: dashboard' \
   -d '{"username":"admin","password":"change-me"}'
 ```
+
+### `POST /api/auth/login/2fa`
+
+No session is needed, but like every state-changing request it requires `X-Trickle-Client: dashboard` (CSRF protection).
+
+```http
+POST /api/auth/login/2fa
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"challenge":"...","code":"123456"}
+```
+
+- `challenge` is the one-time challenge from the password step; `code` is a 6-digit TOTP code or a one-time recovery code. Missing either returns `400`.
+- TOTP follows RFC 6238 (HMAC-SHA1, 6 digits, 30-second period) and accepts the current step plus one step before and after. Each TOTP step can be used successfully only once (including the step that confirmed setup), because the server atomically advances the last-used step to block replays.
+- Success returns `204 No Content` and sets `trickle_session`; the challenge is consumed by the successful use.
+- `401`: `invalid verification code` (wrong TOTP or recovery code) or `invalid or expired login challenge` (unknown, expired or already used challenge). Failures count toward the login limiter.
+- `429` with `Retry-After`: `too many failed login attempts` (the login limiter above) or `too many failed verification attempts` (5 failures for this account in 15 minutes). The latter is a separate per-account TOTP limiter, independent of the IP/global login limiter, and resets after a successful verification; it also has its own global ceiling of 50 failures in 5 minutes.
+- `500`: when the TOTP secret cannot be decrypted because `TRICKLE_SECRET` changed, the response is `two-factor authentication is unavailable; use a recovery code or reset it offline`. One-time recovery codes still work for login, or run `trickle -reset-2fa <username>` offline to disable two-factor authentication.
 
 ### `POST /api/auth/logout`
 
@@ -123,6 +149,86 @@ X-Trickle-Client: dashboard
 - A successful change also clears `mustChangePassword`.
 - `400` when the new password is shorter than 8 characters.
 - `401` when the current password is wrong.
+
+### Two-factor authentication management
+
+Two-factor authentication uses TOTP (RFC 6238) and 10 one-time recovery codes. Every endpoint below requires an administrator session and `X-Trickle-Client: dashboard`; while `mustChangePassword` is true they are rejected with `403 password_change_required`.
+
+General behaviour:
+
+- The TOTP secret is encrypted at rest with AES-256-GCM using a key derived from `TRICKLE_SECRET` via domain-separated HMAC-SHA256, with a random nonce, and stored as unpadded standard Base64 of `nonce||ciphertext||tag`. The secret is never stored or returned in plaintext (the `secret` returned by `setup` is only for the current enrollment).
+- There are 10 one-time recovery codes; only a SHA-256 hash is stored, and they are revealed once when enabled or regenerated. Input is normalized to ignore case, spaces and hyphens.
+- Enrollment has two steps: `setup` creates a pending secret, and `enable` confirms it with a TOTP code from that secret. While pending, logins do not require a second factor; calling `setup` again replaces the unconfirmed secret, so codes from the old secret stop working.
+- Enabling, disabling or regenerating recovery codes revokes every other session of the account and sets a fresh `trickle_session` cookie for the current browser.
+- The current-password check in `setup` and the proof checks in `enable`, `disable` and `recovery-codes` share a per-account limiter: after 5 failures in 15 minutes the API returns `429` with `Retry-After` (`too many failed verification attempts`). A successful verification clears the account's count. Like the login limiter, this limiter also has a global ceiling: 50 failures in 5 minutes lock verification globally for 5 minutes.
+
+#### `GET /api/auth/2fa`
+
+Returns the current account state:
+
+```json
+{"enabled":false,"pending":false,"recoveryCodesRemaining":0}
+```
+
+- `pending` is true after `setup` until `enable`.
+- `recoveryCodesRemaining` counts unused recovery codes only while 2FA is enabled.
+
+#### `POST /api/auth/2fa/setup`
+
+```http
+POST /api/auth/2fa/setup
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"..."}
+```
+
+- `200` with `{"secret","otpauthUri","qrCode"}`: `secret` is the Base32 TOTP key for manual entry, `otpauthUri` can be rendered as a QR code, and `qrCode` is a QR data URL of the form `data:image/svg+xml;base64,...`. All three are only for this enrollment.
+- Returns `409` when two-factor authentication is already enabled. Calling it again generates a new secret and replaces an unconfirmed pending one.
+- `400` when `currentPassword` is missing; `401` when it is wrong; failed password checks count toward the per-account limiter and return `429` once exhausted.
+
+#### `POST /api/auth/2fa/enable`
+
+```http
+POST /api/auth/2fa/enable
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"code":"123456"}
+```
+
+- Accepts only a 6-digit TOTP code from the pending secret. Success returns `200 {"recoveryCodes":[...]}` with 10 hyphen-grouped recovery codes; this is the only time the full codes are shown.
+- The TOTP step used to enable is recorded as used and cannot be replayed for login.
+- Success revokes the account's other sessions and sets a fresh cookie for the current browser.
+- `400` when the code is missing or `setup` has not been called (`two-factor authentication setup has not started`); `401` wrong code; `409` already enabled; `429` per-account limiter exhausted; `500` when the TOTP secret cannot be decrypted (for example after `TRICKLE_SECRET` changed).
+
+#### `POST /api/auth/2fa/disable`
+
+```http
+POST /api/auth/2fa/disable
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"..."}
+```
+
+- Send `currentPassword`, a verification code (TOTP or recovery code) as `code`, or both; at least one proof is required, and any valid proof disables two-factor authentication.
+- Success returns `204`, removes the TOTP secret, every recovery code and pending login challenges, revokes the account's other sessions and sets a fresh cookie for the current browser.
+- `400` when both fields are missing (`current password or verification code is required`) or two-factor authentication is not enabled; `401` invalid proof; `429` per-account limiter exhausted; `500` when only a TOTP proof was supplied and the secret cannot be decrypted. A `currentPassword`-only request is unaffected by secret decryption.
+
+#### `POST /api/auth/2fa/recovery-codes`
+
+```http
+POST /api/auth/2fa/recovery-codes
+Content-Type: application/json
+X-Trickle-Client: dashboard
+
+{"currentPassword":"..."}
+```
+
+- Body as for `disable` (`currentPassword` and/or `code`), at least one proof; two-factor authentication must be enabled.
+- Success returns `200 {"recoveryCodes":[...]}` with 10 new recovery codes; every old code stops working immediately and the new codes are shown only once. The account's other sessions are revoked and the current browser gets a fresh cookie.
+- Errors match `disable` (`400`/`401`/`429`/`500`).
 
 ## 2. Websites and instance settings
 
@@ -1208,14 +1314,19 @@ Failed deliveries retry up to `maxRetries` using exponential backoff (2s, 10s, 6
 
 ### 8.4 Browser error monitoring
 
-Disabled by default. Enable with `TRICKLE_ERRORS_ENABLED=true`; retention is separate via `TRICKLE_ERROR_RETENTION_DAYS` (default 30, `0` disables error cleanup). When disabled, `type=error` collection requests keep the historical no-op response and error endpoints return empty/404 results.
+Disabled by default. Enable with `TRICKLE_ERRORS_ENABLED=true`; retention is separate via `TRICKLE_ERROR_RETENTION_DAYS` (default 30, `0` disables error cleanup). When disabled, `type=error` collection requests keep the historical no-op response, the error list returns an empty result with empty arrays (including `environments: []`), and the detail and status update endpoints return `404`.
 
 When enabled, the collector accepts tracker error payloads (`type:"error"`), stores them in `error_event`, rate-limits reports per website per minute (default 60), deduplicates tracker retries by `eventId` (or a derived key), trims limits (name 100, message 500, stack 8000, page 500, release 100, environment 50, up to 20 tags), and scrubs emails, JWTs, bearer tokens, secret-like key/value pairs, URL query strings and card-like numbers on the server as well as in the tracker. Errors are grouped by a fingerprint derived from an explicit tracker fingerprint or name/message/first stack frame/page/release/environment.
 
+Each `(website_id, fingerprint)` has at most one triage row in `error_issue`: `unresolved` (the default), `resolved` or `ignored`. Migration backfills existing fingerprints as `unresolved`; a new event creates an `unresolved` row only for a new fingerprint and never overwrites an existing `resolved`/`ignored` status. The status affects only list filtering and display: it does not stop collection or keep new events out of the issue, and new occurrences never reopen or change the status. Error retention cleanup removes `error_issue` rows that no longer have any events, so a later recurrence is treated as a new `unresolved` issue.
+
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/api/websites/{id}/errors` | Query `startAt`/`endAt`/`unit` plus optional `fingerprint`, `release`, `page`, `browser`, `search`, `limit` (1–100), `offset`. Returns totals, fingerprint groups, trend series and release/page/browser breakdowns. |
-| `GET` | `/api/websites/{id}/errors/{fingerprint}` | Returns the group, its trend and up to 50 newest occurrences with scrubbed stack/tags. |
+| `GET` | `/api/websites/{id}/errors` | Query `startAt`/`endAt`/`unit` plus optional `fingerprint`, `release`, `page`, `browser`, `environment`, `status`, `search`, `limit` (1–100), `offset`, freely combinable. `status` is `unresolved`, `resolved` or `ignored` (case-sensitive; any other value returns `400`). Returns totals, fingerprint groups (each with its current `status`), the trend series and `releases`/`pages`/`browsers`/`environments` breakdown arrays (each item `{value,count,sessions}`). |
+| `GET` | `/api/websites/{id}/errors/{fingerprint}` | Returns the group (with its current `status`), its trend and up to 50 newest occurrences with `sessionId`, scrubbed stack and tags. |
+| `PATCH` | `/api/websites/{id}/errors/{fingerprint}` | Set the triage status. Body `{"status":"unresolved|resolved|ignored"}`; success returns `200 {"fingerprint","status","updatedAt"}` with `updatedAt` in Unix milliseconds. Requires an administrator session; read-only API tokens cannot write. |
+
+`PATCH` returns `400` for a malformed body or a missing/unsupported `status` (case-sensitive); it returns `404` when the website does not exist or was soft-deleted, error monitoring is disabled, the fingerprint has no error events, or the fingerprint is empty or longer than 128 bytes. Read-only API tokens can still call the `GET` endpoints above.
 
 ### 8.5 Traffic filter rules
 

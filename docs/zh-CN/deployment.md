@@ -51,7 +51,7 @@ ports:
 
 ### 环境变量
 
-全部变量见[配置文档](configuration.md)。示例 Compose 中 `TRICKLE_ADMIN_PASSWORD` 为空（自动生成随机密码并打印一次），`TRICKLE_COOKIE_SECURE` 默认关闭；其它设置需要自行加到 `environment:` 下。直接编辑 Compose 文件即可，不需要 `.env`。
+全部变量见[配置文档](configuration.md)。示例 Compose 中 `TRICKLE_ADMIN_PASSWORD` 为空（自动生成随机密码并打印一次），`TRICKLE_COOKIE_SECURE` 默认关闭；其它设置需要自行加到 `environment:` 下。直接编辑 Compose 文件即可，不需要 `.env`。如果显式设置 `TRICKLE_SECRET`，请在备份和恢复时保持同一个值；否则已启用双因素认证的账号将无法用 TOTP 验证码登录，详见[TRICKLE_SECRET 与双因素认证](#trickle_secret-与双因素认证)。
 
 ### 容器运行面收紧
 
@@ -65,7 +65,7 @@ ports:
 
 ## 单实例数据库锁
 
-每个服务实例都会对 SQLite 文件旁的 `<数据库>.lock` 加操作系统级独占锁（Unix 使用 flock，Windows 使用 `LockFileEx`）。在同一个数据库上启动第二个服务会以非零状态退出，并提示 `store: database is already in use by another Trickle instance: <path>.lock`。进程退出时操作系统会自动释放锁（残留的 `.lock` 文件无害），因此停止第一个实例后可以正常重新启动。短生命周期运维命令（`-backup`、`-create-user`、`-create-website`、`-list-websites`、`-reset-password`、`-purge-website`、`-cleanup`、`-migrate-down`）会跳过该锁，以便在运行中的数据卷上使用；在服务运行时请谨慎使用。
+每个服务实例都会对 SQLite 文件旁的 `<数据库>.lock` 加操作系统级独占锁（Unix 使用 flock，Windows 使用 `LockFileEx`）。在同一个数据库上启动第二个服务会以非零状态退出，并提示 `store: database is already in use by another Trickle instance: <path>.lock`。进程退出时操作系统会自动释放锁（残留的 `.lock` 文件无害），因此停止第一个实例后可以正常重新启动。短生命周期运维命令（`-backup`、`-create-user`、`-create-website`、`-list-websites`、`-reset-password`、`-reset-2fa`、`-purge-website`、`-cleanup`、`-migrate-down`）会跳过该锁，以便在运行中的数据卷上使用；在服务运行时请谨慎使用。
 
 ## 原生二进制
 
@@ -186,7 +186,7 @@ docker compose cp "trickle:/data/backups/$name" "backups/$name"
 ```
 
 - 成功时打印 `backup written: <path> (<bytes>)`。目标必须不存在：已存在文件或任何 I/O 失败都会以非零状态退出，脚本可以据此发现失败，备份也不会覆盖上一份。每次请使用带时间戳的新文件名。
-- 备份文件权限为 `0600`。请把备份放在 Docker 卷之外，并复制到其他机器。备份包含密码哈希和分析数据，请按敏感文件保护。
+- 备份文件权限为 `0600`。请把备份放在 Docker 卷之外，并复制到其他机器。备份包含密码哈希、双因素认证密文和分析数据，请按敏感文件保护。
 - 产物是普通的 SQLite 数据库文件，不依赖服务的 WAL 或其他状态；按下面的步骤恢复后即可打开。
 - `-backup` 不能与 `-create-website`、`-create-user`、`-migrate-down` 同时使用。
 
@@ -230,11 +230,28 @@ docker compose run --rm --user root --entrypoint sh trickle -c \
 docker compose start trickle
 ```
 
-用 `curl -fsS http://127.0.0.1:3000/readyz`、`trickle -check` 和登录验证恢复结果。备份命令生成的是独立 SQLite 文件，没有需要一起复制的 WAL/SHM；但仍必须删除旧数据库残留的 `data.db-wal` / `data.db-shm`。
+用 `curl -fsS http://127.0.0.1:3000/readyz`、`trickle -check` 和登录（包括已启用双因素认证账号的 TOTP 验证）验证恢复结果。备份命令生成的是独立 SQLite 文件，没有需要一起复制的 WAL/SHM；但仍必须删除旧数据库残留的 `data.db-wal` / `data.db-shm`。
 
 如果使用 bind mount，停止容器后在宿主目录按同样方式替换文件（修正 uid 10001 的所有者，并删除旁边的残留 WAL/SHM）。
 
 如需回滚表结构升级，把自动生成的升级前快照（`data.db.pre-migrate-<version>-<timestamp>.bak`）或手工备份恢复为 `/data/data.db`，删除残留 WAL/SHM，再启动**旧镜像**。快照名称中的版本号是升级前的 schema 版本，可按目录列表选择正确的一份。
+
+### TRICKLE_SECRET 与双因素认证
+
+`TRICKLE_SECRET` 除了签名仪表盘会话，还用于派生 TOTP 密钥的加密密钥，因此备份和恢复时要把它和数据库当作一对状态处理：
+
+- `TRICKLE_SECRET` 留空（默认）时，自动生成的 secret 保存在数据库的 `app_setting` 表中。用 `trickle -backup` 备份数据库、再恢复同一个文件时，secret 和 TOTP 密文一起恢复，已启用的双因素认证无需额外操作即可继续使用。
+- 显式设置了 `TRICKLE_SECRET` 时，它不在数据库里。恢复备份时必须使用与备份时相同的 `TRICKLE_SECRET` 环境变量。如果换了值，旧 TOTP 密钥无法解密：该账号仍可用一次性恢复码登录（恢复码只保存 SHA-256 哈希，不依赖 secret），但 TOTP 验证码登录会失败并提示 `two-factor authentication is unavailable`。此时可以换回原来的 secret，也可以先用恢复码登录后关闭并重新设置 2FA，或直接离线重置。
+- 离线重置命令会删除目标用户的 TOTP 密钥、全部恢复码和未完成的登录 challenge，并撤销其全部仪表盘会话；之后用户用密码登录即可重新设置双因素认证：
+
+```bash
+# 服务运行中也可执行（会跳过实例锁）
+docker compose exec trickle trickle -db /data/data.db -reset-2fa admin
+# 原生二进制
+./bin/trickle -db /var/lib/trickle/data.db -reset-2fa admin
+```
+
+成功时输出 `user_id=...`、`username=...`、`two_factor_reset=true`；加 `-json` 输出 JSON。用户不存在时命令以非零状态退出。请把同一份 `TRICKLE_SECRET` 随备份一起保存在安全位置，或从一开始就留空让它随数据库备份恢复，以避免恢复后 2FA 不可用。
 
 ## 数据保留与磁盘空间
 
@@ -447,6 +464,8 @@ services:
 |---|---|
 | 打开 `/data/data.db` 报 `permission denied` | bind mount 所有者；进程 uid 为 10001。 |
 | 登录成功后会话立即失效 | 使用 HTTP 却设置了 `TRICKLE_COOKIE_SECURE=true`，或代理丢弃了 `Set-Cookie`。 |
+| TOTP 验证码登录失败并提示 `two-factor authentication is unavailable` | `TRICKLE_SECRET` 与启用 2FA 时不同（更换过 secret，或恢复时用了错误的环境变量）。换回原 secret，或用恢复码登录后重新设置 2FA，或运行 `trickle -reset-2fa <username>` 离线关闭；见[TRICKLE_SECRET 与双因素认证](#trickle_secret-与双因素认证)。 |
+| 验证器丢失或恢复码用尽 | 运行 `trickle -reset-2fa <username>` 离线关闭该账号的 2FA 并撤销其会话，之后用密码登录重新设置。 |
 | 所有访客都显示代理 IP | 代理没有设置 `X-Forwarded-For`，或代理地址不在 `TRICKLE_TRUSTED_PROXIES`。见[反向代理后的真实 IP](#反向代理后的真实-ip)。 |
 | tracker 请求返回 `website not found` | 站点没有匹配的域名，也没有传 `data-website-id`。 |
 | 仪表盘提示静态资源未构建 | 构建 Go 二进制时没有 `web/dist`；使用 `make release`，或在 `docker build` 前先执行 `make web-build`。 |

@@ -114,6 +114,9 @@ All options are attributes on the script tag, or fields on `window.umamiConfig` 
 | Attribute | Default | Description |
 |---|---|---|
 | `data-website-id` | empty | Website UUID; takes precedence over domain matching. |
+| `data-distinct-id` | empty | Visitor distinct ID. When set, the tracker sends an identify request on startup and includes `id` on later payloads; the server keeps at most 50 bytes. Use an internal ID or hash, not an email address or phone number. |
+| `data-salt` | empty | Fixed client salt; only takes effect when the server sets `TRICKLE_ENABLE_CLIENT_SALT=true`, and takes precedence over `data-salt-rotation`. |
+| `data-salt-rotation` | empty | Derive the client salt from UTC time: `hourly`, `daily`, `weekly`, or `monthly`; ignored when `data-salt` is set. Only effective when the server enables client salt. |
 | `data-host-url` | script origin | Origin that receives `/api/send`; set this when the script is served from a CDN. |
 | `data-domains` | empty | Comma-separated **exact** hostnames where tracking is allowed. |
 | `data-auto-pageview` | `true` | Set to `false` to disable automatic pageviews. |
@@ -123,6 +126,8 @@ All options are attributes on the script tag, or fields on `window.umamiConfig` 
 | `data-exclude-hash` | `false` | Set to `true` to drop fragments from tracked URLs. |
 | `data-performance` | `false` | Set to `true` to collect Core Web Vitals. |
 | `data-errors` | `false` | Set to `true` to report browser errors; also set `TRICKLE_ERRORS_ENABLED=true` on the server. |
+| `data-release` | empty | Release or build identifier for browser error reports, included in error grouping and usable as an error list filter; the server keeps at most 100 bytes. Only used for browser error reports. |
+| `data-environment` | `production` | Default environment label for browser error reports, included in error grouping; the server keeps at most 50 bytes. Only used for browser error reports. |
 | `data-tag` | empty | A label attached to events. |
 | `data-before-send` | empty | Name of a global function that can modify or drop a payload. |
 | `data-fetch-credentials` | `omit` | Fetch credentials mode for collection requests. |
@@ -156,6 +161,59 @@ Example with a CDN-hosted script and a domain allowlist:
 
 Returning `null` drops the event. The function may return a promise.
 
+### `window.umamiConfig`
+
+Instead of script attributes you can pass options through `window.umamiConfig` before the tracker loads. Fields use camelCase; when the same option is set both as an attribute and in `window.umamiConfig`, the **attribute wins**:
+
+```html
+<script>
+  window.umamiConfig = {
+    websiteId: '6d1c2b3a-0000-0000-0000-000000000000',
+    hostUrl: 'https://analytics.example.com',
+    saltRotation: 'daily',
+    release: 'web-2026.12',
+    environment: 'production',
+    errors: true,
+    beforeSend: (type, payload) => {
+      if (payload.url && payload.url.includes('/private')) return null
+      return payload
+    },
+  }
+</script>
+<script defer src="https://analytics.example.com/script.js"></script>
+```
+
+- Supported fields: `websiteId`, `hostUrl`, `domains` (string or array), `autoPageview`, `autoTrack`, `doNotTrack`, `excludeSearch`, `excludeHash`, `performance`, `errors`, `tag`, `distinctId`, `salt`, `saltRotation`, `release`, `environment`, `beforeSend`, and `fetchCredentials`.
+- The tracker reads `window.umamiConfig` when the script executes, so assign it before loading the tracker.
+- Without `data-before-send`, `umamiConfig.beforeSend` can be a function (as above) or the name of a global function.
+
+## Client session salt
+
+By default Trickle derives the session ID by HMAC-hashing `website + IP + User-Agent + server salt` with the server secret; the server salt rotates according to `TRICKLE_SALT_ROTATION` (monthly by default). A site owner can also have the tracker send a client salt to split sessions by a business dimension or on a shorter schedule.
+
+The feature is off by default: the server reads the tracker's `payload.salt` only when `TRICKLE_ENABLE_CLIENT_SALT=true`. When it is off, the client salt is ignored completely and the session ID is byte-for-byte identical to earlier releases.
+
+- **Fixed salt**: set `data-salt="..."` on the script tag to use the same client salt for every payload from that site. Changing the salt gives the visitor a new session.
+- **Automatic rotation**: set `data-salt-rotation` to `hourly`, `daily`, `weekly`, or `monthly`. The tracker derives the salt from the current UTC time and recomputes it for every payload, so a long-lived page rotates on schedule too. `data-salt` takes precedence over `data-salt-rotation`.
+  - `hourly`: `YYYY-MM-DDTHH` (UTC hour);
+  - `daily`: `YYYY-MM-DD` (UTC day);
+  - `weekly`: the date of the UTC week's start, with weeks starting on Sunday;
+  - `monthly`: `YYYY-MM` (UTC month).
+- **Validation and truncation**: the server trims leading and trailing whitespace, allows only ASCII letters, digits, and `.`, `_`, `:`, `-`, and truncates a longer value to 64 bytes. An empty salt or one containing other characters is ignored without dropping the event; the session falls back to the legacy server-salt-only derivation.
+- **Combined with server rotation**: both the client salt and the server salt feed the session HMAC, so a change to either yields a new session. Cache tokens are bound to the derived session, so an old token stops matching when the salt changes. Sessions never cross websites.
+
+Examples:
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-salt-rotation="daily"></script>
+```
+
+```html
+<script defer src="https://analytics.example.com/script.js"
+        data-salt="campaign-2026-12"></script>
+```
+
 ## Privacy boundaries and query strings
 
 The tracker derives the page URL from `location.href`. By default (`TRICKLE_QUERY_PARAMS=all`) the server stores the complete query string in the event's `url_query` and shows it in the event log/details, API and CSV exports. Query strings can contain password-reset tokens, OAuth `code` values, login or invitation tokens and email tracking parameters, which should not be kept verbatim. The privacy boundaries are:
@@ -163,6 +221,7 @@ The tracker derives the page URL from `location.href`. By default (`TRICKLE_QUER
 - **Server-side policy (recommended)**: set `TRICKLE_QUERY_PARAMS=redact` to replace values of common sensitive parameters with `redacted`, or `strip` to drop the query string entirely. `TRICKLE_QUERY_PARAM_ALLOWLIST` keeps only parameters needed for analytics, for example `utm_source,utm_medium,utm_campaign,page`. The policy runs before storage, so the database, dashboard, API and exports never contain the masked or dropped values. See [Configuration](configuration.md) for the combination semantics.
 - **UTM still works**: the `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term` attribution columns are always derived from the original URL. `redact` keeps these parameters verbatim; `strip` or an allowlist only removes them from `url_query` and does not affect UTM reporting. Note that `utm_*` values are still stored in their attribution columns even under `strip`, so do not put sensitive data in them.
 - **Client-side opt-out (supplementary)**: the tracker's `data-exclude-search="true"` drops the query string before sending, and `beforeSend` can rewrite or drop `payload.url`. Client-side handling only constrains browsers running that script; it cannot stop direct requests to the public collection endpoint, so it does not replace the server policy.
+- **Client session salt (optional)**: off by default; only when `TRICKLE_ENABLE_CLIENT_SALT=true` does the server mix the validated client salt into the session HMAC. The raw salt is not stored in the database, not logged, and never returned in API responses; it is only an HMAC input for deriving the session ID. The client salt is not authentication and cannot prevent forged requests: anyone can still send any `salt` directly to the public collection endpoint. `data-salt-rotation` generates the salt from the UTC hour/day/week/month and splits sessions accordingly. Do not put sensitive data in the salt.
 - **Other fields are outside the query-string policy**: `url_path` (including any hash/fragment), the page title and custom event properties (`data-umami-event-*` or the `track()` data) are stored as sent; the referrer keeps only its hostname and path, not its query string. Do not put sensitive data in titles, paths, hashes, custom properties or referrers. Use `data-exclude-hash="true"` to drop fragments.
 - **Historical data is not backfilled or cleaned**: changing the policy only affects events collected afterwards. Existing `url_query` values, backups and exports stay as they are. If sensitive parameters were collected, stop writers, clean `url_query` in the database manually, and rotate the exposed tokens or passwords. Soft-deleted websites also keep their event rows.
 
