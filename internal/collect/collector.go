@@ -27,6 +27,9 @@ type Options struct {
 	Secret []byte
 	// SaltRotation is "month", "day" or "none".
 	SaltRotation string
+	// EnableClientSalt mixes the tracker's validated payload.salt into the
+	// session HMAC. Off by default; when off the client salt is ignored.
+	EnableClientSalt bool
 	// DisableBotCheck disables user-agent bot filtering.
 	DisableBotCheck bool
 	// IgnoreLocalhost drops requests from loopback/private addresses.
@@ -109,7 +112,7 @@ func New(st *store.Store, ing *ingest.Ingester, geo *Geo, opts Options) *Collect
 		opts:            opts,
 		now:             opts.Now,
 		signer:          newSigner(opts.Secret),
-		ident:           newIdentity(opts.Secret, opts.SaltRotation),
+		ident:           newIdentityWithClientSalt(opts.Secret, opts.SaltRotation, opts.EnableClientSalt),
 		sites:           NewSiteCache(st, opts.Logger),
 		ing:             ing,
 		geo:             geoResolver,
@@ -244,7 +247,7 @@ func (c *Collector) Handle(ctx context.Context, req *Request, client Client) (*R
 		return &Result{Noop: true}, nil
 	}
 
-	sessionID, visitID := c.resolveIdentity(site.ID, client, now)
+	sessionID, visitID := c.resolveIdentity(site.ID, client, payload.Salt, now)
 
 	props, err := req.Props(maxPropsBytes)
 	if err != nil {
@@ -352,8 +355,10 @@ func payloadHost(payload *Payload) string {
 // resolveIdentity reuses the visit from a valid cache token, otherwise derives
 // a fresh one. Identity is IP + user-agent + rotating salt; it is recomputed
 // on every request, so a stale token for another visitor can never be replayed.
-func (c *Collector) resolveIdentity(websiteID string, client Client, now time.Time) (sessionID, visitID string) {
-	derived := c.ident.session(websiteID, client.IP, client.UserAgent, now)
+// The optional client salt is validated inside identity and only mixed in when
+// EnableClientSalt is set, so a changed salt also invalidates a cached session.
+func (c *Collector) resolveIdentity(websiteID string, client Client, clientSalt string, now time.Time) (sessionID, visitID string) {
+	derived := c.ident.sessionWithSalt(websiteID, client.IP, client.UserAgent, clientSalt, now)
 
 	if cached, ok := c.signer.parse(client.CacheToken); ok &&
 		cached.Website == websiteID &&

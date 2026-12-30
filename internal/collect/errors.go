@@ -205,7 +205,7 @@ func (c *Collector) handleError(ctx context.Context, req *Request, client Client
 		return &Result{Noop: true}, nil
 	}
 
-	sessionID, visitID := c.resolveIdentity(site.ID, client, now)
+	sessionID, visitID := c.resolveIdentity(site.ID, client, payload.Salt, now)
 
 	name := scrubErrorText(strings.TrimSpace(payload.Name), maxErrorNameBytes)
 	if name == "" {

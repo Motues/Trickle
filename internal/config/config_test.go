@@ -132,6 +132,7 @@ var envKeys = []string{
 	"TRICKLE_DB",
 	"TRICKLE_SECRET",
 	"TRICKLE_SALT_ROTATION",
+	"TRICKLE_ENABLE_CLIENT_SALT",
 	"TRICKLE_CLIENT_IP_HEADER",
 	"TRICKLE_TRUSTED_PROXIES",
 	"TRICKLE_DISABLE_BOT_CHECK",
@@ -311,6 +312,55 @@ func TestLoadRejectsUnknownLogFormat(t *testing.T) {
 	if !strings.Contains(err.Error(), "TRICKLE_LOG_FORMAT") {
 		t.Errorf("error = %v, want it to mention TRICKLE_LOG_FORMAT", err)
 	}
+}
+
+func TestLoadEnableClientSalt(t *testing.T) {
+	t.Run("default off", func(t *testing.T) {
+		clearEnv(t)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.EnableClientSalt {
+			t.Error("EnableClientSalt default = true, want false")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "true", raw: "true", want: true},
+		{name: "1", raw: "1", want: true},
+		{name: "false", raw: "false", want: false},
+		{name: "0", raw: "0", want: false},
+		{name: "blank keeps default", raw: "", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("TRICKLE_ENABLE_CLIENT_SALT", tc.raw)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.EnableClientSalt != tc.want {
+				t.Errorf("EnableClientSalt = %v, want %v", cfg.EnableClientSalt, tc.want)
+			}
+		})
+	}
+
+	t.Run("invalid boolean", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("TRICKLE_ENABLE_CLIENT_SALT", "sometimes")
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load accepted TRICKLE_ENABLE_CLIENT_SALT=sometimes")
+		}
+		if !strings.Contains(err.Error(), "TRICKLE_ENABLE_CLIENT_SALT") {
+			t.Errorf("error = %v, want it to mention TRICKLE_ENABLE_CLIENT_SALT", err)
+		}
+	})
 }
 
 func TestLoadDatabaseTuning(t *testing.T) {

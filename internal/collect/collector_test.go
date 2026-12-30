@@ -1,10 +1,14 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -395,5 +399,252 @@ func TestHistoricalTimestamp(t *testing.T) {
 	events, _ = env.st.ListEvents(ctx, env.site.ID, 10, 0)
 	if events[0].CreatedAt != env.now.Unix() {
 		t.Errorf("old timestamp was trusted: %d", events[0].CreatedAt)
+	}
+}
+
+func newClientSaltCollector(t *testing.T, env *testEnv, enabled bool, logger *slog.Logger) *Collector {
+	t.Helper()
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	col := New(env.st, env.ing, nil, Options{
+		Secret:           []byte("test-secret"),
+		SaltRotation:     "month",
+		EnableClientSalt: enabled,
+		Now:              func() time.Time { return env.now },
+		Logger:           logger,
+	})
+	env.col = col
+	return col
+}
+
+func saltRequest(env *testEnv, salt string) *Request {
+	req := env.pageview("https://example.com/a", "")
+	req.Payload.Salt = salt
+	return req
+}
+
+func TestClientSaltSessionDerivation(t *testing.T) {
+	env := newTestEnv(t)
+	col := newClientSaltCollector(t, env, true, nil)
+	ctx := context.Background()
+	client := testClient()
+
+	legacy := newIdentity([]byte("test-secret"), "month").session(env.site.ID, client.IP, client.UserAgent, env.now)
+
+	first, err := col.Handle(ctx, saltRequest(env, "2026-12-10"), client)
+	if err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if first.SessionID == legacy {
+		t.Error("client salt did not participate in the session")
+	}
+	if len(first.SessionID) != 32 {
+		t.Errorf("session length = %d, want 32", len(first.SessionID))
+	}
+
+	same, err := col.Handle(ctx, saltRequest(env, "2026-12-10"), client)
+	if err != nil {
+		t.Fatalf("Handle same salt: %v", err)
+	}
+	if same.SessionID != first.SessionID {
+		t.Errorf("same salt produced a different session: %q vs %q", same.SessionID, first.SessionID)
+	}
+
+	trimmed, err := col.Handle(ctx, saltRequest(env, "  2026-12-10  "), client)
+	if err != nil {
+		t.Fatalf("Handle trimmed salt: %v", err)
+	}
+	if trimmed.SessionID != first.SessionID {
+		t.Error("surrounding whitespace changed the session")
+	}
+
+	other, err := col.Handle(ctx, saltRequest(env, "2026-12-11"), client)
+	if err != nil {
+		t.Fatalf("Handle other salt: %v", err)
+	}
+	if other.SessionID == first.SessionID {
+		t.Error("changing the client salt did not change the session")
+	}
+
+	// Invalid, empty and overlong values follow the documented fallbacks.
+	for _, salt := range []string{"", "   ", "bad salt", "bad/salt", "bad|salt", "盐"} {
+		res, err := col.Handle(ctx, saltRequest(env, salt), client)
+		if err != nil {
+			t.Fatalf("Handle salt %q: %v", salt, err)
+		}
+		if res.SessionID != legacy {
+			t.Errorf("invalid salt %q changed the session: %q, want legacy %q", salt, res.SessionID, legacy)
+		}
+	}
+
+	// An overlong valid salt is truncated to 64 bytes, not rejected.
+	long := strings.Repeat("a", 64) + "suffix"
+	capped, err := col.Handle(ctx, saltRequest(env, long), client)
+	if err != nil {
+		t.Fatalf("Handle long salt: %v", err)
+	}
+	exact, err := col.Handle(ctx, saltRequest(env, strings.Repeat("a", 64)), client)
+	if err != nil {
+		t.Fatalf("Handle exact salt: %v", err)
+	}
+	if capped.SessionID != exact.SessionID {
+		t.Error("overlong salt was not truncated to 64 bytes")
+	}
+}
+
+func TestClientSaltDisabledIgnoresPayload(t *testing.T) {
+	env := newTestEnv(t)
+	col := newClientSaltCollector(t, env, false, nil)
+	ctx := context.Background()
+	client := testClient()
+
+	legacy := newIdentity([]byte("test-secret"), "month").session(env.site.ID, client.IP, client.UserAgent, env.now)
+	res, err := col.Handle(ctx, saltRequest(env, "2026-12-10"), client)
+	if err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if res.SessionID != legacy {
+		t.Errorf("disabled client salt changed the session: %q, want %q", res.SessionID, legacy)
+	}
+}
+
+func TestClientSaltInvalidatesCacheToken(t *testing.T) {
+	env := newTestEnv(t)
+	col := newClientSaltCollector(t, env, true, nil)
+	ctx := context.Background()
+
+	first, err := col.Handle(ctx, saltRequest(env, "salt-a"), testClient())
+	if err != nil {
+		t.Fatalf("first Handle: %v", err)
+	}
+
+	cached := testClient()
+	cached.CacheToken = first.Cache
+	env.now = env.now.Add(2 * time.Minute)
+	second, err := col.Handle(ctx, saltRequest(env, "salt-b"), cached)
+	if err != nil {
+		t.Fatalf("second Handle: %v", err)
+	}
+	if second.SessionID == first.SessionID {
+		t.Error("changed client salt kept the old session")
+	}
+	if second.VisitID == first.VisitID {
+		t.Error("cache token survived a client salt change")
+	}
+
+	// The same salt still reuses its own visit token.
+	cachedSecond := testClient()
+	cachedSecond.CacheToken = second.Cache
+	env.now = env.now.Add(2 * time.Minute)
+	third, err := col.Handle(ctx, saltRequest(env, "salt-b"), cachedSecond)
+	if err != nil {
+		t.Fatalf("third Handle: %v", err)
+	}
+	if third.SessionID != second.SessionID || third.VisitID != second.VisitID {
+		t.Errorf("same salt did not reuse the cached visit: %q/%q vs %q/%q",
+			third.SessionID, third.VisitID, second.SessionID, second.VisitID)
+	}
+}
+
+func TestClientSaltKeepsServerRotation(t *testing.T) {
+	env := newTestEnv(t)
+	col := newClientSaltCollector(t, env, true, nil)
+	ctx := context.Background()
+
+	first, err := col.Handle(ctx, saltRequest(env, "fixed-client-salt"), testClient())
+	if err != nil {
+		t.Fatalf("first Handle: %v", err)
+	}
+	env.now = env.now.AddDate(0, 1, 0)
+	second, err := col.Handle(ctx, saltRequest(env, "fixed-client-salt"), testClient())
+	if err != nil {
+		t.Fatalf("second Handle: %v", err)
+	}
+	if second.SessionID == first.SessionID {
+		t.Error("server salt rotation did not apply with a client salt")
+	}
+}
+
+func TestClientSaltWebsiteIsolation(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	second, err := env.st.CreateWebsite(ctx, "Second", "second.example", "UTC")
+	if err != nil {
+		t.Fatalf("CreateWebsite: %v", err)
+	}
+	col := newClientSaltCollector(t, env, true, nil)
+
+	first, err := col.Handle(ctx, saltRequest(env, "shared-salt"), testClient())
+	if err != nil {
+		t.Fatalf("first Handle: %v", err)
+	}
+	otherReq := env.pageview("https://second.example/", "")
+	otherReq.Payload.Website = second.ID
+	otherReq.Payload.Hostname = "second.example"
+	otherReq.Payload.Salt = "shared-salt"
+	other, err := col.Handle(ctx, otherReq, testClient())
+	if err != nil {
+		t.Fatalf("second Handle: %v", err)
+	}
+	if first.SessionID == other.SessionID {
+		t.Error("the same client salt produced the same session on two websites")
+	}
+}
+
+func TestClientSaltNotPersistedOrLogged(t *testing.T) {
+	env := newTestEnv(t)
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	col := newClientSaltCollector(t, env, true, logger)
+	ctx := context.Background()
+	const salt = "tracker-client-salt-9f3a"
+
+	req := env.pageview("https://example.com/private-page?token=secret", "")
+	req.Payload.Salt = salt
+	res, err := col.Handle(ctx, req, testClient())
+	if err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	waitEvents(t, env.st, env.site.ID, 1)
+
+	// The collection response never echoes the raw salt.
+	for name, value := range map[string]string{
+		"sessionId": res.SessionID,
+		"visitId":   res.VisitID,
+		"cache":     res.Cache,
+	} {
+		if strings.Contains(value, salt) {
+			t.Errorf("response %s contains the raw salt: %q", name, value)
+		}
+	}
+
+	// Neither the collector logs nor any stored column contain the raw salt.
+	if strings.Contains(logs.String(), salt) {
+		t.Errorf("logs contain the raw salt: %s", logs.String())
+	}
+
+	var id, websiteID, browser, os, device, screen, language, country, region, city, distinctID, props string
+	if err := env.st.Writer().QueryRowContext(ctx,
+		`SELECT id, website_id, browser, os, device, screen, language, country, region, city, distinct_id, props FROM session WHERE id = ?`, res.SessionID,
+	).Scan(&id, &websiteID, &browser, &os, &device, &screen, &language, &country, &region, &city, &distinctID, &props); err != nil {
+		t.Fatalf("read session row: %v", err)
+	}
+	for _, value := range []string{id, websiteID, browser, os, device, screen, language, country, region, city, distinctID, props} {
+		if strings.Contains(value, salt) {
+			t.Errorf("stored session value contains the raw salt: %q", value)
+		}
+	}
+
+	var urlPath, urlQuery, pageTitle, hostname, referrerPath, referrerDomain, utmSource, utmMedium, utmCampaign, utmContent, utmTerm, eventName, tag, eventProps string
+	if err := env.st.Writer().QueryRowContext(ctx,
+		`SELECT url_path, url_query, page_title, hostname, referrer_path, referrer_domain, utm_source, utm_medium, utm_campaign, utm_content, utm_term, event_name, tag, props FROM event WHERE session_id = ?`, res.SessionID,
+	).Scan(&urlPath, &urlQuery, &pageTitle, &hostname, &referrerPath, &referrerDomain, &utmSource, &utmMedium, &utmCampaign, &utmContent, &utmTerm, &eventName, &tag, &eventProps); err != nil {
+		t.Fatalf("read event row: %v", err)
+	}
+	for _, value := range []string{urlPath, urlQuery, pageTitle, hostname, referrerPath, referrerDomain, utmSource, utmMedium, utmCampaign, utmContent, utmTerm, eventName, tag, eventProps} {
+		if strings.Contains(value, salt) {
+			t.Errorf("stored event value contains the raw salt: %q", value)
+		}
 	}
 }

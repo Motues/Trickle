@@ -280,6 +280,7 @@ func run() error {
 	col := collect.New(st, ing, geo, collect.Options{
 		Secret:              secret,
 		SaltRotation:        cfg.SaltRotation,
+		EnableClientSalt:    cfg.EnableClientSalt,
 		DisableBotCheck:     cfg.DisableBotCheck,
 		IgnoreLocalhost:     cfg.IgnoreLocalhost,
 		Logger:              logger,

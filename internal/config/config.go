@@ -27,6 +27,9 @@ type Config struct {
 	Secret string
 	// SaltRotation is "month" (default), "day" or "none".
 	SaltRotation string
+	// EnableClientSalt mixes a validated tracker payload salt into the session
+	// HMAC. Off by default so session IDs stay byte-for-byte unchanged.
+	EnableClientSalt bool
 	// ClientIPHeader is the header carrying the real client IP behind a proxy.
 	ClientIPHeader string
 	// TrustedProxies are the CIDRs whose ClientIPHeader is honoured.
@@ -203,6 +206,9 @@ func Load() (Config, error) {
 	c.QueryParamAllowlist = parseQueryParamAllowlist(env("TRICKLE_QUERY_PARAM_ALLOWLIST", ""))
 
 	var err error
+	if c.EnableClientSalt, err = envBool("TRICKLE_ENABLE_CLIENT_SALT", false); err != nil {
+		return Config{}, err
+	}
 	if c.TrustedProxies, err = parsePrefixes(env("TRICKLE_TRUSTED_PROXIES", defaultTrustedProxies)); err != nil {
 		return Config{}, err
 	}
