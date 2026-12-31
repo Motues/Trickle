@@ -45,6 +45,7 @@ type shareLinkResponse struct {
 	Name               string   `json:"name"`
 	Prefix             string   `json:"prefix"`
 	Filters            []string `json:"filters"`
+	Match              string   `json:"match"`
 	IncludeAnnotations bool     `json:"includeAnnotations"`
 	ExpiresAt          *int64   `json:"expiresAt"`
 	HasPassword        bool     `json:"hasPassword"`
@@ -91,6 +92,7 @@ func shareLinkToResponse(link *store.ShareLink) shareLinkResponse {
 		Name:               link.Name,
 		Prefix:             link.TokenPrefix,
 		Filters:            append([]string{}, filters...),
+		Match:              link.Match,
 		IncludeAnnotations: link.IncludeAnnotations,
 		ExpiresAt:          millisPtr(link.ExpiresAt),
 		HasPassword:        link.HasPassword(),
@@ -191,6 +193,7 @@ func canonicalShareFilters(raw []string) ([]string, error) {
 type createShareRequest struct {
 	Name               string   `json:"name"`
 	Filters            []string `json:"filters"`
+	Match              string   `json:"match"`
 	IncludeAnnotations bool     `json:"includeAnnotations"`
 	ExpiresAt          *int64   `json:"expiresAt"`
 	Password           string   `json:"password"`
@@ -285,6 +288,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		TokenHash:          tokenHash,
 		TokenPrefix:        tokenPrefix,
 		Filters:            filters,
+		Match:              req.Match,
 		IncludeAnnotations: req.IncludeAnnotations,
 		PasswordHash:       passwordHash,
 		ExpiresAt:          expiresAt,
@@ -447,6 +451,7 @@ type publicShareMeta struct {
 	WebsiteName        string   `json:"websiteName"`
 	Timezone           string   `json:"timezone"`
 	Filters            []string `json:"filters"`
+	Match              string   `json:"match"`
 	IncludeAnnotations bool     `json:"includeAnnotations"`
 	HasPassword        bool     `json:"hasPassword"`
 	ExpiresAt          *int64   `json:"expiresAt"`
@@ -469,6 +474,7 @@ func (s *Server) handlePublicShareMeta(w http.ResponseWriter, r *http.Request) {
 		WebsiteName:        site.Name,
 		Timezone:           site.Timezone,
 		Filters:            append([]string{}, filters...),
+		Match:              link.Match,
 		IncludeAnnotations: link.IncludeAnnotations,
 		HasPassword:        link.HasPassword(),
 		ExpiresAt:          millisPtr(link.ExpiresAt),
@@ -549,28 +555,32 @@ func (s *Server) handlePublicShareUnlock(w http.ResponseWriter, r *http.Request)
 // website and saved filters. Callers cannot pass filter parameters: the stored
 // filters are the only filter set. Time/unit/compare/search rules match the
 // admin analytics endpoints with stricter validation on compare/search.
-func (s *Server) parsePublicShareQuery(w http.ResponseWriter, r *http.Request, link *store.ShareLink, site *store.Website) (analytics.Query, string, bool) {
+func (s *Server) parsePublicShareQuery(w http.ResponseWriter, r *http.Request, link *store.ShareLink, site *store.Website) (analytics.Query, analytics.CompareMode, bool) {
 	params := r.URL.Query()
 	if params.Has("filter") {
 		writeError(w, http.StatusBadRequest, "filter is fixed by the share link")
-		return analytics.Query{}, "", false
+		return analytics.Query{}, analytics.CompareNone, false
+	}
+	if params.Has("match") {
+		writeError(w, http.StatusBadRequest, "match is fixed by the share link")
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 
 	loc, err := analytics.Location(site.Timezone)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
-		return analytics.Query{}, "", false
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 
 	startAt, hasStart, err := parseMillis(params.Get("startAt"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "startAt must be unix milliseconds")
-		return analytics.Query{}, "", false
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 	endAt, hasEnd, err := parseMillis(params.Get("endAt"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "endAt must be unix milliseconds")
-		return analytics.Query{}, "", false
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 	if !hasEnd {
 		endAt = s.now().UnixMilli()
@@ -588,27 +598,27 @@ func (s *Server) parsePublicShareQuery(w http.ResponseWriter, r *http.Request, l
 		unit, err = analytics.ParseUnit(raw)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "unit must be hour, day, week or month")
-			return analytics.Query{}, "", false
+			return analytics.Query{}, analytics.CompareNone, false
 		}
 	}
 
-	compareRaw := params.Get("compare")
-	if compareRaw != "" && compareRaw != "prev" {
-		writeError(w, http.StatusBadRequest, "compare must be prev when set")
-		return analytics.Query{}, "", false
+	compareMode, err := analytics.ParseCompare(params.Get("compare"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "compare must be prev or yoy when set")
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 
 	search := strings.TrimSpace(params.Get("search"))
 	if len(search) > 200 {
 		writeError(w, http.StatusBadRequest, "search is longer than 200 characters")
-		return analytics.Query{}, "", false
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 
 	filters, err := parseFilters(link.Filters)
 	if err != nil {
 		s.log.Error("public share: invalid stored filters", "share", link.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
-		return analytics.Query{}, "", false
+		return analytics.Query{}, analytics.CompareNone, false
 	}
 
 	q := analytics.Query{
@@ -619,8 +629,9 @@ func (s *Server) parsePublicShareQuery(w http.ResponseWriter, r *http.Request, l
 		Loc:       loc,
 		Filters:   filters,
 		Search:    search,
+		Match:     link.Match,
 	}
-	return q, compareRaw, true
+	return q, compareMode, true
 }
 
 func (s *Server) handlePublicShareStats(w http.ResponseWriter, r *http.Request) {
@@ -631,11 +642,11 @@ func (s *Server) handlePublicShareStats(w http.ResponseWriter, r *http.Request) 
 	if !s.requirePublicShareGrant(w, r, link) {
 		return
 	}
-	q, compareRaw, ok := s.parsePublicShareQuery(w, r, link, site)
+	q, compare, ok := s.parsePublicShareQuery(w, r, link, site)
 	if !ok {
 		return
 	}
-	stats, err := s.analytics.Stats(r.Context(), q, compareRaw == "prev")
+	stats, err := s.analytics.StatsMode(r.Context(), q, compare)
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return
@@ -652,11 +663,11 @@ func (s *Server) handlePublicSharePageviews(w http.ResponseWriter, r *http.Reque
 	if !s.requirePublicShareGrant(w, r, link) {
 		return
 	}
-	q, compareRaw, ok := s.parsePublicShareQuery(w, r, link, site)
+	q, compare, ok := s.parsePublicShareQuery(w, r, link, site)
 	if !ok {
 		return
 	}
-	result, err := s.analytics.PageviewsWithCompare(r.Context(), q, compareRaw == "prev")
+	result, err := s.analytics.PageviewsMode(r.Context(), q, compare)
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return
@@ -674,6 +685,7 @@ var shareMetricTypes = map[string]struct{}{
 	"device": {}, "screen": {}, "language": {}, "hostname": {}, "event": {},
 	"tag": {}, "utm_source": {}, "utm_medium": {}, "utm_campaign": {},
 	"utm_content": {}, "utm_term": {},
+	"gclid": {}, "fbclid": {}, "msclkid": {}, "ttclid": {}, "li_fat_id": {}, "twclid": {},
 }
 
 func (s *Server) handlePublicShareMetrics(w http.ResponseWriter, r *http.Request) {

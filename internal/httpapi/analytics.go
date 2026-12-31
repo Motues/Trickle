@@ -68,6 +68,11 @@ func (s *Server) analyticsQuery(w http.ResponseWriter, r *http.Request) (*store.
 		writeError(w, http.StatusBadRequest, err.Error())
 		return nil, analytics.Query{}, false
 	}
+	matchMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("match")))
+	if matchMode != "" && matchMode != analytics.FilterMatchAll && matchMode != analytics.FilterMatchAny {
+		writeError(w, http.StatusBadRequest, "match must be all or any")
+		return nil, analytics.Query{}, false
+	}
 
 	q := analytics.Query{
 		WebsiteID: site.ID,
@@ -77,6 +82,7 @@ func (s *Server) analyticsQuery(w http.ResponseWriter, r *http.Request) (*store.
 		Loc:       loc,
 		Filters:   filters,
 		Search:    strings.TrimSpace(r.URL.Query().Get("search")),
+		Match:     matchMode,
 	}
 	return site, q, true
 }
@@ -131,9 +137,12 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	compare := r.URL.Query().Get("compare") == "prev"
+	compare, ok := parseCompareParam(w, r)
+	if !ok {
+		return
+	}
 
-	stats, err := s.analytics.Stats(r.Context(), q, compare)
+	stats, err := s.analytics.StatsMode(r.Context(), q, compare)
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return
@@ -151,9 +160,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	compare := r.URL.Query().Get("compare") == "prev"
+	compare, ok := parseCompareParam(w, r)
+	if !ok {
+		return
+	}
 
-	result, err := s.analytics.Overview(r.Context(), q, compare)
+	result, err := s.analytics.OverviewMode(r.Context(), q, compare)
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return
@@ -166,12 +178,27 @@ func (s *Server) handlePageviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.analytics.PageviewsWithCompare(r.Context(), q, r.URL.Query().Get("compare") == "prev")
+	compare, ok := parseCompareParam(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.analytics.PageviewsMode(r.Context(), q, compare)
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return
 	}
 	s.writeCachedJSON(w, r, result)
+}
+
+// parseCompareParam validates compare=prev|yoy for the admin analytics routes.
+// An absent value disables comparison.
+func parseCompareParam(w http.ResponseWriter, r *http.Request) (analytics.CompareMode, bool) {
+	mode, err := analytics.ParseCompare(r.URL.Query().Get("compare"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "compare must be prev or yoy")
+		return analytics.CompareNone, false
+	}
+	return mode, true
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
@@ -265,6 +292,26 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 		PageLimit:  limit,
 		MinSamples: minSamples,
 	})
+	if err != nil {
+		s.writeAnalyticsError(w, err)
+		return
+	}
+	s.writeCachedJSON(w, r, result)
+}
+
+// handleAITraffic serves the AI traffic report: AI visit totals, trend and
+// provider/entry-page/channel/detection breakdowns.
+func (s *Server) handleAITraffic(w http.ResponseWriter, r *http.Request) {
+	_, q, ok := s.analyticsQuery(w, r)
+	if !ok {
+		return
+	}
+	limit, err := queryInt(r, "limit", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	result, err := s.analytics.AITraffic(r.Context(), q, analytics.AITrafficQuery{Limit: limit})
 	if err != nil {
 		s.writeAnalyticsError(w, err)
 		return

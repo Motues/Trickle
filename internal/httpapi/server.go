@@ -280,6 +280,7 @@ func (s *Server) routes() http.Handler {
 			r.Get("/websites/deleted", s.handleListDeletedWebsites)
 			r.Patch("/websites/{websiteID}", s.handleUpdateWebsite)
 			r.Delete("/websites/{websiteID}", s.handleDeleteWebsite)
+			r.Delete("/websites/{websiteID}/sessions/{sessionID}", s.handleDeleteSession)
 			r.Post("/websites/{websiteID}/reset", s.handleResetWebsite)
 			r.Post("/websites/{websiteID}/restore", s.handleRestoreWebsite)
 			r.Post("/websites/{websiteID}/purge", s.handlePurgeWebsite)
@@ -330,13 +331,17 @@ func (s *Server) routes() http.Handler {
 				{"/websites/{websiteID}/pageviews", s.handlePageviews},
 				{"/websites/{websiteID}/metrics", s.handleMetrics},
 				{"/websites/{websiteID}/vitals", s.handleVitals},
+				{"/websites/{websiteID}/ai", s.handleAITraffic},
 				{"/websites/{websiteID}/events", s.handleEvents},
 				{"/websites/{websiteID}/sessions", s.handleSessions},
 				{"/websites/{websiteID}/sessions/{sessionID}", s.handleSession},
+				{"/websites/{websiteID}/visitors", s.handleVisitorProfile},
 				{"/websites/{websiteID}/realtime", s.handleRealtime},
 				{"/websites/{websiteID}/realtime/stream", s.handleRealtimeStream},
 				{"/websites/{websiteID}/properties", s.handleEventProperties},
+				{"/websites/{websiteID}/properties/analysis", s.handlePropertyAnalysis},
 				{"/websites/{websiteID}/export", s.handleExport},
+				{"/websites/{websiteID}/export/aggregate", s.handleAggregateExport},
 				{"/websites/{websiteID}/annotations", s.handleListAnnotations},
 				{"/websites/{websiteID}/errors", s.handleErrors},
 				{"/websites/{websiteID}/errors/{fingerprint}", s.handleErrorDetail},
@@ -454,7 +459,7 @@ func (s *Server) timeoutsFor(path string) (read, write time.Duration) {
 		return 0, 0
 	case path == "/api/settings/geoip/local/upload":
 		return t.UploadRead, t.UploadWrite
-	case strings.HasPrefix(path, "/api/websites/") && strings.HasSuffix(path, "/export"):
+	case strings.HasPrefix(path, "/api/websites/") && (strings.HasSuffix(path, "/export") || strings.HasSuffix(path, "/export/aggregate")):
 		return t.ExportRead, t.ExportWrite
 	default:
 		return t.DefaultRead, t.DefaultWrite

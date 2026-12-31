@@ -16,6 +16,7 @@ type segmentResponse struct {
 	WebsiteID *string  `json:"websiteId"`
 	Name      string   `json:"name"`
 	Filters   []string `json:"filters"`
+	Match     string   `json:"match"`
 	CreatedAt int64    `json:"createdAt"`
 	UpdatedAt int64    `json:"updatedAt"`
 }
@@ -30,6 +31,7 @@ func segmentToResponse(segment *store.SavedSegment) segmentResponse {
 		WebsiteID: segment.WebsiteID,
 		Name:      segment.Name,
 		Filters:   append([]string{}, filters...),
+		Match:     segment.Match,
 		CreatedAt: segment.CreatedAt * 1000,
 		UpdatedAt: segment.UpdatedAt * 1000,
 	}
@@ -65,6 +67,7 @@ type createSegmentRequest struct {
 	WebsiteID string   `json:"websiteId"`
 	Name      string   `json:"name"`
 	Filters   []string `json:"filters"`
+	Match     string   `json:"match"`
 }
 
 func (s *Server) handleCreateSegment(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +86,7 @@ func (s *Server) handleCreateSegment(w http.ResponseWriter, r *http.Request) {
 		WebsiteID: strings.TrimSpace(req.WebsiteID),
 		Name:      req.Name,
 		Filters:   filters,
+		Match:     req.Match,
 	})
 	if err != nil {
 		s.writeStoreError(w, err)
@@ -94,6 +98,7 @@ func (s *Server) handleCreateSegment(w http.ResponseWriter, r *http.Request) {
 type updateSegmentRequest struct {
 	Name    *string   `json:"name"`
 	Filters *[]string `json:"filters"`
+	Match   *string   `json:"match"`
 }
 
 func (s *Server) handleUpdateSegment(w http.ResponseWriter, r *http.Request) {
@@ -112,13 +117,14 @@ func (s *Server) handleUpdateSegment(w http.ResponseWriter, r *http.Request) {
 		}
 		filters = &canonical
 	}
-	if req.Name == nil && filters == nil {
-		writeError(w, http.StatusBadRequest, "name or filters is required")
+	if req.Name == nil && filters == nil && req.Match == nil {
+		writeError(w, http.StatusBadRequest, "name, filters or match is required")
 		return
 	}
 	segment, err := s.st.UpdateSegment(r.Context(), chi.URLParam(r, "segmentID"), store.SavedSegmentUpdate{
 		Name:    req.Name,
 		Filters: filters,
+		Match:   req.Match,
 	})
 	if err != nil {
 		s.writeStoreError(w, err)
