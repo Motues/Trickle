@@ -117,6 +117,50 @@ func TestStopDrainsQueue(t *testing.T) {
 	}
 }
 
+func TestFlushCommitsPendingItems(t *testing.T) {
+	st, site := newTestStore(t)
+	ing := New(st, Options{QueueSize: 64, BatchSize: 512, FlushInterval: time.Hour, Logger: testLogger()})
+	ing.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = ing.Stop(ctx)
+	}()
+
+	ctx := context.Background()
+	if err := ing.Submit(ctx, Item{Event: &store.Event{
+		WebsiteID: site.ID, SessionID: "s1", VisitID: "v1", CreatedAt: 1, URLPath: "/",
+	}}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := ing.Flush(flushCtx); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	n, err := st.CountEvents(ctx, site.ID)
+	if err != nil {
+		t.Fatalf("CountEvents: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("events after Flush = %d, want 1", n)
+	}
+}
+
+func TestFlushAfterStop(t *testing.T) {
+	st, _ := newTestStore(t)
+	ing := New(st, Options{Logger: testLogger()})
+	ing.Start()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ing.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := ing.Flush(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Flush after Stop = %v, want ErrClosed", err)
+	}
+}
+
 func TestSubmitAfterStop(t *testing.T) {
 	st, site := newTestStore(t)
 	ing := New(st, Options{Logger: testLogger()})

@@ -409,6 +409,21 @@ func buildEvent(websiteID, sessionID, visitID string, p *Payload, props string, 
 	event.UTMCampaign = trunc(params.Get("utm_campaign"), 255)
 	event.UTMContent = trunc(params.Get("utm_content"), 255)
 	event.UTMTerm = trunc(params.Get("utm_term"), 255)
+	// Ad click IDs are attribution identifiers derived from the original URL
+	// too, even when url_query is stripped, redacted or allowlisted. Only the
+	// six recognized IDs are stored; the rest of the query string is never
+	// added to the database by this feature.
+	event.Gclid = trunc(params.Get("gclid"), 255)
+	event.Fbclid = trunc(params.Get("fbclid"), 255)
+	event.Msclkid = trunc(params.Get("msclkid"), 255)
+	event.Ttclid = trunc(params.Get("ttclid"), 255)
+	event.LiFatID = trunc(params.Get("li_fat_id"), 255)
+	event.Twclid = trunc(params.Get("twclid"), 255)
+	// AI detection markers are derived from the original URL like UTM values,
+	// even when url_query is stripped or allowlisted. Only the derived
+	// provider/channel/detection columns are stored, never these raw values.
+	event.GoogSrc = trunc(params.Get("googsrc"), 255)
+	event.OppRef = trunc(params.Get("oppref"), 255)
 
 	event.ReferrerDomain, event.ReferrerPath = referrerOf(page, p.Referrer)
 

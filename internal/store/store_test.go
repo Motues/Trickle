@@ -12,7 +12,7 @@ import (
 )
 
 // wantSchemaVersion is bumped whenever a migration is added.
-const wantSchemaVersion = 15
+const wantSchemaVersion = 20
 
 // newTestStore opens a store on a fresh temporary file. When migrate is true
 // the schema is applied before the store is returned.

@@ -16,8 +16,10 @@ type SavedSegment struct {
 	WebsiteID *string  `json:"websiteId"`
 	Name      string   `json:"name"`
 	Filters   []string `json:"filters"`
-	CreatedAt int64    `json:"createdAt"`
-	UpdatedAt int64    `json:"updatedAt"`
+	// Match is how Filters combine: "all" (AND, the legacy default) or "any" (OR).
+	Match     string `json:"match"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 // SavedSegmentInput creates a segment. WebsiteID is empty for a global segment.
@@ -25,18 +27,33 @@ type SavedSegmentInput struct {
 	WebsiteID string
 	Name      string
 	Filters   []string
+	Match     string
 }
 
 // SavedSegmentUpdate carries optional fields for a partial update.
 type SavedSegmentUpdate struct {
 	Name    *string
 	Filters *[]string
+	Match   *string
 }
 
 const (
 	maxSegmentNameBytes = 100
 	maxSegmentFilters   = 10
 )
+
+// normalizeMatch validates a saved filter combination mode. Empty defaults to
+// "all" so callers that predate match modes keep their AND behaviour.
+func normalizeMatch(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all", nil
+	case "any":
+		return "any", nil
+	default:
+		return "", fmt.Errorf("%w: match must be all or any", ErrInvalid)
+	}
+}
 
 func normalizeSegmentInput(name string, filters []string) (string, []string, error) {
 	name = strings.TrimSpace(name)
@@ -63,7 +80,7 @@ func normalizeSegmentInput(name string, filters []string) (string, []string, err
 	return name, out, nil
 }
 
-const segmentColumns = `id, website_id, name, filters, created_at, updated_at`
+const segmentColumns = `id, website_id, name, filters, match, created_at, updated_at`
 
 type segmentScanner interface {
 	Scan(dest ...any) error
@@ -75,8 +92,11 @@ func scanSegment(row segmentScanner) (*SavedSegment, error) {
 		websiteID  sql.NullString
 		rawFilters string
 	)
-	if err := row.Scan(&segment.ID, &websiteID, &segment.Name, &rawFilters, &segment.CreatedAt, &segment.UpdatedAt); err != nil {
+	if err := row.Scan(&segment.ID, &websiteID, &segment.Name, &rawFilters, &segment.Match, &segment.CreatedAt, &segment.UpdatedAt); err != nil {
 		return nil, err
+	}
+	if segment.Match == "" {
+		segment.Match = "all"
 	}
 	if websiteID.Valid {
 		id := websiteID.String
@@ -149,6 +169,10 @@ func (s *Store) CreateSegment(ctx context.Context, in SavedSegmentInput) (*Saved
 	if err != nil {
 		return nil, err
 	}
+	match, err := normalizeMatch(in.Match)
+	if err != nil {
+		return nil, err
+	}
 	if websiteID != "" {
 		var exists int
 		err := s.w.QueryRowContext(ctx,
@@ -169,6 +193,7 @@ func (s *Store) CreateSegment(ctx context.Context, in SavedSegmentInput) (*Saved
 		ID:        NewID(),
 		Name:      name,
 		Filters:   filters,
+		Match:     match,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -179,9 +204,9 @@ func (s *Store) CreateSegment(ctx context.Context, in SavedSegmentInput) (*Saved
 		websiteArg = websiteID
 	}
 	_, err = s.w.ExecContext(ctx,
-		`INSERT INTO saved_segment (id, website_id, name, filters, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		segment.ID, websiteArg, segment.Name, string(raw), segment.CreatedAt, segment.UpdatedAt,
+		`INSERT INTO saved_segment (id, website_id, name, filters, match, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		segment.ID, websiteArg, segment.Name, string(raw), segment.Match, segment.CreatedAt, segment.UpdatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -224,6 +249,15 @@ func (s *Store) UpdateSegment(ctx context.Context, id string, in SavedSegmentUpd
 		segment.Filters = filters
 		sets = append(sets, "filters = ?")
 		args = append(args, string(raw))
+	}
+	if in.Match != nil {
+		match, err := normalizeMatch(*in.Match)
+		if err != nil {
+			return nil, err
+		}
+		segment.Match = match
+		sets = append(sets, "match = ?")
+		args = append(args, match)
 	}
 	if len(sets) == 0 {
 		return segment, nil

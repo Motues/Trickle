@@ -36,6 +36,9 @@ type Item struct {
 	Event    *store.Event
 	Identify *Identify
 	Error    *store.ErrorEvent
+	// flush is an internal barrier item: when the writer reaches it, every
+	// earlier queued item has been committed and the channel is closed.
+	flush chan struct{}
 }
 
 // Options tunes the queue and flush cadence.
@@ -187,6 +190,33 @@ func (i *Ingester) Submit(ctx context.Context, item Item) error {
 	}
 }
 
+// Flush waits until every item submitted before the call has been written to
+// the database. It is used by destructive operations such as a privacy
+// deletion so queued events cannot arrive after the rows are removed. It takes
+// the admission write lock while enqueueing the barrier, so an in-flight
+// Submit either enqueues before the barrier (and is flushed) or waits until
+// Flush returns; a request accepted after that is new data and can recreate a
+// deleted visitor if they keep browsing.
+func (i *Ingester) Flush(ctx context.Context) error {
+	i.admission.Lock()
+	defer i.admission.Unlock()
+	if i.stopping.Load() {
+		return ErrClosed
+	}
+	ack := make(chan struct{})
+	select {
+	case i.queue <- Item{flush: ack}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Stop drains the queue and flushes the final batch.
 func (i *Ingester) Stop(ctx context.Context) error {
 	i.admission.Lock()
@@ -237,14 +267,24 @@ func (i *Ingester) run() {
 		i.flush(batch)
 		batch = batch[:0]
 	}
+	// handle processes one queued item. A flush barrier first commits the
+	// current partial batch so the barrier's ack covers everything before it.
+	handle := func(item Item) {
+		if item.flush != nil {
+			flush()
+			close(item.flush)
+			return
+		}
+		batch = append(batch, item)
+		if len(batch) >= i.opts.BatchSize {
+			flush()
+		}
+	}
 
 	for {
 		select {
 		case item := <-i.queue:
-			batch = append(batch, item)
-			if len(batch) >= i.opts.BatchSize {
-				flush()
-			}
+			handle(item)
 		case <-ticker.C:
 			flush()
 		case <-i.stopCh:
@@ -252,10 +292,7 @@ func (i *Ingester) run() {
 			for {
 				select {
 				case item := <-i.queue:
-					batch = append(batch, item)
-					if len(batch) >= i.opts.BatchSize {
-						flush()
-					}
+					handle(item)
 				default:
 					flush()
 					return

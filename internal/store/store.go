@@ -336,6 +336,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := goose.UpContext(ctx, s.w, "."); err != nil {
 		return fmt.Errorf("store: migrate up: %w", err)
 	}
+	if err := s.backfillAttribution(ctx); err != nil {
+		return fmt.Errorf("store: backfill attribution: %w", err)
+	}
+	if err := s.backfillClickIDs(ctx); err != nil {
+		return fmt.Errorf("store: backfill click ids: %w", err)
+	}
 	return nil
 }
 

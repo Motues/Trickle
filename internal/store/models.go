@@ -89,34 +89,47 @@ type Session struct {
 
 // Event is a single page view, custom event or performance sample.
 type Event struct {
-	ID             int64    `json:"id"`
-	WebsiteID      string   `json:"websiteId"`
-	SessionID      string   `json:"sessionId"`
-	VisitID        string   `json:"visitId"`
-	CreatedAt      int64    `json:"createdAt"`
-	EventType      int      `json:"eventType"`
-	URLPath        string   `json:"urlPath"`
-	URLQuery       string   `json:"urlQuery"`
-	PageTitle      string   `json:"pageTitle"`
-	Hostname       string   `json:"hostname"`
-	ReferrerPath   string   `json:"referrerPath"`
-	ReferrerDomain string   `json:"referrerDomain"`
-	UTMSource      string   `json:"utmSource"`
-	UTMMedium      string   `json:"utmMedium"`
-	UTMCampaign    string   `json:"utmCampaign"`
-	UTMContent     string   `json:"utmContent"`
-	UTMTerm        string   `json:"utmTerm"`
-	EventName      string   `json:"eventName"`
-	Tag            string   `json:"tag"`
-	Props          string   `json:"props"`
-	LCP            *float64 `json:"lcp"`
-	INP            *float64 `json:"inp"`
-	CLS            *float64 `json:"cls"`
-	FCP            *float64 `json:"fcp"`
-	TTFB           *float64 `json:"ttfb"`
+	ID             int64  `json:"id"`
+	WebsiteID      string `json:"websiteId"`
+	SessionID      string `json:"sessionId"`
+	VisitID        string `json:"visitId"`
+	CreatedAt      int64  `json:"createdAt"`
+	EventType      int    `json:"eventType"`
+	URLPath        string `json:"urlPath"`
+	URLQuery       string `json:"urlQuery"`
+	PageTitle      string `json:"pageTitle"`
+	Hostname       string `json:"hostname"`
+	ReferrerPath   string `json:"referrerPath"`
+	ReferrerDomain string `json:"referrerDomain"`
+	UTMSource      string `json:"utmSource"`
+	UTMMedium      string `json:"utmMedium"`
+	UTMCampaign    string `json:"utmCampaign"`
+	UTMContent     string `json:"utmContent"`
+	UTMTerm        string `json:"utmTerm"`
+	// Ad click identifiers are derived from the original page URL and stored
+	// for that event only. Entry attribution lives in the entry_* columns and
+	// is not exposed; the JSON keys keep the canonical parameter names.
+	Gclid     string   `json:"gclid"`
+	Fbclid    string   `json:"fbclid"`
+	Msclkid   string   `json:"msclkid"`
+	Ttclid    string   `json:"ttclid"`
+	LiFatID   string   `json:"li_fat_id"`
+	Twclid    string   `json:"twclid"`
+	EventName string   `json:"eventName"`
+	Tag       string   `json:"tag"`
+	Props     string   `json:"props"`
+	LCP       *float64 `json:"lcp"`
+	INP       *float64 `json:"inp"`
+	CLS       *float64 `json:"cls"`
+	FCP       *float64 `json:"fcp"`
+	TTFB      *float64 `json:"ttfb"`
 	// SourceKey is non-empty only for events created by an external import; it
 	// makes repeated imports idempotent and is never exposed by the API.
 	SourceKey string `json:"-"`
+	// GoogSrc and OppRef are transient collection inputs used to derive AI
+	// attribution. They are never stored as raw query values themselves.
+	GoogSrc string `json:"-"`
+	OppRef  string `json:"-"`
 }
 
 // NewID returns a random RFC 4122 version 4 UUID. Website IDs are exposed in

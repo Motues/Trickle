@@ -20,6 +20,8 @@ type ShareLink struct {
 	TokenHash   string
 	TokenPrefix string
 	Filters     []string
+	// Match is how Filters combine: "all" (AND, the legacy default) or "any" (OR).
+	Match string
 	// IncludeAnnotations controls whether the website's annotations are exposed
 	// on the public share dashboard. It is false by default.
 	IncludeAnnotations bool
@@ -49,6 +51,7 @@ type ShareLinkInput struct {
 	TokenHash          string
 	TokenPrefix        string
 	Filters            []string
+	Match              string
 	IncludeAnnotations bool
 	PasswordHash       string
 	ExpiresAt          *int64
@@ -63,7 +66,7 @@ const shareLinkTouchInterval = int64(60)
 
 // shareLinkColumns is the shared SELECT list so scans stay in sync.
 const shareLinkColumns = `id, website_id, name, token_hash, token_prefix, filters,
-	include_annotations,
+	match, include_annotations,
 	password_hash, expires_at, created_at, last_used_at, revoked_at`
 
 type shareLinkScanner interface {
@@ -81,7 +84,7 @@ func scanShareLink(row shareLinkScanner) (*ShareLink, error) {
 	)
 	if err := row.Scan(
 		&link.ID, &link.WebsiteID, &link.Name, &link.TokenHash, &link.TokenPrefix,
-		&rawFilters, &link.IncludeAnnotations, &password, &expiresAt, &link.CreatedAt, &lastUsedAt, &revokedAt,
+		&rawFilters, &link.Match, &link.IncludeAnnotations, &password, &expiresAt, &link.CreatedAt, &lastUsedAt, &revokedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -93,6 +96,9 @@ func scanShareLink(row shareLinkScanner) (*ShareLink, error) {
 	}
 	if link.Filters == nil {
 		link.Filters = []string{}
+	}
+	if link.Match == "" {
+		link.Match = "all"
 	}
 	if password.Valid {
 		link.PasswordHash = password.String
@@ -138,6 +144,10 @@ func (s *Store) CreateShareLink(ctx context.Context, in ShareLinkInput) (*ShareL
 	if len(in.Filters) > maxShareLinkFilters {
 		return nil, fmt.Errorf("%w: too many filters (max %d)", ErrInvalid, maxShareLinkFilters)
 	}
+	match, err := normalizeMatch(in.Match)
+	if err != nil {
+		return nil, err
+	}
 	filters := in.Filters
 	if filters == nil {
 		filters = []string{}
@@ -173,6 +183,7 @@ func (s *Store) CreateShareLink(ctx context.Context, in ShareLinkInput) (*ShareL
 		TokenHash:          in.TokenHash,
 		TokenPrefix:        in.TokenPrefix,
 		Filters:            append([]string{}, filters...),
+		Match:              match,
 		IncludeAnnotations: in.IncludeAnnotations,
 		PasswordHash:       in.PasswordHash,
 		CreatedAt:          now,
@@ -193,11 +204,11 @@ func (s *Store) CreateShareLink(ctx context.Context, in ShareLinkInput) (*ShareL
 
 	_, err = s.w.ExecContext(ctx,
 		`INSERT INTO share_link
-			(id, website_id, name, token_hash, token_prefix, filters, include_annotations,
+			(id, website_id, name, token_hash, token_prefix, filters, match, include_annotations,
 			 password_hash, expires_at, created_at, last_used_at, revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
 		link.ID, link.WebsiteID, link.Name, link.TokenHash, link.TokenPrefix,
-		string(rawFilters), link.IncludeAnnotations, password, expiresAt, link.CreatedAt,
+		string(rawFilters), link.Match, link.IncludeAnnotations, password, expiresAt, link.CreatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {

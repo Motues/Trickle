@@ -61,8 +61,14 @@ func insertImportedEvents(ctx context.Context, tx *sql.Tx, events []Event, sourc
 		b.WriteString(`INSERT OR IGNORE INTO event
 			(website_id, session_id, visit_id, created_at, event_type, url_path, url_query,
 			 page_title, hostname, referrer_path, referrer_domain, entry_referrer_path,
-			 entry_referrer_domain, utm_source, utm_medium,
-			 utm_campaign, utm_content, utm_term, event_name, tag, props, lcp, inp, cls, fcp, ttfb, source_key)
+			 entry_referrer_domain, entry_utm_source, entry_utm_medium, entry_utm_campaign,
+			 entry_utm_content, entry_utm_term,
+			 entry_gclid, entry_fbclid, entry_msclkid, entry_ttclid, entry_li_fat_id, entry_twclid,
+			 ai_provider, ai_channel, ai_detection,
+			 utm_source, utm_medium,
+			 utm_campaign, utm_content, utm_term,
+			 gclid, fbclid, msclkid, ttclid, li_fat_id, twclid,
+			 event_name, tag, props, lcp, inp, cls, fcp, ttfb, source_key)
 			VALUES `)
 		b.WriteString(placeholders(len(chunk), eventColumns+1))
 		args := make([]any, 0, len(chunk)*(eventColumns+1))
@@ -86,7 +92,11 @@ func insertImportedEvents(ctx context.Context, tx *sql.Tx, events []Event, sourc
 				e.URLPath, e.URLQuery, e.PageTitle, e.Hostname,
 				e.ReferrerPath, e.ReferrerDomain,
 				source.path, source.domain,
+				source.utmSource, source.utmMedium, source.utmCampaign, source.utmContent, source.utmTerm,
+				source.gclid, source.fbclid, source.msclkid, source.ttclid, source.liFatID, source.twclid,
+				source.aiProvider, source.aiChannel, source.aiDetection,
 				e.UTMSource, e.UTMMedium, e.UTMCampaign, e.UTMContent, e.UTMTerm,
+				e.Gclid, e.Fbclid, e.Msclkid, e.Ttclid, e.LiFatID, e.Twclid,
 				e.EventName, e.Tag, props,
 				e.LCP, e.INP, e.CLS, e.FCP, e.TTFB, e.SourceKey,
 			)
