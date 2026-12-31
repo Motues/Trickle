@@ -9,6 +9,7 @@ import { websites } from './stores/websites'
 import { t } from './i18n'
 import { startRangeAutoRefresh } from './lib/range'
 import AccountView from './views/AccountView.vue'
+import AiTrafficView from './views/AiTrafficView.vue'
 import EventsView from './views/EventsView.vue'
 import ErrorsView from './views/ErrorsView.vue'
 import ForcePasswordChangeView from './views/ForcePasswordChangeView.vue'
@@ -16,12 +17,14 @@ import LoginView from './views/LoginView.vue'
 import NotFoundView from './views/NotFoundView.vue'
 import OverviewView from './views/OverviewView.vue'
 import RealtimeView from './views/RealtimeView.vue'
+import ReportsView from './views/ReportsView.vue'
 import SessionsView from './views/SessionsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import ShareView from './views/ShareView.vue'
 import SystemSettingsView from './views/SystemSettingsView.vue'
 import UtmView from './views/UtmView.vue'
 import VitalsView from './views/VitalsView.vue'
+import VisitorView from './views/VisitorView.vue'
 import WebsitesView from './views/WebsitesView.vue'
 
 const route = useRoute()
@@ -50,6 +53,12 @@ const currentView = computed(() => {
       return SessionsView
     case 'utm':
       return UtmView
+    case 'ai':
+      return AiTrafficView
+    case 'visitors':
+      return VisitorView
+    case 'reports':
+      return ReportsView
     case 'settings':
       return SettingsView
     case 'account':

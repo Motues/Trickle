@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Filter, MetricValue } from '../api/types'
+import type { Filter, FilterMatch, MetricValue } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
-import FilterChips from '../components/FilterChips.vue'
+import ExportCsvLink from '../components/ExportCsvLink.vue'
+import FilterBuilder from '../components/FilterBuilder.vue'
 import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
@@ -23,12 +24,13 @@ import {
 } from '../lib/utm'
 import type { UtmType } from '../lib/utm'
 import { navigate } from '../router'
-import { useSiteFilters } from '../stores/siteFilters'
+import { useSiteFilters, useSiteMatch } from '../stores/siteFilters'
 import { websites } from '../stores/websites'
 
 const { id, detailError } = useSite()
 /** The same filter set the overview uses, so a row filter survives the jump. */
 const filters = useSiteFilters(id)
+const matchMode = useSiteMatch(id)
 
 const tabs = computed(() => utmDimensions())
 const activeType = ref<UtmType>(UTM_DIMENSIONS[0].type)
@@ -51,6 +53,20 @@ let debounceTimer: number | null = null
 
 const hasNext = computed(() => utmHasNext(rows.value.length, UTM_PAGE_SIZE))
 const hasActiveQuery = computed(() => filters.value.length > 0 || appliedSearch.value !== '')
+const exportHref = computed(() => {
+  const siteId = id.value
+  if (!siteId) return ''
+  const range = currentRange.value
+  return api.aggregateExportPath(siteId, {
+    report: 'metrics',
+    type: activeType.value,
+    startAt: range.startAt,
+    endAt: range.endAt,
+    filters: filters.value,
+    match: matchMode.value,
+    search: appliedSearch.value || undefined,
+  })
+})
 const emptyTitle = computed(() =>
   hasActiveQuery.value ? t('utm.empty.filteredTitle') : t('utm.empty.title'),
 )
@@ -79,6 +95,7 @@ async function load(): Promise<void> {
       startAt: range.startAt,
       endAt: range.endAt,
       filters: filters.value,
+      match: matchMode.value,
       limit: UTM_PAGE_SIZE,
       offset: utmOffset(page.value, UTM_PAGE_SIZE),
       search: appliedSearch.value || undefined,
@@ -191,23 +208,21 @@ function toggleRow(value: string): void {
   void load()
 }
 
-function removeFilter(index: number): void {
-  const current = filters.value
-  if (index < 0 || index >= current.length) return
-  filters.value = current.filter((_, position) => position !== index)
+function updateFilters(next: Filter[]): void {
+  filters.value = next
   page.value = 1
   void load()
 }
 
-function clearFilters(): void {
-  if (filters.value.length === 0) return
-  filters.value = []
+function updateMatch(next: FilterMatch): void {
+  matchMode.value = next
   page.value = 1
   void load()
 }
 
-function applySegment(next: Filter[]): void {
+function applySegment(next: Filter[], nextMatch: FilterMatch): void {
   filters.value = [...next]
+  matchMode.value = nextMatch
   page.value = 1
   void load()
 }
@@ -271,18 +286,26 @@ onBeforeUnmount(() => {
           <h2 class="section-title">{{ t('utm.title') }}</h2>
           <p class="utm-description">{{ t('utm.description') }}</p>
         </div>
-        <button
-          class="btn btn-sm utm-overview-link"
-          type="button"
-          :title="t('utm.viewInOverviewHint')"
-          @click="openOverview"
-        >
-          {{ t('utm.viewInOverview') }}
-        </button>
+        <div class="utm-head-actions">
+          <ExportCsvLink :href="exportHref" />
+          <button
+            class="btn btn-sm utm-overview-link"
+            type="button"
+            :title="t('utm.viewInOverviewHint')"
+            @click="openOverview"
+          >
+            {{ t('utm.viewInOverview') }}
+          </button>
+        </div>
       </header>
 
-      <SegmentBar :website-id="id" :filters="filters" @apply="applySegment" />
-      <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
+      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
+      <FilterBuilder
+        :filters="filters"
+        :match="matchMode"
+        @update:filters="updateFilters"
+        @update:match="updateMatch"
+      />
 
       <div class="utm-tabs" role="tablist" :aria-label="t('utm.tabsAria')">
         <button
@@ -291,9 +314,10 @@ onBeforeUnmount(() => {
           class="utm-tab"
           type="button"
           role="tab"
-          :class="{ 'is-active': tab.type === activeType }"
+          :class="{ 'is-active': tab.type === activeType, 'utm-tab-click': tab.group === 'click' }"
           :aria-selected="tab.type === activeType"
           :data-type="tab.type"
+          :data-group="tab.group"
           @click="selectDimension(tab.type)"
         >
           {{ tab.label }}
@@ -443,6 +467,13 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.utm-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .utm-description {
   max-width: 720px;
   margin: 4px 0 0;
@@ -485,6 +516,25 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.utm-tab-click {
+  color: var(--text-subtle);
+}
+
+.utm-tab[data-type='gclid'] {
+  position: relative;
+  margin-left: 8px;
+}
+
+.utm-tab[data-type='gclid']::before {
+  position: absolute;
+  top: 20%;
+  bottom: 20%;
+  left: -5px;
+  width: 1px;
+  background: var(--border);
+  content: '';
 }
 
 .utm-toolbar {

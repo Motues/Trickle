@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { t } from '../i18n'
 import type { Delta } from '../lib/format'
+import { sparklineGeometry } from '../lib/sparkline'
 
 const props = withDefaults(
   defineProps<{
@@ -11,8 +12,12 @@ const props = withDefaults(
     /** Which direction is considered an improvement. */
     goodWhen?: 'up' | 'down'
     loading?: boolean
+    /** Label after the delta, e.g. comparison period description. */
+    compareLabel?: string
+    /** Bucketed metric values for the inline trend sparkline. */
+    sparkline?: number[]
   }>(),
-  { delta: null, goodWhen: 'up', loading: false },
+  { delta: null, goodWhen: 'up', loading: false, compareLabel: '', sparkline: () => [] },
 )
 
 const tone = computed(() => {
@@ -26,6 +31,11 @@ const arrow = computed(() => {
   if (!props.delta || props.delta.direction === 0) return '→'
   return props.delta.direction > 0 ? '↑' : '↓'
 })
+
+const sparkline = computed(() => sparklineGeometry(props.sparkline))
+const sparklineLabel = computed(() =>
+  t('components.kpi.sparklineAria', { label: props.label }),
+)
 </script>
 
 <template>
@@ -42,7 +52,21 @@ const arrow = computed(() => {
           <span class="kpi-arrow" aria-hidden="true">{{ arrow }}</span>
           <span class="num">{{ delta.text }}</span>
         </span>
-        <span v-if="delta" class="kpi-vs">{{ t('components.kpi.vsPrevious') }}</span>
+        <span v-if="delta" class="kpi-vs">{{
+          compareLabel || t('components.kpi.vsPrevious')
+        }}</span>
+      </div>
+      <div v-if="sparkline" class="kpi-sparkline">
+        <svg
+          class="kpi-sparkline-svg"
+          viewBox="0 0 100 30"
+          preserveAspectRatio="none"
+          role="img"
+          :aria-label="sparklineLabel"
+        >
+          <path class="kpi-sparkline-area" :d="sparkline.area" />
+          <path class="kpi-sparkline-line" :d="sparkline.line" />
+        </svg>
       </div>
     </template>
   </div>

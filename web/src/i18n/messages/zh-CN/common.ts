@@ -10,4 +10,6 @@ export const commonZh = {
   'common.cancel': '取消',
   'common.saving': '保存中…',
   'common.noData': '暂无数据',
+  'common.exportCsv': '导出 CSV',
+  'common.exportCsvHint': '按当前筛选条件导出聚合数据为 CSV',
 }

@@ -5,18 +5,35 @@ import { t } from '../i18n'
 /** Rows requested per page. The metrics API caps one page at 100 rows. */
 export const UTM_PAGE_SIZE = 20
 
-/** The five UTM metrics exposed by `GET /api/websites/{id}/metrics`. */
-export type UtmType = Extract<MetricType, `utm_${string}`>
+/** Advertising click IDs that join the UTM report as attribution dimensions. */
+export const CLICK_ID_TYPES = [
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'ttclid',
+  'li_fat_id',
+  'twclid',
+] as const
+
+export type ClickIdType = (typeof CLICK_ID_TYPES)[number]
+
+/** The UTM metrics and click IDs exposed by `GET /api/websites/{id}/metrics`. */
+export type UtmType = Extract<MetricType, `utm_${string}`> | ClickIdType
+
+/** Visual grouping of the report tabs: classic UTM parameters or click IDs. */
+export type UtmGroup = 'utm' | 'click'
 
 export interface UtmDimension {
   /** Stable tab id, also used for DOM data attributes. */
-  key: 'source' | 'medium' | 'campaign' | 'content' | 'term'
+  key: 'source' | 'medium' | 'campaign' | 'content' | 'term' | ClickIdType
   /** Metric type sent to the metrics endpoint. */
   type: UtmType
   /** Localized tab label. */
   labelKey: MessageKey
   /** Filter field written when a row is selected. */
   filterField: FilterField
+  /** Which family the tab belongs to (drives `data-group` and styling). */
+  group: UtmGroup
 }
 
 /**
@@ -24,16 +41,77 @@ export interface UtmDimension {
  * filter field, so the tab strip and the row-filter action stay in sync.
  */
 export const UTM_DIMENSIONS: readonly UtmDimension[] = [
-  { key: 'source', type: 'utm_source', labelKey: 'utm.tab.source', filterField: 'utm_source' },
-  { key: 'medium', type: 'utm_medium', labelKey: 'utm.tab.medium', filterField: 'utm_medium' },
+  {
+    key: 'source',
+    type: 'utm_source',
+    labelKey: 'utm.tab.source',
+    filterField: 'utm_source',
+    group: 'utm',
+  },
+  {
+    key: 'medium',
+    type: 'utm_medium',
+    labelKey: 'utm.tab.medium',
+    filterField: 'utm_medium',
+    group: 'utm',
+  },
   {
     key: 'campaign',
     type: 'utm_campaign',
     labelKey: 'utm.tab.campaign',
     filterField: 'utm_campaign',
+    group: 'utm',
   },
-  { key: 'content', type: 'utm_content', labelKey: 'utm.tab.content', filterField: 'utm_content' },
-  { key: 'term', type: 'utm_term', labelKey: 'utm.tab.term', filterField: 'utm_term' },
+  {
+    key: 'content',
+    type: 'utm_content',
+    labelKey: 'utm.tab.content',
+    filterField: 'utm_content',
+    group: 'utm',
+  },
+  {
+    key: 'term',
+    type: 'utm_term',
+    labelKey: 'utm.tab.term',
+    filterField: 'utm_term',
+    group: 'utm',
+  },
+  { key: 'gclid', type: 'gclid', labelKey: 'utm.tab.gclid', filterField: 'gclid', group: 'click' },
+  {
+    key: 'fbclid',
+    type: 'fbclid',
+    labelKey: 'utm.tab.fbclid',
+    filterField: 'fbclid',
+    group: 'click',
+  },
+  {
+    key: 'msclkid',
+    type: 'msclkid',
+    labelKey: 'utm.tab.msclkid',
+    filterField: 'msclkid',
+    group: 'click',
+  },
+  {
+    key: 'ttclid',
+    type: 'ttclid',
+    labelKey: 'utm.tab.ttclid',
+    filterField: 'ttclid',
+    group: 'click',
+  },
+  {
+    key: 'li_fat_id',
+    type: 'li_fat_id',
+    labelKey: 'utm.tab.li_fat_id',
+    filterField: 'li_fat_id',
+    group: 'click',
+  },
+  {
+    key: 'twclid',
+    type: 'twclid',
+    labelKey: 'utm.tab.twclid',
+    filterField: 'twclid',
+    group: 'click',
+  },
 ]
 
 /** Built lazily so tab labels follow the active language. */

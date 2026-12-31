@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Annotation, Filter, OverviewQuery } from '../api/types'
+import type { Annotation, CompareMode, Filter, FilterMatch, OverviewQuery } from '../api/types'
 import { t } from '../i18n'
 import { isCountryCode, countryLabel } from '../lib/countries'
 import type { Delta } from '../lib/format'
 import { computeDelta, formatDuration, formatNumber, formatRatio } from '../lib/format'
+import type { ChartZoomPayload } from '../lib/chart'
 import type { MapSelection } from '../lib/map'
 import { CHINA_REGIONS } from '../lib/map'
 import { overviewMetrics } from '../lib/metrics'
@@ -18,13 +19,16 @@ import {
   overviewMetricValues,
 } from '../lib/overview'
 import type { OverviewState } from '../lib/overview'
-import { currentRange } from '../lib/range'
+import { currentRange, setCustomRange } from '../lib/range'
+import { kpiSparklineSeries } from '../lib/sparkline'
+import { toast } from '../lib/toast'
 import { useSite } from '../lib/useSite'
-import { useSiteFilters } from '../stores/siteFilters'
+import { useSiteFilters, useSiteMatch } from '../stores/siteFilters'
 import { websites } from '../stores/websites'
 import ErrorState from '../components/ErrorState.vue'
 import AnnotationsPanel from '../components/AnnotationsPanel.vue'
-import FilterChips from '../components/FilterChips.vue'
+import ExportCsvLink from '../components/ExportCsvLink.vue'
+import FilterBuilder from '../components/FilterBuilder.vue'
 import KpiCard from '../components/KpiCard.vue'
 import MetricList from '../components/MetricList.vue'
 import SegmentBar from '../components/SegmentBar.vue'
@@ -36,6 +40,7 @@ interface KpiItem {
   value: string
   delta: Delta | null
   goodWhen: 'up' | 'down'
+  sparkline: number[]
 }
 
 const { id, website, timezone, detailError } = useSite()
@@ -79,9 +84,31 @@ const metricCards = computed(() =>
 )
 
 const filters = useSiteFilters(id)
+const matchMode = useSiteMatch(id)
 const annotations = ref<Annotation[]>([])
-const showComparison = ref(true)
+const compareMode = ref<'none' | CompareMode>('prev')
+const compareOptions = computed<{ value: 'none' | CompareMode; label: string }[]>(() => [
+  { value: 'none', label: t('overview.compare.none') },
+  { value: 'prev', label: t('overview.compare.prev') },
+  { value: 'yoy', label: t('overview.compare.yoy') },
+])
+const compareLabel = computed(() =>
+  compareMode.value === 'yoy' ? t('components.kpi.vsPreviousYear') : t('components.kpi.vsPrevious'),
+)
 const range = computed(() => currentRange.value)
+
+const exportHref = computed(() => {
+  const siteId = id.value
+  if (!siteId) return ''
+  return api.aggregateExportPath(siteId, {
+    report: 'overview',
+    startAt: range.value.startAt,
+    endAt: range.value.endAt,
+    filters: filters.value,
+    match: matchMode.value,
+    compare: compareMode.value === 'none' ? undefined : compareMode.value,
+  })
+})
 
 function fetchOverview(siteId: string, query: OverviewQuery) {
   return api.overview(siteId, query)
@@ -93,7 +120,8 @@ function overviewQuery(): OverviewQuery {
     startAt: range.startAt,
     endAt: range.endAt,
     filters: filters.value,
-    compare: true,
+    match: matchMode.value,
+    compare: compareMode.value === 'none' ? undefined : compareMode.value,
   }
 }
 
@@ -103,10 +131,13 @@ async function load(): Promise<void> {
   await loadOverview(overviewState, fetchOverview, siteId, overviewQuery())
 }
 
+const kpiSparklines = computed(() => kpiSparklineSeries(overviewState.data?.kpiSeries))
+
 const kpis = computed<KpiItem[]>(() => {
   const data = statsState.value.data
   if (!data) return []
   const previous = data.comparison
+  const sparklines = kpiSparklines.value
 
   const bounceRate = data.visits > 0 ? data.bounces / data.visits : 0
   const previousBounceRate =
@@ -121,24 +152,28 @@ const kpis = computed<KpiItem[]>(() => {
       value: formatNumber(data.pageviews),
       delta: previous ? computeDelta(data.pageviews, previous.pageviews) : null,
       goodWhen: 'up',
+      sparkline: sparklines.pageviews,
     },
     {
       label: t('overview.kpi.visitors'),
       value: formatNumber(data.visitors),
       delta: previous ? computeDelta(data.visitors, previous.visitors) : null,
       goodWhen: 'up',
+      sparkline: sparklines.visitors,
     },
     {
       label: t('overview.kpi.visits'),
       value: formatNumber(data.visits),
       delta: previous ? computeDelta(data.visits, previous.visits) : null,
       goodWhen: 'up',
+      sparkline: sparklines.visits,
     },
     {
       label: t('overview.kpi.bounceRate'),
       value: data.visits > 0 ? formatRatio(bounceRate) : '—',
       delta: previousBounceRate !== null ? computeDelta(bounceRate, previousBounceRate) : null,
       goodWhen: 'down',
+      sparkline: sparklines.bounceRate,
     },
     {
       label: t('overview.kpi.avgDuration'),
@@ -148,9 +183,22 @@ const kpis = computed<KpiItem[]>(() => {
           ? computeDelta(averageDuration, previousAverageDuration)
           : null,
       goodWhen: 'up',
+      sparkline: sparklines.avgDuration,
     },
   ]
 })
+
+/** Zooms the shared date range into the clicked chart bucket. */
+function onZoom(payload: ChartZoomPayload): void {
+  const result = setCustomRange(payload.startAt, payload.endAt)
+  if (result === 'order') {
+    toast.error(t('dateRange.error.order'))
+    return
+  }
+  if (result === 'span') {
+    toast.error(t('dateRange.error.span'))
+  }
+}
 
 const kpiLoading = computed(() => statsState.value.loading && !statsState.value.data)
 const showEmptyHint = computed(
@@ -203,19 +251,19 @@ function onMetricSelect(metric: OverviewMetric, value: string): void {
   void load()
 }
 
-function removeFilter(index: number): void {
-  filters.value = filters.value.filter((_, position) => position !== index)
+function updateFilters(next: Filter[]): void {
+  filters.value = next
   void load()
 }
 
-function clearFilters(): void {
-  if (filters.value.length === 0) return
-  filters.value = []
+function updateMatch(next: FilterMatch): void {
+  matchMode.value = next
   void load()
 }
 
-function applySegment(next: Filter[]): void {
+function applySegment(next: Filter[], nextMatch: FilterMatch): void {
   filters.value = [...next]
+  matchMode.value = nextMatch
   void load()
 }
 
@@ -224,6 +272,10 @@ function retryWebsite(): void {
 }
 
 watch(currentRange, () => {
+  void load()
+})
+
+watch(compareMode, () => {
   void load()
 })
 
@@ -253,6 +305,10 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
+      <div class="overview-actions">
+        <ExportCsvLink :href="exportHref" />
+      </div>
+
       <div v-if="showEmptyHint" class="notice">
         <div>
           <p class="notice-title">{{ t('overview.empty.title') }}</p>
@@ -263,8 +319,13 @@ onBeforeUnmount(() => {
         </a>
       </div>
 
-      <SegmentBar :website-id="id" :filters="filters" @apply="applySegment" />
-      <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
+      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
+      <FilterBuilder
+        :filters="filters"
+        :match="matchMode"
+        @update:filters="updateFilters"
+        @update:match="updateMatch"
+      />
 
       <ErrorState
         v-if="statsState.error && !statsState.data"
@@ -283,6 +344,8 @@ onBeforeUnmount(() => {
             :value="kpi.value"
             :delta="kpi.delta"
             :good-when="kpi.goodWhen"
+            :compare-label="compareLabel"
+            :sparkline="kpi.sparkline"
           />
         </template>
       </section>
@@ -290,15 +353,19 @@ onBeforeUnmount(() => {
       <section class="chart-section">
         <div class="section-head">
           <h2 class="section-title">{{ t('overview.trend.title') }}</h2>
-          <button
-            class="btn btn-sm"
-            :class="{ 'btn-primary': showComparison }"
-            type="button"
-            :aria-pressed="showComparison"
-            @click="showComparison = !showComparison"
-          >
-            {{ t('components.chart.showCompare') }}
-          </button>
+          <div class="compare-switch" role="group" :aria-label="t('overview.compare.label')">
+            <button
+              v-for="option in compareOptions"
+              :key="option.value"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': compareMode === option.value }"
+              type="button"
+              :aria-pressed="compareMode === option.value"
+              @click="compareMode = option.value"
+            >
+              {{ option.label }}
+            </button>
+          </div>
         </div>
         <div v-if="seriesState.loading && !seriesState.data" class="skeleton chart-skeleton" />
         <ErrorState
@@ -312,8 +379,11 @@ onBeforeUnmount(() => {
           :granularity="seriesState.data?.unit ?? 'hour'"
           :timezone="timezone"
           :height="300"
-          :comparison="showComparison ? (seriesState.data?.comparison?.series ?? []) : []"
+          :comparison="compareMode === 'none' ? [] : (seriesState.data?.comparison?.series ?? [])"
+          :compare-mode="compareMode === 'yoy' ? 'yoy' : 'prev'"
           :annotations="annotations"
+          :range-end-at="range.endAt"
+          @zoom="onZoom"
         />
       </section>
 
@@ -355,3 +425,17 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.overview-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 0 6px;
+}
+
+.compare-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+</style>

@@ -23,6 +23,7 @@ import { t } from '../i18n'
 import { annotationCategoryLabel } from '../lib/annotations'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
+import type { ChartZoomPayload } from '../lib/chart'
 import type { Delta } from '../lib/format'
 import {
   computeDelta,
@@ -32,9 +33,10 @@ import {
   formatRatio,
 } from '../lib/format'
 import { filterFieldLabel, overviewMetrics } from '../lib/metrics'
-import { currentRange, setRangeTimezone } from '../lib/range'
+import { currentRange, setCustomRange, setRangeTimezone } from '../lib/range'
 import { parseShareFilters, sharePublicErrorKind } from '../lib/share'
 import type { SharePublicError } from '../lib/share'
+import { toast } from '../lib/toast'
 
 const props = defineProps<{ token: string }>()
 
@@ -117,6 +119,8 @@ function opLabel(op: FilterOp): string {
       return t('share.op.neq')
     case 'contains':
       return t('share.op.contains')
+    case 'not_contains':
+      return t('share.op.not_contains')
     case 'in':
       return t('share.op.in')
   }
@@ -211,12 +215,12 @@ async function loadData(): Promise<void> {
 
   const statsPromise = api.shareStats(
     props.token,
-    { startAt: range.startAt, endAt: range.endAt, compare: true },
+    { startAt: range.startAt, endAt: range.endAt, compare: 'prev' },
     grantValue,
   )
   const seriesPromise = api.sharePageviews(
     props.token,
-    { startAt: range.startAt, endAt: range.endAt, compare: true },
+    { startAt: range.startAt, endAt: range.endAt, compare: 'prev' },
     grantValue,
   )
   const annotationsPromise = currentMeta.includeAnnotations
@@ -372,6 +376,18 @@ watch(currentRange, () => {
   if (phase.value === 'ready') void loadData()
 })
 
+/** Public pages can zoom into a bucket just like the overview chart. */
+function onZoom(payload: ChartZoomPayload): void {
+  const result = setCustomRange(payload.startAt, payload.endAt)
+  if (result === 'order') {
+    toast.error(t('dateRange.error.order'))
+    return
+  }
+  if (result === 'span') {
+    toast.error(t('dateRange.error.span'))
+  }
+}
+
 onBeforeUnmount(() => {
   metaSeq++
   dataSeq++
@@ -458,7 +474,10 @@ onBeforeUnmount(() => {
           </header>
 
           <div v-if="filters.length" class="filter-bar share-filters">
-            <span class="filter-label">{{ t('share.public.filtersLabel') }}</span>
+            <span class="filter-label">
+              {{ t('share.public.filtersLabel') }} ·
+              {{ meta.match === 'any' ? t('share.list.matchAny') : t('share.list.matchAll') }}
+            </span>
             <ul class="chip-list">
               <li
                 v-for="(filter, index) in filters"
@@ -516,6 +535,8 @@ onBeforeUnmount(() => {
               :height="300"
               :comparison="seriesState.data?.comparison?.series ?? []"
               :annotations="annotations"
+              :range-end-at="seriesState.data?.range.endAt ?? 0"
+              @zoom="onZoom"
             />
           </section>
 

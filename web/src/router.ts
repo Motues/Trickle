@@ -10,7 +10,10 @@ export type RouteName =
   | 'errors'
   | 'events'
   | 'sessions'
+  | 'visitors'
+  | 'reports'
   | 'utm'
+  | 'ai'
   | 'settings'
   | 'system-settings'
   | 'account'
@@ -32,7 +35,10 @@ const SITE_SECTIONS: readonly RouteName[] = [
   'errors',
   'events',
   'sessions',
+  'visitors',
+  'reports',
   'utm',
+  'ai',
   'settings',
 ]
 

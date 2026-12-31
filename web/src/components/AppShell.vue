@@ -14,6 +14,7 @@ import DateRangePicker from './DateRangePicker.vue'
 import LocaleToggle from './LocaleToggle.vue'
 import SelectMenu from './SelectMenu.vue'
 import ThemeToggle from './ThemeToggle.vue'
+import TimeFormatToggle from './TimeFormatToggle.vue'
 
 const route = useRoute()
 const loggingOut = ref(false)
@@ -175,6 +176,7 @@ async function handleLogout(): Promise<void> {
         </button>
         <LocaleToggle />
         <ThemeToggle />
+        <TimeFormatToggle />
         <div ref="userMenu" class="user-menu">
           <button
             class="user-trigger"

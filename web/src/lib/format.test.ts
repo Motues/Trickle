@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { locale } from '../i18n'
+import { timeFormat } from './timeFormat'
 import {
   computeDelta,
   formatBucketLabel,
@@ -19,10 +20,12 @@ import {
 
 beforeEach(() => {
   locale.value = 'en'
+  timeFormat.value = '24h'
 })
 
 afterEach(() => {
   locale.value = 'en'
+  timeFormat.value = '24h'
 })
 
 describe('formatNumber', () => {
@@ -262,5 +265,89 @@ describe('formatBucketLabel', () => {
     expect(formatBucketLabel(winter, 'month', 'Asia/Shanghai')).toBe('12月')
     expect(formatBucketLabel(winter, 'month', 'Asia/Shanghai', true)).toBe('2026年12月')
     expect(formatBucketLabel(Date.UTC(2026, 11, 31, 16, 30), 'month', 'Asia/Shanghai')).toBe('1月')
+  })
+})
+
+describe('12-hour clock preference', () => {
+  const winter = Date.UTC(2026, 11, 11, 4, 30, 45)
+  const summer = Date.UTC(2026, 6, 11, 4, 30, 45)
+
+  it('keeps the default 24-hour output until the preference changes', () => {
+    expect(timeFormat.value).toBe('24h')
+    expect(formatDateTime(winter, 'Asia/Shanghai')).toBe('2026-12-11 12:30:45')
+  })
+
+  it('formats every time helper with a localized English AM/PM suffix', () => {
+    timeFormat.value = '12h'
+
+    expect(formatDateTime(winter, 'UTC')).toBe('2026-12-11 4:30:45 AM')
+    expect(formatDateTime(winter, 'Asia/Shanghai')).toBe('2026-12-11 12:30:45 PM')
+    expect(formatDateTime(winter, 'America/New_York')).toBe('2026-12-10 11:30:45 PM')
+    expect(formatDateTime(summer, 'America/New_York')).toBe('2026-07-11 12:30:45 AM')
+    expect(formatDateTimeShort(winter, 'Asia/Shanghai')).toBe('12-11 12:30:45 PM')
+    expect(formatTime(winter, 'Asia/Kolkata')).toBe('10:00:45 AM')
+    expect(formatDateTimeMinute(winter, 'Asia/Shanghai')).toBe('12-11 12:30 PM')
+    expect(formatEventTime(winter / 1000, 'Asia/Shanghai')).toBe('12-11 12:30:45 PM')
+
+    const startAt = Date.UTC(2026, 11, 12, 16, 5)
+    const endAt = Date.UTC(2026, 11, 13, 15, 30)
+    expect(formatRangeLabel(startAt, endAt, 'Asia/Shanghai')).toBe(
+      '12-13 12:05 AM – 12-13 11:30 PM',
+    )
+
+    expect(formatBucketLabel(winter, 'minute', 'Asia/Shanghai')).toBe('12:30 PM')
+    expect(formatBucketLabel(winter, 'hour', 'Asia/Shanghai')).toBe('12:30 PM')
+    expect(formatBucketLabel(winter, 'hour', 'Asia/Shanghai', true)).toBe('12-11 12:30 PM')
+    // Calendar labels do not depend on the clock preference.
+    expect(formatBucketLabel(winter, 'day', 'Asia/Shanghai')).toBe('12-11')
+    expect(formatBucketLabel(winter, 'day', 'Asia/Shanghai', true)).toBe('2026-12-11')
+    expect(formatBucketLabel(winter, 'month', 'Asia/Shanghai')).toBe('Dec')
+  })
+
+  it('uses 上午/下午 in Chinese and keeps calendar labels unchanged', () => {
+    locale.value = 'zh-CN'
+    timeFormat.value = '12h'
+
+    expect(formatDateTime(winter, 'Asia/Shanghai')).toBe('2026-12-11 下午 12:30:45')
+    expect(formatDateTime(winter, 'UTC')).toBe('2026-12-11 上午 4:30:45')
+    expect(formatTime(winter, 'Asia/Kolkata')).toBe('上午 10:00:45')
+    expect(formatDateTimeMinute(winter, 'America/New_York')).toBe('12-10 下午 11:30')
+    expect(formatBucketLabel(winter, 'hour', 'Asia/Shanghai')).toBe('下午 12:30')
+    expect(formatBucketLabel(winter, 'hour', 'Asia/Shanghai', true)).toBe('12-11 下午 12:30')
+    expect(formatBucketLabel(winter, 'day', 'Asia/Shanghai', true)).toBe('2026-12-11')
+    expect(formatBucketLabel(winter, 'month', 'Asia/Shanghai')).toBe('12月')
+  })
+
+  it('handles midnight, noon, and daylight-saving transitions in 12-hour mode', () => {
+    timeFormat.value = '12h'
+
+    expect(formatDateTime(Date.UTC(2026, 11, 11, 0, 5), 'UTC')).toBe('2026-12-11 12:05:00 AM')
+    expect(formatDateTime(Date.UTC(2026, 11, 11, 12, 5), 'UTC')).toBe('2026-12-11 12:05:00 PM')
+    expect(formatDateTime(Date.UTC(2026, 11, 11, 23, 5), 'UTC')).toBe('2026-12-11 11:05:00 PM')
+
+    // 2026-03-08 New York springs forward from 02:00 EST to 03:00 EDT.
+    expect(formatDateTime(Date.UTC(2026, 2, 8, 6, 30), 'America/New_York')).toBe(
+      '2026-03-08 1:30:00 AM',
+    )
+    expect(formatDateTime(Date.UTC(2026, 2, 8, 7, 30), 'America/New_York')).toBe(
+      '2026-03-08 3:30:00 AM',
+    )
+    // 2026-11-01 fall-back: both 01:30 instants read 1:30 AM.
+    expect(formatDateTime(Date.UTC(2026, 10, 1, 5, 30), 'America/New_York')).toBe(
+      '2026-11-01 1:30:00 AM',
+    )
+    expect(formatDateTime(Date.UTC(2026, 10, 1, 6, 30), 'America/New_York')).toBe(
+      '2026-11-01 1:30:00 AM',
+    )
+    expect(formatDateTime(Date.UTC(2026, 10, 1, 7, 30), 'America/New_York')).toBe(
+      '2026-11-01 2:30:00 AM',
+    )
+  })
+
+  it('returns to 24-hour output when the preference switches back', () => {
+    timeFormat.value = '12h'
+    expect(formatDateTime(winter, 'Asia/Shanghai')).toBe('2026-12-11 12:30:45 PM')
+    timeFormat.value = '24h'
+    expect(formatDateTime(winter, 'Asia/Shanghai')).toBe('2026-12-11 12:30:45')
   })
 })

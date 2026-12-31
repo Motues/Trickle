@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Annotation, SeriesPoint } from '../api/types'
 import { t } from '../i18n'
+import { bucketZoom, isZoomableGranularity } from '../lib/chart'
+import type { ChartZoomPayload } from '../lib/chart'
 import { formatBucketLabel, formatCompact, formatNumber } from '../lib/format'
 import type { Granularity } from '../lib/format'
 
@@ -13,20 +15,47 @@ const props = withDefaults(
     height?: number
     /** Previous equal-length period, aligned bucket by bucket with points. */
     comparison?: SeriesPoint[]
+    /** Comparison window label: previous period or same period last year. */
+    compareMode?: 'prev' | 'yoy'
     /** Timeline annotations to mark on the chart. */
     annotations?: Annotation[]
+    /** End of the active range; the last bucket ends here when zooming. */
+    rangeEndAt?: number
   }>(),
-  { height: 300, comparison: () => [], annotations: () => [] },
+  {
+    height: 300,
+    comparison: () => [],
+    compareMode: 'prev',
+    annotations: () => [],
+    rangeEndAt: 0,
+  },
+)
+
+const emit = defineEmits<{ (e: 'zoom', payload: ChartZoomPayload): void }>()
+
+const comparisonLabels = computed(() =>
+  props.compareMode === 'yoy'
+    ? {
+        visitors: t('components.chart.previousYearVisitors'),
+        pageviews: t('components.chart.previousYearPageviews'),
+      }
+    : {
+        visitors: t('components.chart.previousVisitors'),
+        pageviews: t('components.chart.previousPageviews'),
+      },
 )
 
 /** SVG padding: room for the y axis labels and the x axis labels. */
 const PAD = { top: 16, right: 8, bottom: 30, left: 44 }
-const TOOLTIP_WIDTH = 158
+const TOOLTIP_WIDTH = 170
 
 const container = ref<HTMLDivElement | null>(null)
 const svg = ref<SVGSVGElement | null>(null)
+const tooltip = ref<HTMLDivElement | null>(null)
 const width = ref(760)
 const hoverIndex = ref<number | null>(null)
+/** Bucket pinned by a click/tap/Enter; pointer moves do not change it. */
+const pinnedIndex = ref<number | null>(null)
 
 let observer: ResizeObserver | null = null
 let resizeHandler: (() => void) | null = null
@@ -40,6 +69,8 @@ function measure(): void {
 
 onMounted(() => {
   measure()
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown)
   if (typeof ResizeObserver !== 'undefined' && container.value) {
     observer = new ResizeObserver(() => measure())
     observer.observe(container.value)
@@ -50,6 +81,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown)
   observer?.disconnect()
   observer = null
   if (resizeHandler) {
@@ -203,34 +236,37 @@ const labels = computed(() => {
   }))
 })
 
-const hoverPoint = computed<SeriesPoint | null>(() => {
-  if (hoverIndex.value === null) return null
-  return props.points[hoverIndex.value] ?? null
+/** The bucket currently shown in the tooltip: pinned wins over hover. */
+const activeIndex = computed(() => pinnedIndex.value ?? hoverIndex.value)
+
+const activePoint = computed<SeriesPoint | null>(() => {
+  if (activeIndex.value === null) return null
+  return props.points[activeIndex.value] ?? null
 })
 
-const hoverComparison = computed<SeriesPoint | null>(() => {
-  if (hoverIndex.value === null || !hasComparison.value) return null
-  return props.comparison[hoverIndex.value] ?? null
+const activeComparison = computed<SeriesPoint | null>(() => {
+  if (activeIndex.value === null || !hasComparison.value) return null
+  return props.comparison[activeIndex.value] ?? null
 })
 
-const hoverX = computed(() =>
-  hoverIndex.value === null ? 0 : plot.value.x(hoverIndex.value) + plot.value.barWidth / 2,
+const activeX = computed(() =>
+  activeIndex.value === null ? 0 : plot.value.x(activeIndex.value) + plot.value.barWidth / 2,
 )
 
-const hoverBandX = computed(() =>
-  hoverIndex.value === null ? 0 : PAD.left + hoverIndex.value * plot.value.band,
+const activeBandX = computed(() =>
+  activeIndex.value === null ? 0 : PAD.left + activeIndex.value * plot.value.band,
 )
 
-const hoverLabel = computed(() =>
-  hoverPoint.value
-    ? formatBucketLabel(hoverPoint.value.t, props.granularity, props.timezone, true)
+const activeLabel = computed(() =>
+  activePoint.value
+    ? formatBucketLabel(activePoint.value.t, props.granularity, props.timezone, true)
     : '',
 )
 
 const tooltipStyle = computed(() => {
-  if (hoverIndex.value === null) return { left: '0px', top: '0px' }
+  if (activeIndex.value === null) return { left: '0px', top: '0px' }
   const left = Math.min(
-    Math.max(hoverX.value + 12, 8),
+    Math.max(activeX.value + 12, 8),
     Math.max(8, width.value - TOOLTIP_WIDTH - 8),
   )
   return { left: `${left}px`, top: `${PAD.top + 4}px` }
@@ -241,26 +277,121 @@ const ariaLabel = computed(() => {
   return t('components.chart.aria', { points: props.points.length, views: total })
 })
 
-function handlePointer(event: PointerEvent): void {
+/** Only day/week/month charts can be zoomed into a bucket. */
+const zoomable = computed(() => isZoomableGranularity(props.granularity))
+
+const activeZoom = computed<ChartZoomPayload | null>(() => {
+  if (!zoomable.value || activeIndex.value === null) return null
+  return bucketZoom(props.points, activeIndex.value, props.rangeEndAt)
+})
+
+/** Resolves the bucket under a pointer event, clamping outside the plot. */
+function indexFromEvent(event: MouseEvent | PointerEvent): number | null {
   const element = svg.value
-  if (!element || count.value === 0) return
+  if (!element || count.value === 0) return null
   const rect = element.getBoundingClientRect()
   const scaleX = width.value / Math.max(rect.width, 1)
   const localX = (event.clientX - rect.left) * scaleX
   const ratio = (localX - PAD.left) / Math.max(plot.value.band * count.value, 1)
   const index = Math.floor(ratio * count.value)
-  hoverIndex.value = Math.min(Math.max(index, 0), count.value - 1)
+  return Math.min(Math.max(index, 0), count.value - 1)
+}
+
+function handlePointer(event: PointerEvent): void {
+  // A pinned tooltip ignores pointer movement; clicking another bucket moves it.
+  if (pinnedIndex.value !== null) return
+  const index = indexFromEvent(event)
+  if (index === null) return
+  hoverIndex.value = index
+}
+
+/** Single click/tap pins the tooltip to the bucket under the pointer. */
+function handleClick(event: MouseEvent): void {
+  const index = indexFromEvent(event)
+  if (index === null) return
+  pinnedIndex.value = index
+  hoverIndex.value = index
+}
+
+function zoomInto(payload: ChartZoomPayload | null): void {
+  if (!payload) return
+  emit('zoom', payload)
+  pinnedIndex.value = null
+  hoverIndex.value = null
+}
+
+/** Double click zooms on day/week/month charts; hour/minute only pins. */
+function handleDoubleClick(event: MouseEvent): void {
+  if (!zoomable.value) return
+  const index = indexFromEvent(event)
+  if (index === null) return
+  zoomInto(bucketZoom(props.points, index, props.rangeEndAt))
+}
+
+function zoomActive(): void {
+  zoomInto(activeZoom.value)
+}
+
+/** Leaving the chart clears hover unless the tooltip is pinned or entered. */
+function handleLeave(event: PointerEvent): void {
+  if (pinnedIndex.value !== null) return
+  const related = event.relatedTarget
+  if (related instanceof Node && tooltip.value?.contains(related)) return
+  hoverIndex.value = null
+}
+
+function handleTooltipLeave(): void {
+  if (pinnedIndex.value === null) hoverIndex.value = null
 }
 
 function stepHover(direction: number): void {
   if (count.value === 0) return
-  const current = hoverIndex.value ?? (direction > 0 ? -1 : count.value)
-  hoverIndex.value = Math.min(Math.max(current + direction, 0), count.value - 1)
+  const current = activeIndex.value ?? (direction > 0 ? -1 : count.value)
+  const next = Math.min(Math.max(current + direction, 0), count.value - 1)
+  hoverIndex.value = next
+  if (pinnedIndex.value !== null) pinnedIndex.value = next
+}
+
+/** Enter toggles whether the active bucket stays pinned. */
+function togglePin(): void {
+  if (count.value === 0) return
+  if (pinnedIndex.value !== null) {
+    pinnedIndex.value = null
+    hoverIndex.value = null
+    return
+  }
+  if (hoverIndex.value === null) hoverIndex.value = 0
+  pinnedIndex.value = hoverIndex.value
 }
 
 function clearHover(): void {
   hoverIndex.value = null
 }
+
+/** Escape or a click outside the chart clears both hover and pin. */
+function clearPinned(): void {
+  pinnedIndex.value = null
+  hoverIndex.value = null
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (pinnedIndex.value === null) return
+  const target = event.target
+  if (target instanceof Node && container.value?.contains(target)) return
+  clearPinned()
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && pinnedIndex.value !== null) clearPinned()
+}
+
+watch(
+  () => props.points,
+  () => {
+    pinnedIndex.value = null
+    hoverIndex.value = null
+  },
+)
 </script>
 
 <template>
@@ -276,11 +407,15 @@ function clearHover(): void {
       tabindex="0"
       @pointermove="handlePointer"
       @pointerdown="handlePointer"
-      @pointerleave="clearHover"
+      @pointerleave="handleLeave"
+      @click="handleClick"
+      @dblclick="handleDoubleClick"
       @blur="clearHover"
       @keydown.left.prevent="stepHover(-1)"
       @keydown.right.prevent="stepHover(1)"
-      @keydown.esc="clearHover"
+      @keydown.enter.prevent="togglePin"
+      @keydown.space.prevent="togglePin"
+      @keydown.esc="clearPinned"
     >
       <g class="chart-grid">
         <line
@@ -304,9 +439,10 @@ function clearHover(): void {
       </g>
 
       <rect
-        v-if="hoverIndex !== null"
+        v-if="activeIndex !== null"
         class="chart-hover-band"
-        :x="hoverBandX"
+        :class="{ 'is-pinned': pinnedIndex !== null }"
+        :x="activeBandX"
         :y="PAD.top"
         :width="plot.band"
         :height="plot.innerH"
@@ -376,30 +512,47 @@ function clearHover(): void {
       <p class="small">{{ t('components.chart.emptyHint') }}</p>
     </div>
 
-    <div v-if="hoverPoint" class="chart-tooltip" :style="tooltipStyle">
-      <p class="chart-tooltip-time num">{{ hoverLabel }}</p>
+    <div
+      v-if="activePoint"
+      ref="tooltip"
+      class="chart-tooltip"
+      :class="{ 'is-pinned': pinnedIndex !== null }"
+      :style="tooltipStyle"
+      @pointerleave="handleTooltipLeave"
+    >
+      <p class="chart-tooltip-time num">{{ activeLabel }}</p>
       <p class="chart-tooltip-row">
         <span class="chart-swatch chart-swatch-session" aria-hidden="true" />
         <span>{{ t('components.metric.visitors') }}</span>
-        <strong class="num">{{ formatNumber(hoverPoint.sessions) }}</strong>
+        <strong class="num">{{ formatNumber(activePoint.sessions) }}</strong>
       </p>
       <p class="chart-tooltip-row">
         <span class="chart-swatch chart-swatch-pv" aria-hidden="true" />
         <span>{{ t('components.metric.pageviews') }}</span>
-        <strong class="num">{{ formatNumber(hoverPoint.pageviews) }}</strong>
+        <strong class="num">{{ formatNumber(activePoint.pageviews) }}</strong>
       </p>
-      <template v-if="hoverComparison">
+      <template v-if="activeComparison">
         <p class="chart-tooltip-row">
           <span class="chart-swatch chart-swatch-compare-session" aria-hidden="true" />
-          <span>{{ t('components.chart.previousVisitors') }}</span>
-          <strong class="num">{{ formatNumber(hoverComparison.sessions) }}</strong>
+          <span>{{ comparisonLabels.visitors }}</span>
+          <strong class="num">{{ formatNumber(activeComparison.sessions) }}</strong>
         </p>
         <p class="chart-tooltip-row">
           <span class="chart-swatch chart-swatch-compare-pv" aria-hidden="true" />
-          <span>{{ t('components.chart.previousPageviews') }}</span>
-          <strong class="num">{{ formatNumber(hoverComparison.pageviews) }}</strong>
+          <span>{{ comparisonLabels.pageviews }}</span>
+          <strong class="num">{{ formatNumber(activeComparison.pageviews) }}</strong>
         </p>
       </template>
+      <button
+        v-if="activeZoom"
+        class="btn btn-sm chart-tooltip-zoom"
+        type="button"
+        :title="t('components.chart.zoomAria')"
+        :aria-label="t('components.chart.zoomAria')"
+        @click="zoomActive"
+      >
+        {{ t('components.chart.zoom') }}
+      </button>
     </div>
 
     <div v-if="hasData" class="chart-legend" aria-hidden="true">
@@ -414,11 +567,11 @@ function clearHover(): void {
       <template v-if="hasComparison">
         <span class="legend-item">
           <span class="legend-swatch legend-compare-session" />
-          {{ t('components.chart.previousVisitors') }}
+          {{ comparisonLabels.visitors }}
         </span>
         <span class="legend-item">
           <span class="legend-swatch legend-compare-pv" />
-          {{ t('components.chart.previousPageviews') }}
+          {{ comparisonLabels.pageviews }}
         </span>
       </template>
     </div>

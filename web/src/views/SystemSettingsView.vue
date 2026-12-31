@@ -18,7 +18,7 @@ import FileDrop from '../components/FileDrop.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import WebhooksSection from '../components/WebhooksSection.vue'
-import { localeTag, t } from '../i18n'
+import { t } from '../i18n'
 import type { MessageKey } from '../i18n'
 import { copyText } from '../lib/clipboard'
 import { countryLabel } from '../lib/countries'
@@ -32,6 +32,7 @@ import type { SettingsSection } from '../router'
 import { websites } from '../stores/websites'
 
 const route = useRoute()
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 const PROVIDERS: readonly {
   value: GeoIPProvider
@@ -239,7 +240,7 @@ const latestLabel = computed(() => {
 const buildTimeLabel = computed(() => {
   const seconds = local.value?.buildTime ?? 0
   if (!seconds) return t('systemSettings.unknown')
-  return new Date(seconds * 1000).toLocaleString(localeTag(), { hour12: false })
+  return formatDateTime(seconds * 1000, browserZone)
 })
 
 const sizeLabel = computed(() => formatBytes(local.value?.sizeBytes ?? 0))
@@ -331,7 +332,7 @@ function sourceLabel(value: string): string {
 
 function timestampLabel(seconds: number): string {
   if (!seconds) return '—'
-  return new Date(seconds * 1000).toLocaleString(localeTag(), { hour12: false })
+  return formatDateTime(seconds * 1000, browserZone)
 }
 
 const storageStatusLabel = computed(() => {
@@ -714,8 +715,6 @@ async function removeLocal(): Promise<void> {
 }
 
 // -- API tokens --------------------------------------------------------------
-
-const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 const tokens = ref<APIToken[]>([])
 const tokensLoading = ref(true)

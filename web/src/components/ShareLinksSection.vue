@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Filter, FilterField, FilterOp, ShareLink } from '../api/types'
+import type { Filter, FilterField, FilterMatch, FilterOp, ShareLink } from '../api/types'
 import { t } from '../i18n'
 import { copyText } from '../lib/clipboard'
 import { errorMessage } from '../lib/errors'
@@ -37,7 +37,8 @@ const form = reactive<{
   expiresAt: number | null
   password: string
   includeAnnotations: boolean
-}>({ name: '', expiresAt: null, password: '', includeAnnotations: false })
+  match: FilterMatch
+}>({ name: '', expiresAt: null, password: '', includeAnnotations: false, match: 'all' })
 const filterDraft = reactive<{ field: FilterField; op: FilterOp; value: string }>({
   field: 'path',
   op: 'eq',
@@ -68,6 +69,10 @@ const fieldOptions = computed(() =>
   SHARE_FILTER_FIELDS.map((field) => ({ value: field, label: filterFieldLabel(field) })),
 )
 const opOptions = computed(() => SHARE_FILTER_OPS.map((op) => ({ value: op, label: opLabel(op) })))
+const matchOptions = computed(() => [
+  { value: 'all', label: t('share.form.matchAll') },
+  { value: 'any', label: t('share.form.matchAny') },
+])
 
 const actionTitle = computed(() => {
   const action = pendingAction.value
@@ -92,6 +97,8 @@ function opLabel(op: FilterOp): string {
       return t('share.op.neq')
     case 'contains':
       return t('share.op.contains')
+    case 'not_contains':
+      return t('share.op.not_contains')
     case 'in':
       return t('share.op.in')
   }
@@ -131,6 +138,7 @@ function resetCreateForm(): void {
   form.expiresAt = null
   form.password = ''
   form.includeAnnotations = false
+  form.match = 'all'
   filterDraft.field = 'path'
   filterDraft.op = 'eq'
   filterDraft.value = ''
@@ -168,6 +176,7 @@ async function create(): Promise<void> {
     const created = await api.createShare(props.websiteId, {
       name,
       filters: draftFilters.value.map(shareFilterParam),
+      match: form.match,
       includeAnnotations: form.includeAnnotations,
       ...(expiresAt !== null ? { expiresAt } : {}),
       ...(form.password ? { password: form.password } : {}),
@@ -433,6 +442,17 @@ onMounted(() => {
             </button>
           </div>
           <p class="field-hint">{{ t('share.form.filtersHint') }}</p>
+          <label class="field share-match-field">
+            <span class="field-label">{{ t('share.form.match') }}</span>
+            <SelectMenu
+              v-model="form.match"
+              class="select-block"
+              :options="matchOptions"
+              :aria-label="t('share.form.match')"
+              :disabled="creating"
+            />
+            <span class="field-hint">{{ t('share.form.matchHint') }}</span>
+          </label>
           <ul v-if="draftFilters.length" class="chip-list share-draft-filters">
             <li
               v-for="(filter, index) in draftFilters"
@@ -536,6 +556,13 @@ onMounted(() => {
                   </li>
                 </ul>
                 <span v-else class="muted small">{{ t('share.list.allTraffic') }}</span>
+              </div>
+
+              <div v-if="linkFilters(link).length > 1" class="share-item-row">
+                <span class="field-label">{{ t('share.form.match') }}</span>
+                <span class="muted small">
+                  {{ link.match === 'any' ? t('share.list.matchAny') : t('share.list.matchAll') }}
+                </span>
               </div>
 
               <div class="share-item-row">

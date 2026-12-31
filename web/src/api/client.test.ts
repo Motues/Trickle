@@ -154,7 +154,8 @@ describe('query strings', () => {
       startAt: 100,
       endAt: 200,
       unit: 'hour',
-      compare: true,
+      compare: 'prev',
+      match: 'any',
       filters: [
         { field: 'country', op: 'eq', value: 'CN' },
         { field: 'path', op: 'eq', value: '/' },
@@ -172,6 +173,7 @@ describe('query strings', () => {
     expect(url.searchParams.get('endAt')).toBe('200')
     expect(url.searchParams.get('unit')).toBe('hour')
     expect(url.searchParams.get('compare')).toBe('prev')
+    expect(url.searchParams.get('match')).toBe('any')
     expect(url.searchParams.getAll('filter')).toEqual(['country:eq:CN', 'path:eq:/'])
     expect(url.searchParams.get('page')).toBe('2')
     expect(url.searchParams.get('pageSize')).toBe('50')
@@ -201,6 +203,7 @@ describe('query strings', () => {
     expect(url.searchParams.has('compare')).toBe(false)
     expect(url.searchParams.has('filter')).toBe(false)
     expect(url.searchParams.has('unit')).toBe(false)
+    expect(url.searchParams.has('match')).toBe(false)
   })
 
   it('builds the vitals query with page limits, filters, and search', async () => {
@@ -234,7 +237,7 @@ describe('query strings', () => {
       startAt: 100,
       endAt: 200,
       unit: 'day',
-      compare: true,
+      compare: 'prev',
       filters: [{ field: 'country', op: 'eq', value: 'CN' }],
       search: 'blog',
     })
@@ -294,7 +297,7 @@ describe('query strings', () => {
         startAt: 100,
         endAt: 200,
         unit: 'day',
-        compare: true,
+        compare: 'prev',
         filters: [{ field: 'country', op: 'eq', value: 'CN' }],
       },
       'custom',
@@ -312,6 +315,92 @@ describe('query strings', () => {
 
     const defaultPath = api.exportPath('site', { startAt: 1, endAt: 2 })
     expect(new URL(defaultPath, 'http://trickle.test').searchParams.get('type')).toBe('all')
+  })
+
+  it('builds aggregate export paths for the overview and metric reports', () => {
+    const overviewPath = api.aggregateExportPath('site a/b', {
+      report: 'overview',
+      startAt: 100,
+      endAt: 200,
+      compare: 'prev',
+      match: 'any',
+      filters: [
+        { field: 'country', op: 'eq', value: 'CN' },
+        { field: 'gclid', op: 'contains', value: 'abc' },
+      ],
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    const overview = new URL(overviewPath, 'http://trickle.test')
+    expect(overview.pathname).toBe('/api/websites/site%20a%2Fb/export/aggregate')
+    expect(overview.searchParams.get('report')).toBe('overview')
+    expect(overview.searchParams.get('startAt')).toBe('100')
+    expect(overview.searchParams.get('endAt')).toBe('200')
+    expect(overview.searchParams.get('compare')).toBe('prev')
+    expect(overview.searchParams.get('match')).toBe('any')
+    expect(overview.searchParams.getAll('filter')).toEqual([
+      'country:eq:CN',
+      'gclid:contains:abc',
+    ])
+    expect(overview.searchParams.has('type')).toBe(false)
+    expect(overview.searchParams.has('search')).toBe(false)
+    expect(overview.searchParams.has('unit')).toBe(false)
+
+    const metricsPath = api.aggregateExportPath('site', {
+      report: 'metrics',
+      type: 'gclid',
+      startAt: 100,
+      endAt: 200,
+      filters: [{ field: 'path', op: 'eq', value: '/' }],
+      match: 'all',
+      search: 'campaign',
+    })
+    const metrics = new URL(metricsPath, 'http://trickle.test')
+    expect(metrics.pathname).toBe('/api/websites/site/export/aggregate')
+    expect(metrics.searchParams.get('report')).toBe('metrics')
+    expect(metrics.searchParams.get('type')).toBe('gclid')
+    expect(metrics.searchParams.get('search')).toBe('campaign')
+    expect(metrics.searchParams.getAll('filter')).toEqual(['path:eq:/'])
+    expect(metrics.searchParams.has('match')).toBe(false)
+    expect(metrics.searchParams.has('compare')).toBe(false)
+
+    const minimalPath = api.aggregateExportPath('site', {
+      report: 'metrics',
+      type: 'entry',
+      startAt: 1,
+      endAt: 2,
+      search: '',
+    })
+    const minimal = new URL(minimalPath, 'http://trickle.test')
+    expect(minimal.searchParams.get('type')).toBe('entry')
+    expect(minimal.searchParams.has('search')).toBe(false)
+  })
+
+  it('deletes a single session with DELETE and returns the cascade counts', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        eventsDeleted: 4,
+        errorsDeleted: 2,
+        visitSourcesDeleted: 1,
+        errorIssuesDeleted: 3,
+      }),
+    )
+
+    const result = await api.deleteSession('site a/b', 'sess/1 2')
+
+    expect(result).toEqual({
+      eventsDeleted: 4,
+      errorsDeleted: 2,
+      visitSourcesDeleted: 1,
+      errorIssuesDeleted: 3,
+    })
+    const [url, init] = fetchCall()
+    expect(url).toBe('/api/websites/site%20a%2Fb/sessions/sess%2F1%202')
+    expect(init.method).toBe('DELETE')
+    expect(init.headers).toMatchObject({
+      Accept: 'application/json',
+      'X-Trickle-Client': 'dashboard',
+    })
+    expect(init.body).toBeUndefined()
   })
 
   it('passes simple query options through to fetch', async () => {
@@ -361,6 +450,71 @@ describe('query strings', () => {
     fetchMock.mockResolvedValue(jsonResponse({ data: [] }))
     await api.events('site', { startAt: 100, endAt: 200, cursor: '' })
     expect(requestUrl().searchParams.has('cursor')).toBe(false)
+  })
+
+  it('requests AI traffic and visitor profiles with analytics parameters', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}))
+    await api.aiTraffic('site', {
+      startAt: 100,
+      endAt: 200,
+      unit: 'day',
+      compare: 'yoy',
+      filters: [{ field: 'ai_provider', op: 'eq', value: 'ChatGPT' }],
+      match: 'all',
+      limit: 50,
+    })
+    let url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/ai')
+    expect(url.searchParams.get('startAt')).toBe('100')
+    expect(url.searchParams.get('endAt')).toBe('200')
+    expect(url.searchParams.get('unit')).toBe('day')
+    expect(url.searchParams.get('compare')).toBe('yoy')
+    expect(url.searchParams.get('filter')).toBe('ai_provider:eq:ChatGPT')
+    expect(url.searchParams.has('match')).toBe(false)
+    expect(url.searchParams.get('limit')).toBe('50')
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(jsonResponse({}))
+    await api.visitorProfile('site', {
+      startAt: 100,
+      endAt: 200,
+      distinctId: 'visitor-42',
+      page: 2,
+      pageSize: 20,
+      timelinePage: 3,
+      timelinePageSize: 50,
+      filters: [{ field: 'path', op: 'eq', value: '/pricing' }],
+      match: 'any',
+    })
+    url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/visitors')
+    expect(url.searchParams.get('distinctId')).toBe('visitor-42')
+    expect(url.searchParams.get('page')).toBe('2')
+    expect(url.searchParams.get('pageSize')).toBe('20')
+    expect(url.searchParams.get('timelinePage')).toBe('3')
+    expect(url.searchParams.get('timelinePageSize')).toBe('50')
+    expect(url.searchParams.get('filter')).toBe('path:eq:/pricing')
+    expect(url.searchParams.get('match')).toBe('any')
+  })
+
+  it('requests property analysis with the raw key and limit', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}))
+    await api.propertyAnalysis('site', {
+      startAt: 100,
+      endAt: 200,
+      event: 'signup',
+      key: 'plan tier',
+      limit: 100,
+      filters: [{ field: 'country', op: 'eq', value: 'CN' }],
+      match: 'any',
+    })
+    const url = requestUrl()
+    expect(url.pathname).toBe('/api/websites/site/properties/analysis')
+    expect(url.searchParams.get('event')).toBe('signup')
+    expect(url.searchParams.get('key')).toBe('plan tier')
+    expect(url.searchParams.get('limit')).toBe('100')
+    expect(url.searchParams.get('filter')).toBe('country:eq:CN')
+    expect(url.searchParams.get('match')).toBe('any')
   })
 
   it('manages deleted websites through the recycle bin endpoints', async () => {
@@ -656,7 +810,7 @@ describe('share links', () => {
 
     await api.shareStats(
       'trickle_sh_token',
-      { startAt: 100, endAt: 200, unit: 'hour', compare: true },
+      { startAt: 100, endAt: 200, unit: 'hour', compare: 'prev' },
       'grant-2',
     )
     let url = requestUrl()

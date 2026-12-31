@@ -1,27 +1,31 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { EventRecord, Filter, PropertyKey } from '../api/types'
+import type { EventRecord, Filter, FilterMatch, PropertyKey } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
-import FilterChips from '../components/FilterChips.vue'
+import FilterBuilder from '../components/FilterBuilder.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import PropertyAnalysisPanel from '../components/PropertyAnalysisPanel.vue'
+import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { formatDateTime, formatDateTimeShort, formatEventTime, formatNumber } from '../lib/format'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
 import { formatVitalValue } from '../lib/vitals'
+import { useSiteFilters, useSiteMatch } from '../stores/siteFilters'
 import { websites } from '../stores/websites'
 
 const { id, timezone, detailError } = useSite()
+const filters = useSiteFilters(id)
+const matchMode = useSiteMatch(id)
 
 const searchInput = ref('')
 const eventInput = ref('')
 const appliedSearch = ref('')
 const appliedEvent = ref('')
-const propFilter = ref<Filter | null>(null)
 const propertyKeys = ref<PropertyKey[]>([])
 const propertyEvent = ref('')
 const propertyLoading = ref(false)
@@ -35,6 +39,7 @@ const total = ref(0)
 const loading = ref(true)
 const error = ref<string | null>(null)
 const selected = ref<EventRecord | null>(null)
+const analysisKey = ref<string | null>(null)
 
 let requestId = 0
 let debounceTimer: number | null = null
@@ -47,7 +52,7 @@ function applySearch(): void {
   appliedSearch.value = searchInput.value.trim()
   const eventChanged = appliedEvent.value !== eventInput.value.trim()
   appliedEvent.value = eventInput.value.trim()
-  if (eventChanged) propFilter.value = null
+  if (eventChanged) filters.value = filters.value.filter((item) => !item.field.startsWith('prop.'))
   page.value = 1
   cursors.value = []
   void load()
@@ -98,14 +103,43 @@ function syncProperties(): void {
 }
 
 function applyPropValue(key: string, value: string): void {
-  propFilter.value = { field: `prop.${key}`, op: 'eq', value }
+  const field = `prop.${key}` as const
+  const index = filters.value.findIndex(
+    (item) => item.field === field && item.op === 'eq' && item.value === value,
+  )
+  filters.value =
+    index >= 0
+      ? filters.value.filter((_, position) => position !== index)
+      : [...filters.value, { field, op: 'eq', value }]
   page.value = 1
   cursors.value = []
   void load()
 }
 
-function clearPropFilter(): void {
-  propFilter.value = null
+function isPropValueActive(key: string, value: string): boolean {
+  const field = `prop.${key}`
+  return filters.value.some(
+    (item) => item.field === field && item.op === 'eq' && item.value === value,
+  )
+}
+
+function updateFilters(next: Filter[]): void {
+  filters.value = next
+  page.value = 1
+  cursors.value = []
+  void load()
+}
+
+function updateMatch(next: FilterMatch): void {
+  matchMode.value = next
+  page.value = 1
+  cursors.value = []
+  void load()
+}
+
+function applySegment(next: Filter[], nextMatch: FilterMatch): void {
+  filters.value = [...next]
+  matchMode.value = nextMatch
   page.value = 1
   cursors.value = []
   void load()
@@ -119,10 +153,19 @@ function scheduleSearch(): void {
 function resetAll(): void {
   searchInput.value = ''
   eventInput.value = ''
-  propFilter.value = null
+  filters.value = []
+  matchMode.value = 'all'
   propertyKeys.value = []
   propertyError.value = null
   applySearch()
+}
+
+function openAnalysis(key: string): void {
+  analysisKey.value = key
+}
+
+function closeAnalysis(): void {
+  analysisKey.value = null
 }
 
 async function load(): Promise<void> {
@@ -140,7 +183,8 @@ async function load(): Promise<void> {
       page: page.value,
       pageSize: pageSize.value,
       cursor,
-      filters: propFilter.value ? [propFilter.value] : undefined,
+      filters: filters.value,
+      match: matchMode.value,
       search: appliedSearch.value || undefined,
       event: appliedEvent.value || undefined,
     })
@@ -194,19 +238,42 @@ function prettyProps(raw: string): string {
 }
 
 const hasFilters = computed(
-  () => appliedSearch.value !== '' || appliedEvent.value !== '' || propFilter.value !== null,
+  () =>
+    appliedSearch.value !== '' ||
+    appliedEvent.value !== '' ||
+    filters.value.length > 0 ||
+    matchMode.value !== 'all',
+)
+
+const range = computed(() => currentRange.value)
+
+const analysisTitle = computed(() =>
+  t('events.analysis.drawerTitle', {
+    event: propertyEvent.value || appliedEvent.value,
+    key: analysisKey.value ?? '',
+  }),
 )
 
 const eventUtm = computed(() => {
   const event = selected.value
   if (!event) return []
-  return [
+  const fields = [
     { label: t('events.utmSource'), value: event.utmSource || '—' },
     { label: t('events.utmMedium'), value: event.utmMedium || '—' },
     { label: t('events.utmCampaign'), value: event.utmCampaign || '—' },
     { label: t('events.utmContent'), value: event.utmContent || '—' },
     { label: t('events.utmTerm'), value: event.utmTerm || '—' },
   ]
+  // Click IDs are optional attribution hints, so only list the ones present.
+  const clickIds = [
+    { label: t('events.gclid'), value: event.gclid },
+    { label: t('events.fbclid'), value: event.fbclid },
+    { label: t('events.msclkid'), value: event.msclkid },
+    { label: t('events.ttclid'), value: event.ttclid },
+    { label: t('events.li_fat_id'), value: event.li_fat_id },
+    { label: t('events.twclid'), value: event.twclid },
+  ].filter((field) => Boolean(field.value))
+  return [...fields, ...clickIds]
 })
 
 const performanceFields = computed(() => {
@@ -223,6 +290,10 @@ const performanceFields = computed(() => {
 
 watch([searchInput, eventInput], scheduleSearch)
 
+watch(appliedEvent, () => {
+  analysisKey.value = null
+})
+
 watch(currentRange, () => {
   page.value = 1
   cursors.value = []
@@ -234,8 +305,8 @@ watch(id, (value) => {
   if (value) {
     page.value = 1
     cursors.value = []
-    propFilter.value = null
     propertyKeys.value = []
+    analysisKey.value = null
     void load()
     syncProperties()
   }
@@ -262,6 +333,14 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
+      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
+      <FilterBuilder
+        :filters="filters"
+        :match="matchMode"
+        @update:filters="updateFilters"
+        @update:match="updateMatch"
+      />
+
       <div class="list-toolbar">
         <label class="search-field">
           <span class="sr-only">{{ t('common.search') }}</span>
@@ -308,13 +387,6 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <FilterChips
-        v-if="propFilter"
-        :filters="[propFilter]"
-        @remove="clearPropFilter"
-        @clear="clearPropFilter"
-      />
-
       <section v-if="appliedEvent" class="list-section property-browser">
         <header class="list-header">
           <h2 class="section-title">
@@ -346,14 +418,21 @@ onBeforeUnmount(() => {
                   })
                 }}
               </span>
+              <button
+                class="btn btn-sm property-analyze"
+                type="button"
+                :aria-label="t('events.properties.analyzeAria', { key: prop.key })"
+                @click="openAnalysis(prop.key)"
+              >
+                {{ t('events.properties.analyze') }}
+              </button>
             </header>
             <ul class="property-values">
               <li v-for="val in prop.values" :key="val.value">
                 <button
                   class="property-value"
                   :class="{
-                    active:
-                      propFilter?.field === `prop.${prop.key}` && propFilter.value === val.value,
+                    active: isPropValueActive(prop.key, val.value),
                   }"
                   type="button"
                   :aria-label="
@@ -452,6 +531,27 @@ onBeforeUnmount(() => {
           />
         </template>
       </section>
+
+      <OverlayPanel
+        :open="analysisKey !== null"
+        variant="drawer"
+        :title="analysisTitle"
+        @close="closeAnalysis"
+      >
+        <div v-if="analysisKey && appliedEvent" class="drawer-content">
+          <PropertyAnalysisPanel
+            :website-id="id"
+            :event-name="propertyEvent || appliedEvent"
+            :prop-key="analysisKey"
+            :start-at="range.startAt"
+            :end-at="range.endAt"
+            :timezone="timezone"
+            :filters="filters"
+            :match="matchMode"
+            @filter="applyPropValue"
+          />
+        </div>
+      </OverlayPanel>
 
       <OverlayPanel
         :open="selected !== null"
@@ -561,3 +661,10 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.property-analyze {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+</style>

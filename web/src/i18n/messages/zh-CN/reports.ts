@@ -1,0 +1,22 @@
+export const reportsZh = {
+  'reports.title': '更多报告',
+  'reports.description':
+    '按入口页、退出页、屏幕、语言与主机名查看浏览量和访客；点击表格行即可应用筛选，也可以通过链接直接打开指定维度。',
+  'reports.tabsAria': '报告维度',
+  'reports.col.value': '值',
+  'reports.sortedByPageviews': '按浏览量排序',
+  'reports.searchPlaceholder': '搜索{dimension}',
+  'reports.searchAria': '搜索{dimension}',
+  'reports.filterBy': '按此值筛选：{value}',
+  'reports.removeFilter': '再次点击移除筛选：{value}',
+  'reports.clearSearch': '清除搜索',
+  'reports.clearAll': '清空筛选和搜索',
+  'reports.pageIndicator': '第 {page} 页',
+  'reports.loadFailed': '加载报告数据失败',
+  'reports.siteLoadFailed': '站点信息加载失败',
+  'reports.empty.title': '所选范围内暂无数据',
+  'reports.empty.description': '该维度的数据会随页面访问自动采集，出现后会显示在这里。',
+  'reports.empty.filteredTitle': '没有符合当前条件的数据',
+  'reports.empty.filteredDescription': '尝试更换搜索词、清除筛选或调整时间范围。',
+  'reports.empty.clearFilters': '清除筛选和搜索',
+}

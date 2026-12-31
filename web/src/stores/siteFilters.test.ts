@@ -6,7 +6,10 @@ import {
   clearSiteFilters,
   filtersForSite,
   replaceSiteFilters,
+  replaceSiteMatch,
+  siteMatchFor,
   useSiteFilters,
+  useSiteMatch,
 } from './siteFilters'
 
 const google: Filter = { field: 'utm_source', op: 'eq', value: 'google' }
@@ -51,6 +54,18 @@ describe('site filter store', () => {
     input.push(cpc)
     input[0].value = 'mutated'
     expect(filtersForSite('site-a')).toEqual([google])
+  })
+
+  it('stores the match mode per site and resets it on a site switch', () => {
+    bindSiteFilters('site-a')
+    replaceSiteFilters('site-a', [google, cpc])
+    replaceSiteMatch('site-a', 'any')
+    expect(siteMatchFor('site-a')).toBe('any')
+    bindSiteFilters('site-a')
+    expect(siteMatchFor('site-a')).toBe('any')
+    bindSiteFilters('site-b')
+    expect(siteMatchFor('site-b')).toBe('all')
+    expect(siteMatchFor('site-a')).toBe('all')
   })
 })
 
@@ -98,5 +113,14 @@ describe('useSiteFilters', () => {
     // A fresh component setup for the overview after leaving the UTM page.
     const second = useSiteFilters(ref('site-a'))
     expect(second.value).toEqual([google, spring])
+  })
+
+  it('reads and writes the shared match mode for the current site', () => {
+    const siteId = ref('site-a')
+    const match = useSiteMatch(siteId)
+    expect(match.value).toBe('all')
+    match.value = 'any'
+    expect(siteMatchFor('site-a')).toBe('any')
+    expect(useSiteMatch(ref('site-a')).value).toBe('any')
   })
 })

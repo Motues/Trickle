@@ -46,4 +46,15 @@ export const sessionsEn = {
     'The timeline groups events by visit, ascending by time within each visit.',
   'sessions.listLoadFailed': 'Failed to load sessions',
   'sessions.detailLoadFailed': 'Failed to load session details',
+  'sessions.viewVisitor': 'View linked visitor',
+  'sessions.dangerHeading': 'Danger zone',
+  'sessions.deleteNote': 'Permanently delete this session and its events, errors, and visit attribution.',
+  'sessions.deleteAction': 'Delete this session',
+  'sessions.deleteTitle': 'Delete session?',
+  'sessions.deleteConfirm':
+    'This permanently deletes session {id} and all events, errors, and visit attribution recorded for it. Visitor, unique visitor, and pageview counts are recalculated immediately. This cannot be undone.',
+  'sessions.deleteConfirmAction': 'Delete permanently',
+  'sessions.deleting': 'Deleting…',
+  'sessions.deleteSuccess': 'Session deleted',
+  'sessions.deleteFailed': 'Failed to delete the session',
 }

@@ -15,14 +15,23 @@ const emit = defineEmits<{
 function valueLabel(filter: Filter): string {
   return filter.field === 'country' ? countryFilterLabel(filter.value) : filter.value
 }
+
+function opLabel(filter: Filter): string {
+  return t(`components.filters.op.${filter.op}`)
+}
 </script>
 
 <template>
   <div v-if="filters.length" class="filter-bar">
     <span class="filter-label">{{ t('components.filters.label') }}</span>
     <ul class="chip-list">
-      <li v-for="(filter, index) in filters" :key="`${filter.field}:${filter.value}`" class="chip">
+      <li
+        v-for="(filter, index) in filters"
+        :key="`${filter.field}:${filter.op}:${filter.value}:${index}`"
+        class="chip"
+      >
         <span class="chip-field">{{ filterFieldLabel(filter.field) }}</span>
+        <span class="chip-op">{{ opLabel(filter) }}</span>
         <span class="chip-value">{{ valueLabel(filter) }}</span>
         <button
           class="chip-remove"

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import { api } from '../api/client'
 import type {
   Filter,
   FilterField,
+  FilterMatch,
   VitalGroup,
   VitalMetric,
   VitalRating,
@@ -12,7 +13,7 @@ import type {
 } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
-import FilterChips from '../components/FilterChips.vue'
+import FilterBuilder from '../components/FilterBuilder.vue'
 import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
@@ -20,6 +21,7 @@ import { formatNumber } from '../lib/format'
 import { isFilterableValue } from '../lib/metrics'
 import { currentRange } from '../lib/range'
 import { useSite } from '../lib/useSite'
+import { useSiteFilters, useSiteMatch } from '../stores/siteFilters'
 import {
   SMALL_SAMPLE_THRESHOLD,
   VITAL_METRICS,
@@ -65,7 +67,8 @@ const EMPTY_STAT: VitalStat = { p75: null, samples: 0, rating: null }
 const { id, detailError } = useSite()
 
 const state = reactive<VitalsState>({ loading: true, error: null, data: null })
-const filters = ref<Filter[]>([])
+const filters = useSiteFilters(id)
+const matchMode = useSiteMatch(id)
 let requestId = 0
 
 const cards = computed<VitalCard[]>(() => {
@@ -148,6 +151,7 @@ async function load(): Promise<void> {
       startAt: range.startAt,
       endAt: range.endAt,
       filters: filters.value,
+      match: matchMode.value,
     })
     if (current !== requestId) return
     state.data = response
@@ -170,8 +174,13 @@ function addFilter(field: FilterField, value: string): void {
   void load()
 }
 
-function removeFilter(index: number): void {
-  filters.value = filters.value.filter((_, position) => position !== index)
+function updateFilters(next: Filter[]): void {
+  filters.value = next
+  void load()
+}
+
+function updateMatch(next: FilterMatch): void {
+  matchMode.value = next
   void load()
 }
 
@@ -181,8 +190,9 @@ function clearFilters(): void {
   void load()
 }
 
-function applySegment(next: Filter[]): void {
+function applySegment(next: Filter[], nextMatch: FilterMatch): void {
   filters.value = [...next]
+  matchMode.value = nextMatch
   void load()
 }
 
@@ -203,7 +213,6 @@ watch(currentRange, () => {
 
 watch(id, (value) => {
   if (value) {
-    filters.value = []
     void load()
   }
 })
@@ -227,8 +236,13 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
-      <SegmentBar :website-id="id" :filters="filters" @apply="applySegment" />
-      <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
+      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
+      <FilterBuilder
+        :filters="filters"
+        :match="matchMode"
+        @update:filters="updateFilters"
+        @update:match="updateMatch"
+      />
 
       <div v-if="state.error && state.data" class="notice notice-warn" role="alert">
         <div>

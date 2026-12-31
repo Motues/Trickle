@@ -371,6 +371,21 @@ html {
   color: var(--text);
 }
 
+.time-format-toggle {
+  width: auto;
+  min-width: 36px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.export-csv-link {
+  text-decoration: none;
+}
+
 /* -------------------------------- inputs -------------------------------- */
 
 .input {
@@ -1580,6 +1595,34 @@ html {
   height: 18px;
 }
 
+.kpi-sparkline {
+  width: 100%;
+  max-width: 220px;
+  height: 30px;
+  margin-top: 6px;
+}
+
+.kpi-sparkline-svg {
+  display: block;
+  width: 100%;
+  height: 30px;
+  overflow: visible;
+}
+
+.kpi-sparkline-line {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.kpi-sparkline-area {
+  fill: var(--primary-soft);
+  stroke: none;
+}
+
 /* --------------------------------- charts ------------------------------- */
 
 .chart-section {
@@ -1640,6 +1683,10 @@ html {
   opacity: 0.7;
 }
 
+.chart-hover-band.is-pinned {
+  opacity: 1;
+}
+
 .chart-tooltip {
   position: absolute;
   z-index: 5;
@@ -1649,7 +1696,16 @@ html {
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow-popover);
-  pointer-events: none;
+  pointer-events: auto;
+}
+
+.chart-tooltip.is-pinned {
+  border-color: var(--primary);
+}
+
+.chart-tooltip-zoom {
+  width: 100%;
+  margin-top: 6px;
 }
 
 .chart-tooltip-time {
@@ -5461,5 +5517,11 @@ html {
   .share-lock {
     margin-top: 32px;
     padding: 20px;
+  }
+}
+
+@media (max-width: 1020px) {
+  .time-format-label {
+    display: none;
   }
 }

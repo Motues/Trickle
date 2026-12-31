@@ -4,6 +4,10 @@ import type { Filter, FilterField, FilterOp, ShareLink } from '../api/types'
 /** Filter fields accepted by the analytics API and the share form. */
 export const SHARE_FILTER_FIELDS: readonly FilterField[] = [
   'path',
+  'entry_page',
+  'exit_page',
+  'query',
+  'title',
   'referrer',
   'channel',
   'country',
@@ -22,12 +26,29 @@ export const SHARE_FILTER_FIELDS: readonly FilterField[] = [
   'utm_campaign',
   'utm_content',
   'utm_term',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'ttclid',
+  'li_fat_id',
+  'twclid',
+  'distinct_id',
+  'ai_provider',
+  'ai_channel',
+  'ai_detection',
 ]
 
-export const SHARE_FILTER_OPS: readonly FilterOp[] = ['eq', 'neq', 'contains', 'in']
+export const SHARE_FILTER_OPS: readonly FilterOp[] = ['eq', 'neq', 'contains', 'not_contains', 'in']
 
 const FIELD_SET = new Set<string>(SHARE_FILTER_FIELDS)
 const OP_SET = new Set<string>(SHARE_FILTER_OPS)
+
+const PROPERTY_FIELD_PATTERN = /^s?prop\.[A-Za-z0-9_]{1,40}(?:\.[A-Za-z0-9_]{1,40}){0,2}$/
+
+/** Mirrors the server-side filter field allowlist, including custom properties. */
+export function isFilterField(field: string): field is FilterField {
+  return FIELD_SET.has(field) || PROPERTY_FIELD_PATTERN.test(field)
+}
 
 /**
  * Parses one canonical `field:op:value` string returned by the server. Values
@@ -46,7 +67,7 @@ export function parseShareFilter(raw: string): Filter | null {
     .trim()
     .toLowerCase()
   const value = raw.slice(second + 1).trim()
-  if (!FIELD_SET.has(field) || !OP_SET.has(op)) return null
+  if (!isFilterField(field) || !OP_SET.has(op)) return null
   return { field: field as FilterField, op: op as FilterOp, value }
 }
 

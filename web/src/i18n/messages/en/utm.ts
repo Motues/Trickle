@@ -1,15 +1,21 @@
 export const utmEn = {
   'utm.title': 'UTM report',
   'utm.description':
-    'Break down pageviews and visitors by source, medium, campaign, content, and term. Click a row to apply a filter and keep it when opening the overview.',
+    'Break down pageviews and visitors by UTM parameters and advertising click IDs. Click a row to apply a filter and keep it when opening the overview.',
   'utm.viewInOverview': 'View in overview',
   'utm.viewInOverviewHint': 'Open the overview with the current filters',
-  'utm.tabsAria': 'UTM dimensions',
+  'utm.tabsAria': 'UTM and click ID dimensions',
   'utm.tab.source': 'Source',
   'utm.tab.medium': 'Medium',
   'utm.tab.campaign': 'Campaign',
   'utm.tab.content': 'Content',
   'utm.tab.term': 'Term',
+  'utm.tab.gclid': 'Google Ads click ID (gclid)',
+  'utm.tab.fbclid': 'Meta click ID (fbclid)',
+  'utm.tab.msclkid': 'Microsoft Ads click ID (msclkid)',
+  'utm.tab.ttclid': 'TikTok click ID (ttclid)',
+  'utm.tab.li_fat_id': 'LinkedIn click ID (li_fat_id)',
+  'utm.tab.twclid': 'X/Twitter click ID (twclid)',
   'utm.col.value': 'UTM value',
   'utm.sortedByPageviews': 'Ordered by pageviews',
   'utm.searchPlaceholder': 'Search {dimension}',
@@ -22,7 +28,7 @@ export const utmEn = {
   'utm.siteLoadFailed': 'Failed to load website',
   'utm.empty.title': 'No UTM data in this range',
   'utm.empty.description':
-    'Pageviews that carry utm_source, utm_medium, utm_campaign, utm_content, or utm_term appear here.',
+    'Pageviews that carry UTM parameters (utm_source, utm_medium, utm_campaign, utm_content, utm_term) or ad click IDs (gclid, fbclid, msclkid, ttclid, li_fat_id, twclid) appear here.',
   'utm.empty.filteredTitle': 'No UTM data matches the current filters',
   'utm.empty.filteredDescription':
     'Try another search term, clear the filters, or widen the date range.',

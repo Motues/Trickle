@@ -54,7 +54,7 @@ describe('loadOverview', () => {
       startAt: 100,
       endAt: 200,
       filters: [{ field: 'country', op: 'eq', value: 'CN' }],
-      compare: true,
+      compare: 'prev',
     })
 
     expect(fetchOverview).toHaveBeenCalledTimes(1)
@@ -62,7 +62,7 @@ describe('loadOverview', () => {
       startAt: 100,
       endAt: 200,
       filters: [{ field: 'country', op: 'eq', value: 'CN' }],
-      compare: true,
+      compare: 'prev',
     })
     expect(state.loading).toBe(false)
     expect(state.error).toBeNull()

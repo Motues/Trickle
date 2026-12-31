@@ -221,6 +221,8 @@ export interface StatsTotals {
 
 export interface StatsResponse extends StatsTotals {
   comparison: StatsTotals | null
+  /** Window used for comparison, present when compare=prev|yoy. */
+  comparisonRange?: RangeInfo
   range: RangeInfo
 }
 
@@ -260,6 +262,12 @@ export type MetricType =
   | 'utm_campaign'
   | 'utm_content'
   | 'utm_term'
+  | 'gclid'
+  | 'fbclid'
+  | 'msclkid'
+  | 'ttclid'
+  | 'li_fat_id'
+  | 'twclid'
 
 export interface MetricValue {
   value: string
@@ -283,6 +291,19 @@ export interface OverviewResponse {
   pageviews: PageviewsResponse
   metrics: Partial<Record<MetricType, MetricValue[]>>
   countries: MetricValue[]
+  /** Per-bucket series feeding the KPI sparklines; optional for older servers. */
+  kpiSeries?: KpiSeriesPoint[]
+}
+
+/** One bucket of the KPI sparkline series (unix milliseconds for `t`). */
+export interface KpiSeriesPoint {
+  t: number
+  pageviews: number
+  visitors: number
+  visits: number
+  bounces: number
+  /** Total visit time in seconds for the bucket. */
+  totaltime: number
 }
 
 export interface EventRecord {
@@ -304,6 +325,12 @@ export interface EventRecord {
   utmCampaign: string
   utmContent: string
   utmTerm: string
+  gclid: string
+  fbclid: string
+  msclkid: string
+  ttclid: string
+  li_fat_id: string
+  twclid: string
   eventName: string
   tag: string
   props: string
@@ -354,6 +381,33 @@ export interface SessionsResponse {
   /** Opaque keyset cursor for the next page, absent on the last page. */
   nextCursor?: string
   range: RangeInfo
+}
+
+/** Aggregated activity for one identified visitor within the active range. */
+export interface VisitorTotals {
+  sessions: number
+  visits: number
+  pageviews: number
+  events: number
+  /** unix seconds */
+  firstSeen: number
+  /** unix seconds */
+  lastSeen: number
+}
+
+/** Cross-session profile for one website-scoped distinct ID. */
+export interface VisitorProfile {
+  distinctId: string
+  range: RangeInfo
+  totals: VisitorTotals
+  sessions: SessionRow[]
+  sessionPage: number
+  sessionPageSize: number
+  sessionTotal: number
+  timeline: EventRecord[]
+  timelinePage: number
+  timelinePageSize: number
+  timelineTotal: number
 }
 
 export interface SessionEntity {
@@ -442,9 +496,55 @@ export interface VitalsResponse {
   browsers: VitalGroup[]
 }
 
+/** One row of an AI traffic breakdown. Share is the share of AI visits (0..1). */
+export interface AIBreakdown {
+  value: string
+  visits: number
+  visitors: number
+  share: number
+}
+
+export interface AITrafficTotals {
+  aiVisitors: number
+  aiVisits: number
+  allVisits: number
+  aiBounces: number
+  aiTotalTime: number
+  /** AI visits / all visits, 0..1. */
+  shareOfVisits: number
+  /** AI bounces / AI visits, 0..1. */
+  bounceRate: number
+  /** Average seconds per AI visit. */
+  avgDuration: number
+}
+
+export interface AISeriesPoint {
+  t: number
+  visits: number
+  allVisits: number
+}
+
+export interface AITrafficResponse {
+  range: RangeInfo
+  totals: AITrafficTotals
+  series: AISeriesPoint[]
+  providers: AIBreakdown[]
+  entryPages: AIBreakdown[]
+  channels: AIBreakdown[]
+  detections: AIBreakdown[]
+}
+
+export interface AITrafficQuery extends AnalyticsQuery {
+  limit?: number
+}
+
 /** The filter field whitelist from docs/api.md §3. */
 export type FilterField =
   | 'path'
+  | 'entry_page'
+  | 'exit_page'
+  | 'query'
+  | 'title'
   | 'referrer'
   | 'channel'
   | 'country'
@@ -463,9 +563,23 @@ export type FilterField =
   | 'utm_campaign'
   | 'utm_content'
   | 'utm_term'
+  | 'gclid'
+  | 'fbclid'
+  | 'msclkid'
+  | 'ttclid'
+  | 'li_fat_id'
+  | 'twclid'
+  | 'distinct_id'
+  | 'ai_provider'
+  | 'ai_channel'
+  | 'ai_detection'
   | `prop.${string}`
+  | `sprop.${string}`
 
-export type FilterOp = 'eq' | 'neq' | 'contains' | 'in'
+export type FilterOp = 'eq' | 'neq' | 'contains' | 'not_contains' | 'in'
+
+/** How filter conditions combine: all=AND (legacy default), any=OR. */
+export type FilterMatch = 'all' | 'any'
 
 export interface Filter {
   field: FilterField
@@ -477,12 +591,16 @@ export interface Filter {
  * Common analytics query parameters (`startAt` / `endAt` / `unit` / `filter` /
  * `compare`). Every analytics endpoint accepts them.
  */
+/** Comparison window: previous period or the same period last year. */
+export type CompareMode = 'prev' | 'yoy'
+
 export interface AnalyticsQuery {
   startAt: number
   endAt: number
   unit?: Unit
   filters?: Filter[]
-  compare?: boolean
+  match?: FilterMatch
+  compare?: CompareMode
 }
 
 export interface MetricsQuery extends AnalyticsQuery {
@@ -492,6 +610,20 @@ export interface MetricsQuery extends AnalyticsQuery {
 }
 
 export interface OverviewQuery extends AnalyticsQuery {
+  search?: string
+}
+
+/** Which aggregate table the CSV export renders. */
+export type AggregateReport = 'overview' | 'metrics'
+
+/**
+ * Query for `GET /api/websites/{id}/export/aggregate`. `type` selects the
+ * metric dimension and is required when `report` is `metrics`; `compare` is
+ * only meaningful for the overview report.
+ */
+export interface AggregateExportQuery extends AnalyticsQuery {
+  report: AggregateReport
+  type?: MetricType
   search?: string
 }
 
@@ -521,11 +653,77 @@ export interface EventPropertiesResponse {
   keys: PropertyKey[]
 }
 
+/** Collapsed value type of one event property key. */
+export type PropertyType =
+  'string' | 'number' | 'boolean' | 'date' | 'array' | 'object' | 'mixed' | 'unknown'
+
+export interface PropertyOther {
+  count: number
+  visitors: number
+}
+
+/** Numeric summary; present only when at least one numeric sample exists. */
+export interface PropertyNumeric {
+  min: number
+  max: number
+  avg: number
+  sum: number
+  samples: number
+  nonNumeric: number
+}
+
+export interface PropertySeriesPoint {
+  /** Bucket start in Unix milliseconds. */
+  t: number
+  count: number
+}
+
+/** Detailed analysis of one property key of one custom event. */
+export interface PropertyAnalysisResponse {
+  event: string
+  key: string
+  /** Events that carry the key. */
+  count: number
+  /** Distinct sessions that carry the key. */
+  visitors: number
+  type: PropertyType
+  /** Raw SQLite/JSON type counts, e.g. text, integer, true, array. */
+  typeCounts: Record<string, number>
+  values: PropertyValue[]
+  other: PropertyOther
+  numeric?: PropertyNumeric
+  series: PropertySeriesPoint[]
+  unit: Unit
+  range: RangeInfo
+}
+
+export interface PropertyAnalysisQuery extends AnalyticsQuery {
+  event: string
+  key: string
+  limit?: number
+}
+
 export interface SessionsQuery extends AnalyticsQuery {
   page?: number
   pageSize?: number
   cursor?: string
   search?: string
+}
+
+/** Result of deleting one session and its dependent rows. */
+export interface SessionDeleteResult {
+  eventsDeleted: number
+  errorsDeleted: number
+  visitSourcesDeleted: number
+  errorIssuesDeleted: number
+}
+
+export interface VisitorQuery extends AnalyticsQuery {
+  distinctId: string
+  page?: number
+  pageSize?: number
+  timelinePage?: number
+  timelinePageSize?: number
 }
 
 // -- read-only API tokens ----------------------------------------------------
@@ -582,6 +780,8 @@ export interface ShareLink {
   prefix: string
   /** Canonical field:op:value filters enforced on every public query. */
   filters: string[]
+  /** How fixed filters combine. */
+  match: FilterMatch
   /** Whether website annotations are shown on the public share. */
   includeAnnotations: boolean
   /** Unix milliseconds; null means never expires. */
@@ -598,6 +798,7 @@ export interface ShareLink {
 export interface ShareCreateInput {
   name: string
   filters?: string[]
+  match?: FilterMatch
   includeAnnotations?: boolean
   /** Unix milliseconds in the future. */
   expiresAt?: number
@@ -616,6 +817,7 @@ export interface PublicShareMeta {
   websiteName: string
   timezone: string
   filters: string[]
+  match: FilterMatch
   includeAnnotations: boolean
   hasPassword: boolean
   /** Unix milliseconds; null means never expires. */
@@ -634,7 +836,7 @@ export interface ShareAnalyticsQuery {
   startAt: number
   endAt: number
   unit?: Unit
-  compare?: boolean
+  compare?: CompareMode
 }
 
 export interface ShareMetricsQuery extends ShareAnalyticsQuery {
@@ -653,6 +855,8 @@ export interface SavedSegment {
   name: string
   /** Canonical field:op:value conditions. */
   filters: string[]
+  /** How the filters combine. */
+  match: FilterMatch
   /** Unix milliseconds. */
   createdAt: number
   /** Unix milliseconds. */
@@ -663,11 +867,13 @@ export interface SegmentCreateInput {
   name: string
   websiteId?: string
   filters: string[]
+  match?: FilterMatch
 }
 
 export interface SegmentUpdateInput {
   name?: string
   filters?: string[]
+  match?: FilterMatch
 }
 
 // -- timeline annotations ----------------------------------------------------

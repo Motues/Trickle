@@ -6,6 +6,10 @@ export const overviewEn = {
   'overview.kpi.avgDuration': 'Average visit time',
   'overview.kpiAria': 'Key metrics',
   'overview.trend.title': 'Traffic trend',
+  'overview.compare.label': 'Compare with',
+  'overview.compare.none': 'Off',
+  'overview.compare.prev': 'Previous period',
+  'overview.compare.yoy': 'Same period last year',
   'overview.empty.title': 'No data in the selected time range',
   'overview.empty.description':
     'Make sure the tracking code is installed on your website, or switch to another time range.',

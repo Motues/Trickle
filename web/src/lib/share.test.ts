@@ -47,6 +47,41 @@ describe('share filters', () => {
       'country:in:CN, US',
     )
   })
+
+  it('accepts the new standard fields, not_contains and validated property paths', () => {
+    expect(parseShareFilter('query:not_contains:utm_source=news')).toEqual({
+      field: 'query',
+      op: 'not_contains',
+      value: 'utm_source=news',
+    })
+    expect(parseShareFilter('title:contains:Pricing')).toEqual({
+      field: 'title',
+      op: 'contains',
+      value: 'Pricing',
+    })
+    expect(parseShareFilter('distinct_id:eq:user-42')).toEqual({
+      field: 'distinct_id',
+      op: 'eq',
+      value: 'user-42',
+    })
+    expect(parseShareFilter('sprop.meta.tier:eq:gold')).toEqual({
+      field: 'sprop.meta.tier',
+      op: 'eq',
+      value: 'gold',
+    })
+    expect(parseShareFilter('gclid:eq:Cj0KCQ')).toEqual({
+      field: 'gclid',
+      op: 'eq',
+      value: 'Cj0KCQ',
+    })
+    expect(parseShareFilter('li_fat_id:contains:abc')).toEqual({
+      field: 'li_fat_id',
+      op: 'contains',
+      value: 'abc',
+    })
+    expect(parseShareFilter('prop.a.b.c.d:eq:x')).toBeNull()
+    expect(parseShareFilter('sprop.bad-key:eq:x')).toBeNull()
+  })
 })
 
 describe('share status and form helpers', () => {

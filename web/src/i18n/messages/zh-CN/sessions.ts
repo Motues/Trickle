@@ -45,4 +45,15 @@ export const sessionsZh = {
   'sessions.timelineNote': '时间线按访问分组，组内事件按时间升序排列。',
   'sessions.listLoadFailed': '会话加载失败',
   'sessions.detailLoadFailed': '会话详情加载失败',
+  'sessions.viewVisitor': '查看关联访客',
+  'sessions.dangerHeading': '危险操作',
+  'sessions.deleteNote': '永久删除该会话及其事件、错误和访问归因。',
+  'sessions.deleteAction': '删除此会话',
+  'sessions.deleteTitle': '删除会话？',
+  'sessions.deleteConfirm':
+    '此操作将永久删除会话 {id} 及其记录的全部事件、错误与访问归因。访客数、独立访客和页面浏览量会立即重新计算，且删除后不可恢复。',
+  'sessions.deleteConfirmAction': '永久删除',
+  'sessions.deleting': '删除中…',
+  'sessions.deleteSuccess': '会话已删除',
+  'sessions.deleteFailed': '删除会话失败',
 }

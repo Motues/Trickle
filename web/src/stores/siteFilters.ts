@@ -1,14 +1,16 @@
 import { computed, reactive, watch } from 'vue'
 import type { Ref, WritableComputedRef } from 'vue'
-import type { Filter } from '../api/types'
+import type { Filter, FilterMatch } from '../api/types'
 
 interface SiteFiltersState {
   /** The site the filters below belong to. */
   siteId: string
   filters: Filter[]
+  /** How filters combine: all=AND, any=OR. */
+  match: FilterMatch
 }
 
-const state = reactive<SiteFiltersState>({ siteId: '', filters: [] })
+const state = reactive<SiteFiltersState>({ siteId: '', filters: [], match: 'all' })
 
 /**
  * Binds the shared filters to a site. Re-binding the same site keeps the
@@ -20,6 +22,7 @@ export function bindSiteFilters(siteId: string): void {
   if (state.siteId === siteId) return
   state.siteId = siteId
   state.filters = []
+  state.match = 'all'
 }
 
 /** Filters currently stored for `siteId`; empty when another site is bound. */
@@ -33,10 +36,22 @@ export function replaceSiteFilters(siteId: string, filters: readonly Filter[]): 
   state.filters = filters.map((filter) => ({ ...filter }))
 }
 
+/** Match mode for `siteId`; empty sites report the default AND mode. */
+export function siteMatchFor(siteId: string): FilterMatch {
+  return state.siteId === siteId ? state.match : 'all'
+}
+
+/** Replaces the match mode for a site, binding the site first. */
+export function replaceSiteMatch(siteId: string, match: FilterMatch): void {
+  bindSiteFilters(siteId)
+  state.match = match === 'any' ? 'any' : 'all'
+}
+
 /** Drops the binding and every stored filter (for example on sign-out). */
 export function clearSiteFilters(): void {
   state.siteId = ''
   state.filters = []
+  state.match = 'all'
 }
 
 /**
@@ -57,5 +72,21 @@ export function useSiteFilters(siteId: Ref<string>): WritableComputedRef<Filter[
   return computed<Filter[]>({
     get: () => filtersForSite(siteId.value),
     set: (next) => replaceSiteFilters(siteId.value, next),
+  })
+}
+
+/** Match mode bound to a site, with the same site-switch reset semantics. */
+export function useSiteMatch(siteId: Ref<string>): WritableComputedRef<FilterMatch> {
+  watch(
+    siteId,
+    (value) => {
+      bindSiteFilters(value)
+    },
+    { immediate: true },
+  )
+
+  return computed<FilterMatch>({
+    get: () => siteMatchFor(siteId.value),
+    set: (next) => replaceSiteMatch(siteId.value, next),
   })
 }

@@ -1,6 +1,7 @@
 /** Locale-aware formatting helpers. */
 
-import { localeTag } from '../i18n'
+import { locale, localeTag } from '../i18n'
+import { timeFormat } from './timeFormat'
 import { zonedParts } from './timezone'
 
 const numberFormatters = new Map<string, Intl.NumberFormat>()
@@ -122,18 +123,47 @@ function partsOf(milliseconds: number, timeZone: string): DateParts {
   }
 }
 
+type Meridiem = 'am' | 'pm'
+
+function splitHour12(hour: number): { hour: number; meridiem: Meridiem } {
+  const meridiem: Meridiem = hour < 12 ? 'am' : 'pm'
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12
+  return { hour: hour12, meridiem }
+}
+
+function meridiemLabel(meridiem: Meridiem): string {
+  if (locale.value === 'zh-CN') return meridiem === 'am' ? '上午' : '下午'
+  return meridiem === 'am' ? 'AM' : 'PM'
+}
+
+/**
+ * Clock text for one zoned timestamp. The 24-hour form is `HH:mm[:ss]`; the
+ * 12-hour form localizes the meridiem (上午/下午 or AM/PM) and places it before
+ * the clock in Chinese and after it in English.
+ */
+function timeText(p: DateParts, withSeconds: boolean): string {
+  const seconds = withSeconds ? `:${p.second}` : ''
+  if (timeFormat.value === '12h') {
+    const { hour, meridiem } = splitHour12(Number(p.hour))
+    const clock = `${hour}:${p.minute}${seconds}`
+    const label = meridiemLabel(meridiem)
+    return locale.value === 'zh-CN' ? `${label} ${clock}` : `${clock} ${label}`
+  }
+  return `${p.hour}:${p.minute}${seconds}`
+}
+
 /** "2026-12-11 12:30:45" in the site timezone. */
 export function formatDateTime(milliseconds: number, timeZone: string): string {
   if (!Number.isFinite(milliseconds)) return '—'
   const p = partsOf(milliseconds, timeZone)
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+  return `${p.year}-${p.month}-${p.day} ${timeText(p, true)}`
 }
 
 /** "12-11 12:30:45" — compact table timestamp. */
 export function formatDateTimeShort(milliseconds: number, timeZone: string): string {
   if (!Number.isFinite(milliseconds)) return '—'
   const p = partsOf(milliseconds, timeZone)
-  return `${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+  return `${p.month}-${p.day} ${timeText(p, true)}`
 }
 
 /** "2026-12-11". */
@@ -147,14 +177,14 @@ export function formatDate(milliseconds: number, timeZone: string): string {
 export function formatTime(milliseconds: number, timeZone: string): string {
   if (!Number.isFinite(milliseconds)) return '—'
   const p = partsOf(milliseconds, timeZone)
-  return `${p.hour}:${p.minute}:${p.second}`
+  return timeText(p, true)
 }
 
 /** "12-11 12:30" — range summary. */
 export function formatDateTimeMinute(milliseconds: number, timeZone: string): string {
   if (!Number.isFinite(milliseconds)) return '—'
   const p = partsOf(milliseconds, timeZone)
-  return `${p.month}-${p.day} ${p.hour}:${p.minute}`
+  return `${p.month}-${p.day} ${timeText(p, false)}`
 }
 
 /** "12-11 12:30 – 12-12 12:30" — shared picker and export range label. */
@@ -172,9 +202,9 @@ export function formatBucketLabel(
   const p = partsOf(milliseconds, timeZone)
   switch (granularity) {
     case 'minute':
-      return `${p.hour}:${p.minute}`
+      return timeText(p, false)
     case 'hour':
-      return long ? `${p.month}-${p.day} ${p.hour}:${p.minute}` : `${p.hour}:${p.minute}`
+      return long ? `${p.month}-${p.day} ${timeText(p, false)}` : timeText(p, false)
     case 'day':
       return long ? `${p.year}-${p.month}-${p.day}` : `${p.month}-${p.day}`
     case 'week':

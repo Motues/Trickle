@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { Filter, SavedSegment } from '../api/types'
+import type { Filter, FilterMatch, SavedSegment } from '../api/types'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { parseShareFilters, shareFilterParam } from '../lib/share'
@@ -9,13 +9,17 @@ import { toast } from '../lib/toast'
 import OverlayPanel from './OverlayPanel.vue'
 import SelectMenu from './SelectMenu.vue'
 
-const props = defineProps<{
-  websiteId: string
-  filters: Filter[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    websiteId: string
+    filters: Filter[]
+    match?: FilterMatch
+  }>(),
+  { match: 'all' },
+)
 
 const emit = defineEmits<{
-  (e: 'apply', filters: Filter[]): void
+  (e: 'apply', filters: Filter[], match: FilterMatch): void
 }>()
 
 const segments = ref<SavedSegment[]>([])
@@ -41,7 +45,9 @@ function sameFilters(a: readonly string[], b: readonly string[]): boolean {
 const selectedId = computed(() => {
   const segment = segments.value.find((item) => item.id === activeId.value)
   if (!segment) return ''
-  return sameFilters(segment.filters, canonical(props.filters)) ? segment.id : ''
+  return sameFilters(segment.filters, canonical(props.filters)) && segment.match === props.match
+    ? segment.id
+    : ''
 })
 
 const selectedSegment = computed(
@@ -88,7 +94,7 @@ function onSelect(id: string): void {
   if (!id) return
   const segment = segments.value.find((item) => item.id === id)
   if (!segment) return
-  emit('apply', parseShareFilters(segment.filters))
+  emit('apply', parseShareFilters(segment.filters), segment.match)
 }
 
 function openSave(): void {
@@ -136,6 +142,7 @@ async function submit(): Promise<void> {
         name: trimmed,
         ...(scope.value === 'site' ? { websiteId: props.websiteId } : {}),
         filters: canonical(props.filters),
+        match: props.match,
       })
       segments.value = sortSegments([...segments.value, created])
       activeId.value = created.id

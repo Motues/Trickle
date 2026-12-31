@@ -10,4 +10,6 @@ export const commonEn = {
   'common.cancel': 'Cancel',
   'common.saving': 'Saving…',
   'common.noData': 'No data yet',
+  'common.exportCsv': 'Export CSV',
+  'common.exportCsvHint': 'Export the current aggregated data as CSV',
 }

@@ -2,6 +2,43 @@ import type { FilterField, MetricType } from '../api/types'
 import type { MessageKey } from '../i18n'
 import { t } from '../i18n'
 
+/** Standard filter fields offered by the dashboard filter builder. */
+export const FILTER_FIELDS: readonly FilterField[] = [
+  'path',
+  'entry_page',
+  'exit_page',
+  'query',
+  'title',
+  'referrer',
+  'channel',
+  'country',
+  'region',
+  'city',
+  'browser',
+  'os',
+  'device',
+  'screen',
+  'language',
+  'hostname',
+  'event',
+  'tag',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'ttclid',
+  'li_fat_id',
+  'twclid',
+  'distinct_id',
+  'ai_provider',
+  'ai_channel',
+  'ai_detection',
+]
+
 export interface OverviewMetric {
   type: MetricType
   title: string
@@ -11,8 +48,9 @@ export interface OverviewMetric {
 
 /**
  * The ten breakdowns on the overview page. Entry/exit pages are deliberately
- * absent because the API does not accept them as filter fields. The order also
- * drives the two/three/three/two column rhythm of the ranking grid.
+ * absent from the overview (they have a dedicated reports page), and their
+ * `entry_page`/`exit_page` filter fields are available everywhere. The order
+ * also drives the two/three/three/two column rhythm of the ranking grid.
  */
 const METRIC_DEFINITIONS: readonly {
   type: MetricType
@@ -42,6 +80,10 @@ export function overviewMetrics(): readonly OverviewMetric[] {
 
 const FILTER_FIELD_KEYS: Record<FilterField, MessageKey> = {
   path: 'metrics.path',
+  entry_page: 'metrics.entryPage',
+  exit_page: 'metrics.exitPage',
+  query: 'metrics.query',
+  title: 'metrics.title',
   referrer: 'metrics.referrer',
   channel: 'metrics.channel',
   country: 'metrics.country',
@@ -60,11 +102,22 @@ const FILTER_FIELD_KEYS: Record<FilterField, MessageKey> = {
   utm_campaign: 'metrics.utmCampaign',
   utm_content: 'metrics.utmContent',
   utm_term: 'metrics.utmTerm',
+  gclid: 'metrics.gclid',
+  fbclid: 'metrics.fbclid',
+  msclkid: 'metrics.msclkid',
+  ttclid: 'metrics.ttclid',
+  li_fat_id: 'metrics.li_fat_id',
+  twclid: 'metrics.twclid',
+  distinct_id: 'metrics.distinctId',
+  ai_provider: 'metrics.aiProvider',
+  ai_channel: 'metrics.aiChannel',
+  ai_detection: 'metrics.aiDetection',
 }
 
 export function filterFieldLabel(field: FilterField): string {
   if (field.startsWith('prop.')) return `${t('metrics.customProperty')}: ${field.slice(5)}`
-  return t(FILTER_FIELD_KEYS[field as Exclude<FilterField, `prop.${string}`>])
+  if (field.startsWith('sprop.')) return `${t('metrics.sessionProperty')}: ${field.slice(6)}`
+  return t(FILTER_FIELD_KEYS[field as Exclude<FilterField, `prop.${string}` | `sprop.${string}`>])
 }
 
 /** Placeholder values returned by the API cannot be used as exact filters. */

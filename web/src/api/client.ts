@@ -1,4 +1,5 @@
 import type {
+  AggregateExportQuery,
   AnalyticsQuery,
   Annotation,
   AnnotationInput,
@@ -6,10 +7,14 @@ import type {
   APIToken,
   APITokenInput,
   APITokenSecret,
+  AITrafficQuery,
+  AITrafficResponse,
   AuthStatus,
   EventsQuery,
   EventsResponse,
   EventPropertiesResponse,
+  PropertyAnalysisQuery,
+  PropertyAnalysisResponse,
   ErrorStatus,
   FilterRule,
   FilterRuleCreateInput,
@@ -36,6 +41,7 @@ import type {
   SavedSegment,
   SegmentCreateInput,
   SegmentUpdateInput,
+  SessionDeleteResult,
   SessionDetail,
   SessionsQuery,
   SessionsResponse,
@@ -55,6 +61,8 @@ import type {
   User,
   VitalsQuery,
   VitalsResponse,
+  VisitorProfile,
+  VisitorQuery,
   Webhook,
   WebhookCreateInput,
   WebhookSecret,
@@ -274,7 +282,7 @@ function shareAnalyticsQuery(query: ShareAnalyticsQuery): QueryParams {
     startAt: query.startAt,
     endAt: query.endAt,
     unit: query.unit,
-    compare: query.compare ? 'prev' : undefined,
+    compare: query.compare,
   }
 }
 
@@ -284,7 +292,8 @@ function analyticsQuery(query: AnalyticsQuery): QueryParams {
     startAt: query.startAt,
     endAt: query.endAt,
     unit: query.unit,
-    compare: query.compare ? 'prev' : undefined,
+    compare: query.compare,
+    match: query.match && query.match !== 'all' ? query.match : undefined,
     filter: filters?.length
       ? filters.map((filter) => `${filter.field}:${filter.op}:${filter.value}`)
       : undefined,
@@ -701,6 +710,14 @@ export const api = {
       },
     })
   },
+  aiTraffic(id: string, query: AITrafficQuery): Promise<AITrafficResponse> {
+    return request<AITrafficResponse>(sitePath(id, '/ai'), {
+      query: {
+        ...analyticsQuery(query),
+        limit: query.limit,
+      },
+    })
+  },
   events(id: string, query: EventsQuery): Promise<EventsResponse> {
     return request<EventsResponse>(sitePath(id, '/events'), {
       query: {
@@ -725,6 +742,16 @@ export const api = {
       },
     })
   },
+  propertyAnalysis(id: string, query: PropertyAnalysisQuery): Promise<PropertyAnalysisResponse> {
+    return request<PropertyAnalysisResponse>(sitePath(id, '/properties/analysis'), {
+      query: {
+        ...analyticsQuery(query),
+        event: query.event,
+        key: query.key,
+        limit: query.limit,
+      },
+    })
+  },
   sessions(id: string, query: SessionsQuery): Promise<SessionsResponse> {
     return request<SessionsResponse>(sitePath(id, '/sessions'), {
       query: {
@@ -733,6 +760,18 @@ export const api = {
         pageSize: query.pageSize,
         cursor: query.cursor || undefined,
         search: query.search || undefined,
+      },
+    })
+  },
+  visitorProfile(id: string, query: VisitorQuery): Promise<VisitorProfile> {
+    return request<VisitorProfile>(sitePath(id, '/visitors'), {
+      query: {
+        ...analyticsQuery(query),
+        distinctId: query.distinctId,
+        page: query.page,
+        pageSize: query.pageSize,
+        timelinePage: query.timelinePage,
+        timelinePageSize: query.timelinePageSize,
       },
     })
   },
@@ -799,6 +838,12 @@ export const api = {
   sessionDetail(id: string, sessionId: string): Promise<SessionDetail> {
     return request<SessionDetail>(sitePath(id, `/sessions/${encodeURIComponent(sessionId)}`))
   },
+  /** Deletes one session and its events, errors, and visit attribution (admin). */
+  deleteSession(id: string, sessionId: string): Promise<SessionDeleteResult> {
+    return request<SessionDeleteResult>(sitePath(id, `/sessions/${encodeURIComponent(sessionId)}`), {
+      method: 'DELETE',
+    })
+  },
   realtime(id: string, minutes = 5, signal?: AbortSignal): Promise<RealtimeResponse> {
     return request<RealtimeResponse>(sitePath(id, '/realtime'), { query: { minutes }, signal })
   },
@@ -810,5 +855,22 @@ export const api = {
     type: 'all' | 'pageview' | 'custom' | 'performance' = 'all',
   ): string {
     return sitePath(id, '/export') + buildQuery({ ...analyticsQuery(query), type })
+  },
+
+  /**
+   * Normal `<a href>` target for the aggregate CSV export. The overview report
+   * honours `compare`; the metrics report needs the active dimension `type`.
+   */
+  aggregateExportPath(id: string, query: AggregateExportQuery): string {
+    const { report, type, search, ...analytics } = query
+    return (
+      sitePath(id, '/export/aggregate') +
+      buildQuery({
+        ...analyticsQuery(analytics),
+        search: search || undefined,
+        report,
+        type: report === 'metrics' ? type : undefined,
+      })
+    )
   },
 }

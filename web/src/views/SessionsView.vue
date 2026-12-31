@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
-import type { EventRecord, SessionDetail, SessionRow, VisitRecord } from '../api/types'
+import type {
+  EventRecord,
+  Filter,
+  FilterMatch,
+  SessionDetail,
+  SessionRow,
+  VisitRecord,
+} from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
+import FilterBuilder from '../components/FilterBuilder.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
+import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
@@ -17,12 +26,16 @@ import {
   formatNumber,
 } from '../lib/format'
 import { currentRange } from '../lib/range'
+import { toast } from '../lib/toast'
 import { useSite } from '../lib/useSite'
 import { navigate, useRoute } from '../router'
+import { useSiteFilters, useSiteMatch } from '../stores/siteFilters'
 import { websites } from '../stores/websites'
 
 const { id, timezone, detailError } = useSite()
 const route = useRoute()
+const filters = useSiteFilters(id)
+const matchMode = useSiteMatch(id)
 
 /** Session opened through `?session=<id>` deep links. */
 const linkedSessionId = computed(() => (route.value.query.session ?? '').trim())
@@ -47,6 +60,9 @@ const detailState = reactive<{
   error: string | null
   data: SessionDetail | null
 }>({ loading: false, error: null, data: null })
+/** Delete confirmation dialog and its in-flight request. */
+const deleteOpen = ref(false)
+const deleting = ref(false)
 
 let requestId = 0
 let detailRequestId = 0
@@ -89,6 +105,8 @@ async function load(): Promise<void> {
       pageSize: pageSize.value,
       cursor,
       search: appliedSearch.value || undefined,
+      filters: filters.value,
+      match: matchMode.value,
     })
     if (current !== requestId) return
     rows.value = response.data
@@ -121,6 +139,28 @@ function changePageSize(value: number): void {
 function retrySite(): void {
   if (!id.value) return
   void websites.ensure(id.value).then(() => load())
+}
+
+function updateFilters(next: Filter[]): void {
+  filters.value = next
+  page.value = 1
+  cursors.value = []
+  void load()
+}
+
+function updateMatch(next: FilterMatch): void {
+  matchMode.value = next
+  page.value = 1
+  cursors.value = []
+  void load()
+}
+
+function applySegment(next: Filter[], nextMatch: FilterMatch): void {
+  filters.value = [...next]
+  matchMode.value = nextMatch
+  page.value = 1
+  cursors.value = []
+  void load()
 }
 
 /** Builds the list summary for a session that is not on the current page. */
@@ -259,6 +299,8 @@ function resetDrawer(): void {
   detailState.loading = false
   detailState.error = null
   detailState.data = null
+  deleteOpen.value = false
+  deleting.value = false
 }
 
 function closeDrawer(): void {
@@ -266,6 +308,40 @@ function closeDrawer(): void {
   if (route.value.query.session !== undefined) {
     navigate(route.value.path, { replace: true })
   }
+}
+
+function openDeleteConfirm(): void {
+  if (!selected.value) return
+  deleteOpen.value = true
+}
+
+function cancelDelete(): void {
+  if (deleting.value) return
+  deleteOpen.value = false
+}
+
+async function confirmDelete(): Promise<void> {
+  const siteId = id.value
+  const row = selected.value
+  if (!siteId || !row || deleting.value) return
+  deleting.value = true
+  try {
+    await api.deleteSession(siteId, row.id)
+    toast.success(t('sessions.deleteSuccess'))
+    closeDrawer()
+    void load()
+  } catch (err) {
+    toast.error(errorMessage(err, 'sessions.deleteFailed'))
+  } finally {
+    deleting.value = false
+  }
+}
+
+function openVisitor(visitorId: string): void {
+  if (!id.value || !visitorId) return
+  navigate(
+    `/websites/${encodeURIComponent(id.value)}/visitors?distinctId=${encodeURIComponent(visitorId)}`,
+  )
 }
 
 function clientLabel(row: SessionRow): string {
@@ -384,6 +460,14 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
+      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
+      <FilterBuilder
+        :filters="filters"
+        :match="matchMode"
+        @update:filters="updateFilters"
+        @update:match="updateMatch"
+      />
+
       <div class="list-toolbar">
         <label class="search-field">
           <span class="sr-only">{{ t('sessions.searchAria') }}</span>
@@ -566,6 +650,12 @@ onBeforeUnmount(() => {
               </dl>
             </section>
 
+            <section v-if="selected.distinctId" class="detail-section">
+              <button class="btn" type="button" @click="openVisitor(selected.distinctId)">
+                {{ t('sessions.viewVisitor') }}
+              </button>
+            </section>
+
             <section class="detail-section">
               <h3 class="detail-heading">{{ t('sessions.propsHeading') }}</h3>
               <pre class="code-block">{{ prettyProps(detailState.data?.session.props) }}</pre>
@@ -638,8 +728,62 @@ onBeforeUnmount(() => {
 
             <p class="drawer-footnote">{{ t('sessions.timelineNote') }}</p>
           </template>
+
+          <section class="detail-section session-danger">
+            <h3 class="detail-heading">{{ t('sessions.dangerHeading') }}</h3>
+            <p class="session-danger-note">{{ t('sessions.deleteNote') }}</p>
+            <button
+              class="btn btn-danger-outline session-delete"
+              type="button"
+              @click="openDeleteConfirm"
+            >
+              {{ t('sessions.deleteAction') }}
+            </button>
+          </section>
         </div>
+      </OverlayPanel>
+
+      <OverlayPanel :open="deleteOpen" :title="t('sessions.deleteTitle')" @close="cancelDelete">
+        <p class="delete-confirm">
+          {{ t('sessions.deleteConfirm', { id: selected?.id ?? '' }) }}
+        </p>
+        <template #footer>
+          <button class="btn" type="button" :disabled="deleting" @click="cancelDelete">
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            class="btn btn-danger delete-confirm-action"
+            type="button"
+            :disabled="deleting"
+            :aria-busy="deleting"
+            @click="confirmDelete"
+          >
+            {{ deleting ? t('sessions.deleting') : t('sessions.deleteConfirmAction') }}
+          </button>
+        </template>
       </OverlayPanel>
     </template>
   </div>
 </template>
+
+<style scoped>
+.session-danger {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--danger-border);
+}
+
+.session-danger-note {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.delete-confirm {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+</style>
