@@ -52,6 +52,10 @@ tracker 会 hook `history.pushState`、`history.replaceState` 和 `popstate`，�
 
 每次访问（30 分钟无活动后开启新访问）的第一个外部来源会作为该访问的来源。之后站内跳转、SPA 路由切换虽然不再携带外部 referrer，概览的来源维度、渠道分类、筛选条件、事件列表和导出仍使用进入时的来源。直接访问、书签、地址栏、来源站设置了 `Referrer-Policy: no-referrer` 等没有外部 referrer 的访问仍记为 `(direct)`。
 
+广告点击 ID 会从进入时的原始 URL 解析，并以同样方式归因到整个访问：`gclid`（Google Ads）、`fbclid`（Meta Ads）、`msclkid`（Microsoft Advertising）、`ttclid`（TikTok Ads）、`li_fat_id`（LinkedIn Ads）与 `twclid`（X Ads）。它们可作为筛选字段、CSV 列，并在 UTM 报告以独立标签组展示。事件保留该 URL 上看到的原始值，报表和筛选使用访问入口值，因此同一次访问的后续站内页面仍保留入口点击 ID。点击 ID 不参与渠道分类，渠道规则仍只依据 referrer 与 UTM。
+
+AI 流量报告（`AI 流量` 页面与 `GET /api/websites/{id}/ai`）在入口 referrer 与 UTM 之上补充识别 13 个 AI 来源：入口 referrer 命中优先，`utm_source` 仅在无外部 referrer 时生效，两者冲突以 referrer 为准；`googsrc=ai-*` 与 `oppref` 作为补充标记。主渠道报表只新增 `LLM` 归类（AI 助手）；AI 搜索仍归 `Organic Search`，付费 AI 归 `Paid Search`。
+
 ## 自定义事件
 
 ### 声明式点击事件
@@ -220,12 +224,16 @@ Tracker 发送的页面地址取自 `location.href`。默认情况下（`TRICKLE
 
 - **服务端策略（推荐）**：设置 `TRICKLE_QUERY_PARAMS=redact` 把常见敏感参数的值替换为 `redacted`，或设为 `strip` 完全丢弃查询串；也可以用 `TRICKLE_QUERY_PARAM_ALLOWLIST` 只保留分析所需参数，例如 `utm_source,utm_medium,utm_campaign,page`。策略在入库前生效，因此数据库、仪表盘、API 和导出都看不到被遮蔽或丢弃的值。组合语义见[配置文档](configuration.md)。
 - **UTM 仍然可用**：`utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term` 归因列始终从原始 URL 解析；`redact` 保留这些参数原文，`strip` 或白名单只会让它们从 `url_query` 中消失，不影响 UTM 统计字段。注意即使在 `strip` 下，`utm_*` 参数的值仍会写入归因列，不要把敏感信息伪装成 UTM 参数。
+- **广告点击 ID 同样从原始 URL 派生**：`gclid`、`fbclid`、`msclkid`、`ttclid`、`li_fat_id`、`twclid` 在入库前读取，并写入事件原始列与访问入口归因（`visit_source` 及事件的入口列）。它们不受 `all`、`redact`、`strip` 或白名单影响；只保存识别出的点击 ID 值，不保存查询串其余部分。广告点击 ID 属于广告标识：如隐私政策不允许保存，请在客户端（如 `beforeSend`）阻止其发送给 Trickle，因为服务端查询串策略不会移除这些派生归因列。
+- **AI 归因标记同样从原始 URL 派生**：`googsrc`（`ai-` 前缀）与 `oppref` 在入库前从原始 URL 读取，用于派生 `ai_provider`、`ai_channel`、`ai_detection`；派生结果会存入入口归因记录，但原始 `googsrc`/`oppref` 值本身不保存。无论 `TRICKLE_QUERY_PARAMS` 为 `all`、`redact` 还是 `strip`，也无论白名单是否包含这些参数，AI 归因仍会生效；因此不要在可能被解析为 `utm_*`、`googsrc` 或 `oppref` 的参数中放入敏感值。
+- **Distinct ID 与访客档案**：`data-distinct-id` 或 `umami.identify(id)` 提供的值由站点自行生成，服务端最多保存前 50 字节。访客档案仅在同一站点内按该 ID 关联会话、合并时间线，不跨站点、不关联 IP 或 UA、不新增 Cookie；空 ID 不建立档案，也不会合并或改写原始 `session` 行和 UV 口径。建议使用内部 ID 或哈希，不要传邮箱、手机号等直接标识。访客档案和访客接口需要管理员会话或站点范围的只读 API 令牌。
 - **客户端 opt-out（辅助）**：tracker 的 `data-exclude-search="true"` 会在发送前去掉查询串；`beforeSend` 可以改写或丢弃 `payload.url`。客户端处理只能约束使用该脚本的浏览器，无法阻止直接调用公开采集端点的请求，因此不能替代服务端策略。
 - **客户端会话盐（可选）**：默认关闭；只有设置 `TRICKLE_ENABLE_CLIENT_SALT=true` 后，服务端才会把校验过的客户端 salt 混入会话 HMAC。原始 salt 不写入数据库、不写入日志、也不出现在 API 响应中，只作为 HMAC 输入参与派生会话 ID。客户端 salt 不是身份认证，不能防止伪造请求——任何人都可以直接向公开采集端点发送任意 `salt`。`data-salt-rotation` 会按 UTC 小时/日/周/月生成 salt 并切分会话。不要把敏感信息放进 salt。
 - **其他字段不由查询串策略覆盖**：`url_path`（包括 hash/fragment）、页面标题、自定义事件属性（`data-umami-event-*` 或 `track()` 的 data）会按发送内容保存；来源地址只保存 hostname 和 path，不保存查询串。不要在标题、路径、hash、自定义属性或 Referer 中放入敏感数据；需要去掉 hash 时可设 `data-exclude-hash="true"`。
-- **历史数据不会回填或清理**：修改策略只影响之后采集的事件。已有行的 `url_query`、备份和导出保持原样；如曾采集敏感参数，请在停写后手动清理数据库中的 `url_query` 并更换已泄露的令牌或密码。软删除站点也不会自动删除其事件行。
+- **历史数据不会回填或清理**：修改策略只影响之后采集的事件。已有行的 `url_query`、备份和导出保持原样；如曾采集敏感参数，请在停写后手动清理数据库中的 `url_query` 并更换已泄露的令牌或密码。软删除站点也不会自动删除其事件行。AI 与广告点击 ID 迁移会利用数据库中仍然保留的列与 `url_query` 一次性回填派生值；已被 `strip`、遮蔽或从未保存的内容不会恢复。
+- **删除单个会话（隐私请求）**：管理员可在会话详情抽屉或通过 `DELETE /api/websites/{id}/sessions/{sessionId}` 永久删除一个会话。事务会删除该会话的事件、浏览器错误、会话行，以及不再被任何事件引用的访问归因行，并清理最后一条错误已被删除的错误问题状态。同一 distinct ID 的其他会话和其他站点不受影响。UV、访问数、页面浏览、跳出率与平均时长由剩余事件实时重算，因此删除后受影响计数立即下降（公开分享页同步变化），不存在需要保留的历史 UV 快照。删除前会刷新摄入队列，避免已接收事件在删除后落库；但同一访客之后继续浏览会产生新的会话。删除是事务内的硬删除，不等于立即的取证级擦除：SQLite 空闲页、WAL 与备份中可能短期保留旧字节，且不会自动 `VACUUM`；如必须从备份中彻底擦除，请结合磁盘加密或专门的快照重写流程。
 
-验证方式：设置 `TRICKLE_QUERY_PARAMS=redact` 后访问 `https://example.com/p?token=secret&utm_source=hn`，在事件详情或 API 中应看到 `token=redacted&utm_source=hn`；`strip` 下 `url_query` 为空，但 UTM 来源仍记为 `hn`。
+验证方式：设置 `TRICKLE_QUERY_PARAMS=redact` 后访问 `https://example.com/p?token=secret&utm_source=hn`，在事件详情或 API 中应看到 `token=redacted&utm_source=hn`；`strip` 下 `url_query` 为空，但 UTM 来源仍记为 `hn`。使用 `?utm_source=chatgpt.com&googsrc=ai-uk` 访问时，即使 `url_query` 被清空或白名单过滤，AI 流量报告仍应识别到对应访问与派生检测方式。使用 `strip` 访问 `https://example.com/p?gclid=test-click` 时，`url_query` 为空，但 UTM 报告的 Google Ads 标签与筛选中仍应出现该点击 ID。
 
 ## 内容安全策略（CSP）
 

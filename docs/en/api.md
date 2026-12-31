@@ -472,19 +472,25 @@ Common query parameters:
 | `startAt` / `endAt` | Unix milliseconds; defaults to the last 24 hours |
 | `unit` | `hour`, `day`, `week`, or `month`; chosen from the range when omitted |
 | `filter` | Repeatable `field:op:value`, up to 10 filters |
-| `compare` | `prev` adds the previous equal-length period to `stats` |
+| `match` | `all` (default) or `any`; combines only the `filter` conditions with AND/OR while time, website, search and other constraints stay AND |
+| `compare` | `prev` or `yoy` for the previous period or the same period last year; omit to disable comparison |
 
 Filter operators:
 
 - `eq` / `neq`: exact match.
 - `contains`: `LIKE %value%` with escaping.
+- `not_contains`: `NOT LIKE %value%` with escaping.
 - `in`: comma-separated values, up to 20.
 
-Allowed filter fields (anything else returns `400`):
+Allowed filter fields (anything else, or an invalid `match`, returns `400`):
 
-`path`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`, `device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`.
+- Events and sessions: `path`, `query` (event `url_query`), `title` (event `page_title`), `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`, `device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`, `gclid`, `fbclid`, `msclkid`, `ttclid`, `li_fat_id`, `twclid`, `distinct_id` (session `distinct_id`).
+- Visit entry/exit pages: `entry_page` and `exit_page` match the first/last pageview of the visit (same algorithm as `metrics` `entry`/`exit`; custom and performance events are ignored). `entry` and `exit` themselves still cannot be used as filter fields (`400`).
+- AI traffic: `ai_provider`, `ai_channel`, `ai_detection`; empty for non-AI visits.
+- Ad click IDs: `gclid` (Google Ads), `fbclid` (Meta Ads), `msclkid` (Microsoft Advertising), `ttclid` (TikTok Ads), `li_fat_id` (LinkedIn Ads) and `twclid` (X Ads). Filters and metrics use the visit's entry click ID (falling back to the event's own value), so later same-site pageviews in the visit match the landing click ID. The values are always derived from the original URL regardless of `TRICKLE_QUERY_PARAMS`; empty values display as `(not set)` in metrics. Click IDs do not change channel classification.
+- Custom event properties `prop.<key>` and session properties `sprop.<key>` (reads the session `props` JSON). Nested paths use dots, for example `filter=prop.meta.tier:eq:gold` or `filter=sprop.plan:eq:pro`. Up to three levels; each level is 1–40 characters of letters, digits or `_`; invalid paths return `400`. Property values are read with SQLite JSON functions and safely embedded after this validation.
 
-Custom event properties can be filtered with `prop.<key>` (for example `filter=prop.plan:eq:pro` or nested `filter=prop.meta.tier:eq:gold`). Up to three dot-separated levels are accepted; each level is 1–40 characters of letters, digits or `_`. Invalid paths return `400`. Property values are read with SQLite JSON functions and safely embedded after this validation, and the filter works for stats, metrics, events, sessions and export.
+These fields and `match` have the same semantics across `stats`, `pageviews`, `metrics`, `events`, `sessions`, `vitals`, `overview`, `/properties`, `/properties/analysis`, `/ai`, `/visitors` and export; fields that need session columns automatically join `session`. `match=any` only wraps the `filter` conditions in an OR group and never relaxes website, time, search or other fixed constraints.
 
 Example:
 
@@ -493,6 +499,8 @@ Example:
 ```
 
 Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return `400`.
+
+Performance notes: the website and time predicates are always present, so the event table can first narrow candidates through the `(website_id, created_at)` index; `path`, `query`, `title`, `distinct_id`, `utm_*`, click IDs and AI markers are plain column comparisons. `prop.*`/`sprop.*` use `json_extract` and JSON has no index, so they are evaluated per candidate row; `entry_page`/`exit_page` use a correlated subquery over each visit's first/last pageview, so cost grows with candidate events on high-volume sites. `match=any` only wraps up to 10 conditions into one OR group in the same SQL and adds no queries; without an index for a filter, cost depends on how many rows the website/time range leaves, so keep the range bounded. Responses from `stats`, `pageviews`, `metrics`, `vitals`, `overview`, `ai` and `properties/analysis` are also cached for 30 seconds.
 
 ### 3.1 `GET /api/websites/{id}/stats`
 
@@ -510,6 +518,12 @@ Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return
     "bounces": 300,
     "totaltime": 40000
   },
+  "comparisonRange": {
+    "startAt": 1736413600000,
+    "endAt": 1736500000000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  },
   "range": {
     "startAt": 1736500000000,
     "endAt": 1736586400000,
@@ -520,7 +534,16 @@ Constraints: `endAt > startAt`, maximum range 5 years; invalid parameters return
 ```
 
 - `totaltime` is in seconds; average duration is `totaltime / visits`.
-- `comparison` is `null` unless `compare=prev` is set.
+- Without `compare` (or when empty), `comparison` is `null` and `comparisonRange` is omitted; with `compare=prev` or `compare=yoy` both are present and `comparisonRange` describes the actual window used for comparison. Invalid `compare` values return `400`.
+
+Comparison window rules (shared by `prev` and `yoy`, and identical for `/stats`, `/pageviews` and `/overview`):
+
+- **In-progress detection**: the range is in progress when `endAt` is within **5 minutes** of the server's current time (in either direction); otherwise it is historical.
+- **Historical `compare=prev`**: unchanged from before, using the immediately preceding equal-length window `[start - (end - start), start)`.
+- **Historical `compare=yoy`**: shift `start` and `end` back one calendar year in the website timezone, preserving local wall-clock time; February 29 maps to February 28.
+- **In-progress `compare=prev`**: when `start` is a local day/month/year boundary, the comparison starts at the previous local day/month/year start; arbitrary custom ranges keep the equal-length shift `start - duration`. The comparison end is the comparison start plus the elapsed duration rounded down to whole hours, or the actual elapsed duration when it is under one hour.
+- **In-progress `compare=yoy`**: the start is the local date shifted back one year (February 29 to February 28), and the end is that start plus the elapsed duration rounded down to whole hours (actual duration when under one hour).
+- Aggregation, ordering and buckets of the comparison window use the website timezone; `pageviews` returns a `comparison` `SeriesResult` with its own comparison `range`, and `overview` uses the same `compare` window for KPI deltas and the trend overlay.
 
 ### 3.2 `GET /api/websites/{id}/pageviews`
 
@@ -557,13 +580,14 @@ Query parameters: `type` (required), `limit` (default 20, max 100), `offset` (de
 | `entry` | Entry page of a visit | `/` |
 | `exit` | Exit page of a visit | `/checkout` |
 | `referrer` | Referrer domain | `google.com` |
-| `channel` | Channel classification | `Organic Search` |
+| `channel` | Channel classification | `Organic Search`, `LLM`, `Paid Search` |
 | `country` / `region` / `city` | Geography | `CN` / `Beijing` |
 | `browser` / `os` / `device` / `screen` / `language` | Client | `Chrome` |
 | `hostname` | Hostname | `example.com` |
 | `event` | Custom event name | `signup` |
 | `tag` | Event tag | `docs` |
 | `utm_source` / `utm_medium` / `utm_campaign` / `utm_content` / `utm_term` | UTM | `newsletter` |
+| `gclid` / `fbclid` / `msclkid` / `ttclid` / `li_fat_id` / `twclid` | Ad click ID (visit entry attribution) | `test-click` |
 | `prop.<key>` | Custom event property value (dot path up to 3 levels) | `pro` |
 
 Response:
@@ -582,7 +606,8 @@ Response:
 - `visitors` is the distinct visitor count.
 - Empty values are shown as `(not set)`; a visit with no external referrer shows `(direct)`.
 - `referrer`, `channel`, and the `referrer` filter use the visit's entry source, so later same-site pages in the same visit keep the landing source.
-- `entry` and `exit` cannot be used as `filter` fields (`400`).
+- The channel report adds `LLM` for AI assistants only; AI search still maps to `Organic Search` and paid AI (without an earlier paid-medium rule) maps to `Paid Search`. Visits without markers stay `Direct`.
+- `entry` and `exit` cannot be used as `filter` fields (`400`); use `entry_page`/`exit_page` from §3 to filter by visit entry/exit page with the same semantics as the `entry`/`exit` metrics.
 
 ### 3.4 `GET /api/websites/{id}/events`
 
@@ -609,6 +634,12 @@ Query parameters: `cursor` (opaque keyset cursor from a previous response), `pag
       "utmCampaign": "",
       "utmContent": "",
       "utmTerm": "",
+      "gclid": "",
+      "fbclid": "",
+      "msclkid": "",
+      "ttclid": "",
+      "li_fat_id": "",
+      "twclid": "",
       "eventName": "",
       "tag": "",
       "props": "{}",
@@ -636,6 +667,7 @@ Query parameters: `cursor` (opaque keyset cursor from a previous response), `pag
 - `props` is a JSON string; parse it client-side.
 - Performance fields may be `null`.
 - `referrerDomain` and `referrerPath` use the visit's entry source, so later same-site pages in the same visit keep the landing source.
+- `gclid` and the other click ID fields are the raw values parsed from this event's URL; an empty string means the URL did not carry that click ID. The visit-entry click IDs used by reports are not repeated in this object.
 - `nextCursor` is present only when another page exists; it is opaque and must not be parsed. A malformed cursor returns `400`.
 
 Property browser: `GET /api/websites/{id}/properties?event=signup` (plus the common range/filter parameters) returns the property keys and top values for one custom event. `event` is required (`400` when empty), `limit` defaults to 20 (max 50 keys), and each key includes at most 10 values:
@@ -737,6 +769,22 @@ Query parameters: `cursor` (opaque keyset cursor from a previous response), `pag
 - `events` are ordered by time ascending, at most 1000.
 - A session that does not belong to the website returns `404`.
 
+### 3.6.1 `DELETE /api/websites/{id}/sessions/{sessionId}`
+
+Permanently deletes one visitor session for a privacy request. This is an administrator mutation: it requires the dashboard session cookie, `X-Trickle-Client: dashboard` and a matching `Origin` when present. Read-only API tokens are rejected with `401`.
+
+The delete runs in one transaction and removes every event and browser error of that session (regardless of the query time range), the session row, the `visit_source` rows for its visits that no longer back any remaining event, and any `error_issue` status whose fingerprint no longer has an error event. Other sessions with the same distinct ID and other websites are untouched. Before deleting, the server flushes the ingestion queue so events accepted earlier cannot land afterwards; a flush timeout returns `503 ingest queue unavailable` and deletes nothing. A later visit by the same browser creates new data.
+
+`200 OK` returns the cascade counts:
+
+```json
+{"eventsDeleted":4,"errorsDeleted":1,"visitSourcesDeleted":2,"errorIssuesDeleted":1}
+```
+
+- An unknown session, or a session that belongs to another website, returns `404` and deletes nothing.
+- Responses are cached for 30 seconds on some read endpoints; a successful delete flushes the response cache immediately. Stats are computed live from the remaining rows, so visitors, visits, pageviews, bounce rate and average duration (including public share pages) drop as soon as the delete commits. No historical UV snapshot is kept.
+- The delete is a hard transactional delete, not an immediate forensic wipe: SQLite free pages, the WAL and backups may keep old bytes until rewritten, and the endpoint does not run `VACUUM`.
+
 ### 3.7 `GET /api/websites/{id}/realtime`
 
 Query parameters: `minutes` (1–60, default 5).
@@ -771,11 +819,34 @@ Returns `text/csv; charset=utf-8` with a UTF-8 BOM (for Excel). Columns:
 
 ```text
 created_at,date,url_path,url_query,page_title,referrer_domain,country,region,city,
-browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,props
+browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,props,
+gclid,fbclid,msclkid,ttclid,li_fat_id,twclid
 ```
 
 - `date` is RFC3339 in the website timezone.
 - Streaming output; no row limit.
+
+### 3.8.1 `GET /api/websites/{id}/export/aggregate`
+
+Streams a filtered aggregate CSV instead of the event log. Query parameters: the common range/filter/`search` parameters, plus `report` (`overview` or `metrics`, required; anything else returns `400`).
+
+- `report=overview` exports the five KPI rows for the current range plus the top 10 rows of each of the ten overview dimensions. It accepts `compare=prev|yoy`; without it, `previous` and `change` are empty. Columns:
+
+```text
+section,key,value,count,visitors,previous,change,unit
+```
+
+  KPI rows have `section=kpi`, `key` in `pageviews`, `visitors`, `visits`, `bounceRate`, `avgDuration`, `unit` in `count`, `ratio`, `seconds`, and `previous`/`change` populated when comparison data exists. `bounceRate` is `visits > 0 ? bounces / visits : 0` (ratio, four decimals); `avgDuration` is `totalTime / visits` in seconds (four decimals); `change` is the percentage change from the previous period (two decimals). Dimension rows have `section=dimension`, `key` one of `path`, `referrer`, `browser`, `os`, `device`, `country`, `region`, `city`, `channel`, `event`, the row label in `value`, and `count`/`visitors`; `country` is limited to its top 10. Text cells are formula-injection protected and the file starts with a UTF-8 BOM.
+
+- `report=metrics` requires `type` (the same metric types as `GET /api/websites/{id}/metrics`, including `prop.*` and the six click IDs). It exports **all** matching rows for the current filter, `match` and `search`, ignoring `limit`/`offset`; rows are ordered by count descending, then value ascending. Columns:
+
+```text
+dimension,value,count,visitors
+```
+
+  `dimension` repeats the requested type, `value` is the report value (formula-injection protected), and `search` filters the dimension value with the same semantics as `/metrics`.
+
+- Success returns `text/csv; charset=utf-8` with a UTF-8 BOM, `Content-Disposition: attachment`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; filename is `trickle-<websiteID-prefix>-overview.csv` or `trickle-<websiteID-prefix>-metrics.csv`. Validation happens before headers, so invalid ranges, filters, compare, report or type return a JSON `400`. A write failure aborts the connection instead of finishing a truncated CSV. Both read-only tokens and dashboard sessions may call it.
 
 ### 3.9 `GET /api/websites/{id}/vitals`
 
@@ -879,6 +950,9 @@ The dashboard overview in one response. Query parameters: the common range, filt
     "series": [{"t": 1736500000000, "pageviews": 10, "sessions": 4}],
     "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
   },
+  "kpiSeries": [
+    {"t": 1736500000000, "pageviews": 10, "visitors": 4, "visits": 5, "bounces": 2, "totaltime": 360}
+  ],
   "metrics": {
     "path": [{"value": "/", "count": 100, "visitors": 50}],
     "referrer": [],
@@ -897,11 +971,150 @@ The dashboard overview in one response. Query parameters: the common range, filt
 }
 ```
 
-- `stats` is identical to `GET /stats` for the same query, including `comparison` when `compare=prev`.
+- `stats` is identical to `GET /stats` for the same query, including `comparison` and `comparisonRange` when `compare=prev|yoy`.
 - `pageviews` is identical to `GET /pageviews`.
+- `kpiSeries` is the zero-filled per-bucket series behind the five KPI sparklines (one point per bucket, same range/filter/search as `stats`): pageviews, visitors, visits, bounces and totaltime using the same definitions as `stats` for events in that bucket. It has no comparison field; each bucket is computed independently, so a visit spanning a bucket boundary contributes its duration in each bucket.
 - `metrics` always contains the ten overview dimensions (`path`, `referrer`, `browser`, `os`, `device`, `country`, `region`, `city`, `channel`, `event`), each limited to the top 10. `search` filters values the same way as on `/metrics`.
 - `countries` is the complete country list (`limit=100`, same rows as `/metrics?type=country`). The map uses it and the country card reuses its top ten, so the country dimension is queried once.
 - `events`, `sessions`, and `realtime` have no combined form.
+
+### 3.11 `GET /api/websites/{id}/visitors`
+
+Read-only visitor profile aggregated by one website-scoped `distinct_id`. It links sessions only within the same website, never merges `session` rows, and leaves UV, visits and the existing session endpoints unchanged; an empty `distinct_id` creates no profile.
+
+Query parameters: the common range/filter parameters (`filters` and `match` apply to linked sessions and the merged timeline), `search` (event search), `distinctId` (required, trimmed, at most 200 bytes; empty or too long returns `400`), and independent pagination:
+
+| Parameter | Description |
+|---|---|
+| `page` / `pageSize` | Linked-session paging; `page` defaults to 1, `pageSize` defaults to 20 and caps at 100 |
+| `timelinePage` / `timelinePageSize` | Merged activity timeline paging; `timelinePage` defaults to 1, `timelinePageSize` defaults to 20 and caps at 100 |
+
+```json
+{
+  "distinctId": "user-1234",
+  "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"},
+  "totals": {
+    "sessions": 2,
+    "visits": 3,
+    "pageviews": 8,
+    "events": 2,
+    "firstSeen": 1736500000,
+    "lastSeen": 1736580000
+  },
+  "sessions": [
+    {
+      "id": "abc...", "browser": "Chrome", "os": "Windows", "device": "desktop",
+      "screen": "1920x1080", "language": "zh-CN", "country": "CN", "region": "Beijing", "city": "Beijing",
+      "distinctId": "user-1234", "props": "{}", "createdAt": 1736500000, "lastAt": 1736503600,
+      "pageviews": 3, "events": 1, "visits": 2, "duration": 3600
+    }
+  ],
+  "sessionPage": 1,
+  "sessionPageSize": 20,
+  "sessionTotal": 2,
+  "timeline": [
+    {
+      "id": 42, "websiteId": "...", "sessionId": "abc...", "visitId": "v1...",
+      "createdAt": 1736503600, "eventType": 1, "urlPath": "/pricing", "urlQuery": "",
+      "pageTitle": "Pricing", "hostname": "example.com", "referrerPath": "", "referrerDomain": "chatgpt.com",
+      "utmSource": "", "utmMedium": "", "utmCampaign": "", "utmContent": "", "utmTerm": "",
+      "eventName": "", "tag": "", "props": "{}", "lcp": null, "inp": null, "cls": null, "fcp": null, "ttfb": null
+    }
+  ],
+  "timelinePage": 1,
+  "timelinePageSize": 20,
+  "timelineTotal": 10
+}
+```
+
+- `sessions` has the same row shape as §3.5, ordered by last activity descending; `sessionTotal` is the number of linked sessions with events.
+- `timeline` merges events from every linked session (pageviews, custom events and performance events), ordered by `(createdAt, id)` descending; `timelineTotal` is the total event count in range.
+- `totals`: `sessions` is distinct sessions, `visits` distinct visits, `pageviews` pageview events, `events` other events, and `firstSeen`/`lastSeen` are event timestamps in Unix seconds.
+- `distinctId` is always an outer AND constraint; `match=any` or other filters cannot widen it, and unidentified (empty distinct ID) sessions never appear.
+- Responses are not cached. Read access uses an administrator session or a read-only API token (still website-scoped). The site supplies `distinct_id`; prefer an internal ID or hash rather than an email address, phone number or other direct identifier.
+
+### 3.12 `GET /api/websites/{id}/ai`
+
+Returns the AI traffic report: AI visitors, AI visits, share of visits, bounce rate, average visit duration, plus breakdowns by provider, entry page, AI channel and detection method.
+
+Query parameters: the common range/filter parameters (including `search`) and `limit` (rows per breakdown, default 10, max 100; out-of-range values are clamped).
+
+```json
+{
+  "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"},
+  "totals": {
+    "aiVisitors": 40,
+    "aiVisits": 55,
+    "allVisits": 500,
+    "aiBounces": 20,
+    "aiTotalTime": 13200,
+    "shareOfVisits": 0.11,
+    "bounceRate": 0.36363636363636365,
+    "avgDuration": 240
+  },
+  "series": [
+    {"t": 1736500000000, "visits": 5, "allVisits": 60}
+  ],
+  "providers": [
+    {"value": "ChatGPT", "visits": 30, "visitors": 22, "share": 0.5454545454545454}
+  ],
+  "entryPages": [
+    {"value": "/pricing", "visits": 12, "visitors": 10, "share": 0.21818181818181817}
+  ],
+  "channels": [
+    {"value": "AI assistant", "visits": 40, "visitors": 30, "share": 0.7272727272727273}
+  ],
+  "detections": [
+    {"value": "referrer", "visits": 35, "visitors": 26, "share": 0.6363636363636364}
+  ]
+}
+```
+
+- Counts are per visit: each `(sessionId, visitId)` counts once and only visits with at least one pageview in the range are included; each visit's AI markers come from its entry event's derived result.
+- `aiVisitors` is the distinct sessions producing AI visits; `allVisits` is all visits under the same filters; `aiBounces` counts AI visits with exactly one pageview and no custom event; `aiTotalTime` is the sum of first-to-last event time inside AI visits in seconds.
+- `shareOfVisits = aiVisits / allVisits`, `bounceRate = aiBounces / aiVisits`, `avgDuration = aiTotalTime / aiVisits` (seconds); ratios are 0 when the denominator is 0.
+- `series` buckets visits by start time in the website timezone; `t` is the bucket start in Unix milliseconds and empty buckets are zero-filled. `visits` is AI visits and `allVisits` is all visits.
+- The four breakdown arrays sort by visits descending then value ascending, at most `limit` rows; `share` is that value's share of all AI visits. The entry page is the first pageview's `url_path` of the visit, with empty values shown as `(not set)`.
+- Detection runs on a server-maintained table of 13 providers (case-insensitive subdomain matching for referrers and exact UTM matching): a matching external AI entry referrer wins (same provider as the UTM records `referrer_utm`; a different AI provider records `conflicting_utm` without changing the provider). Without an AI referrer, `googsrc=ai-*` records `google_tag` (provider `Google`), a non-empty `oppref` records `ad_reference` (provider `ChatGPT`), and `utm_source` matches only when there is no external referrer (`utm_source`). Visits without markers are not AI.
+- AI channels: `AI assistant`, `AI search` (Google AI clicks) and `Paid AI` (paid medium or `oppref` ads); the main channel report maps them to `LLM`, `Organic Search` and `Paid Search` as described in §3.3.
+- `ai_provider`, `ai_channel` and `ai_detection` come from entry UTM values and detection markers. `utm_*`, `googsrc` and `oppref` are derived from the original URL; see [Configuration](configuration.md#trickle_query_params-and-trickle_query_param_allowlist) and [Tracking](tracking.md#privacy-boundaries-and-query-strings) for the derivation and privacy rules.
+- Responses are cached for 30 seconds. Public shares do not expose the AI report, visitor profiles or property analysis endpoints.
+
+### 3.13 `GET /api/websites/{id}/properties/analysis`
+
+Detailed analysis of one property key of one custom event: occurrence count, distinct visitors, type, top 100 values plus an Other aggregate, numeric summary and zero-filled trend. Value distribution matches §3.4 `GET /properties`.
+
+Query parameters: the common range/filter parameters (including `search`, `match`, and `unit` to override bucket granularity), `event` (required, trimmed, at most 200 bytes), `key` (required, raw key not trimmed, at most 255 bytes) and `limit` (top-value count, default and max 100; non-positive uses the default and larger values cap at 100). A missing `event`/`key`, an oversized key, an invalid `unit` or a non-integer `limit` returns `400`.
+
+```json
+{
+  "event": "purchase",
+  "key": "amount",
+  "count": 5,
+  "visitors": 4,
+  "type": "number",
+  "typeCounts": {"integer": 3, "real": 1, "text": 1},
+  "values": [
+    {"value": "20", "count": 2, "visitors": 2},
+    {"value": "10", "count": 1, "visitors": 1}
+  ],
+  "other": {"count": 0, "visitors": 0},
+  "numeric": {"min": 5.5, "max": 20, "avg": 11.833333333333334, "sum": 35.5, "samples": 4, "nonNumeric": 1},
+  "series": [
+    {"t": 1736500000000, "count": 3}
+  ],
+  "unit": "day",
+  "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
+}
+```
+
+- Only `event_type = 2` custom events with a valid JSON object `props` that is not `{}` are counted; event and key names match literally and every user value is bound as a SQL parameter.
+- `count` is the number of events carrying the key; `visitors` is the distinct session count for those events. `values` sorts by `count DESC, value ASC` and uses the same display values as `/properties`: JSON null is `(not set)`, booleans are `1`/`0`, arrays/objects are serialized JSON text.
+- `other` aggregates all distinct values beyond `limit`: `count` is those events and `visitors` is their distinct session count; both are 0 when the result is not truncated. `count = Σvalues[].count + other.count` always holds.
+- `type` is `string`, `number`, `boolean`, `date`, `array`, `object`, `mixed` or `unknown`. Raw SQLite type counts are in `typeCounts` (`text`, `integer`, `real`, `true`, `false`, `array`, `object`, `null`); `integer`/`real` collapse to `number`, ISO-date-like text to `date` (otherwise `string`), multiple categories to `mixed`, and only nulls to `unknown`. Date-like text must be 10–40 characters, start with `YYYY-MM-DD` and parse with `strftime`; invalid dates and trailing garbage are rejected.
+- `numeric` is present only when at least one numeric sample (`integer`/`real`) exists; `samples` is the numeric sample count and `nonNumeric = count - samples` (including null, text, boolean, array and object); `min`/`max`/`avg`/`sum` use numeric samples only.
+- `series` buckets by the website timezone and `unit`; `t` is Unix milliseconds and empty buckets are zero-filled.
+- Query plan: the event predicates can use the partial `(website_id, event_name, created_at)` index; JSON properties have no index, so `json_each` expands each candidate event row and cost scales with candidate events × keys per event, with one extra scan only when values are truncated. Responses are cached for 30 seconds.
 
 ## 4. Collection and health endpoints
 
@@ -1105,17 +1318,30 @@ The following endpoints accept either a dashboard session cookie or a read-only 
 - `GET /api/websites` — a website-scoped token sees only its own website
 - `GET /api/websites/{id}`
 - `GET /api/websites/{id}/stats`
+- `GET /api/websites/{id}/overview`
 - `GET /api/websites/{id}/pageviews`
 - `GET /api/websites/{id}/metrics`
+- `GET /api/websites/{id}/vitals`
+- `GET /api/websites/{id}/ai`
 - `GET /api/websites/{id}/events`
 - `GET /api/websites/{id}/sessions`
 - `GET /api/websites/{id}/sessions/{sessionId}`
+- `GET /api/websites/{id}/visitors`
 - `GET /api/websites/{id}/realtime`
+- `GET /api/websites/{id}/realtime/stream`
+- `GET /api/websites/{id}/properties`
+- `GET /api/websites/{id}/properties/analysis`
 - `GET /api/websites/{id}/export`
+- `GET /api/websites/{id}/export/aggregate`
+- `GET /api/websites/{id}/annotations`
+- `GET /api/websites/{id}/errors`
+- `GET /api/websites/{id}/errors/{fingerprint}`
 
 Response bodies are identical to cookie-authenticated requests. A valid session cookie still works everywhere; when a request carries both a valid cookie and a token, the cookie identity is used.
 
 Everything else stays behind the admin session: `/api/auth/*` (apart from the public status, login and logout calls), `/api/settings/*`, `/api/tokens*` and every write method (`POST`, `PATCH`, `PUT`, `DELETE`) reject bearer-only requests with `401`. The public collection endpoints `/api/send` and `/api/batch` remain public and do not use tokens. A website-scoped token receives `404` for any other website ID, the same answer as for a non-existent website, so it cannot probe which other websites exist. Missing, malformed, unknown, revoked or expired tokens receive `401 {"error":{"code":"401","message":"unauthorized"}}`.
+
+The read-only HTTP surface is also described by the OpenAPI 3.1 contract in `docs/openapi.yaml`, and a thin Go client is available in `client/` (module import path `github.com/Motues/trickle/client`). The client takes the base URL and read-only token, exposes one method per read-only endpoint, and keeps CSV/SSE responses streaming. It does not cover the administrator/session-only mutations in the rest of this document.
 
 ### 5.3 Badge endpoint
 
@@ -1176,6 +1402,7 @@ Share object:
   "name": "Weekly report",
   "prefix": "trickle_sh_AbCdEf12",
   "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "match": "all",
   "expiresAt": 1736586400000,
   "hasPassword": true,
   "createdAt": 1736500000000,
@@ -1192,13 +1419,15 @@ Create request:
 {
   "name": "Weekly report",
   "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "match": "all",
   "expiresAt": 1736586400000,
   "password": "at-least-8-bytes"
 }
 ```
 
 - `name`: required, trimmed, at most 100 bytes.
-- `filters`: optional array of up to 10 `field:op:value` strings using the same fields and operators as §3. They are validated by the analytics parser and stored canonically; every public query ANDs them in.
+- `filters`: optional array of up to 10 `field:op:value` strings using the same fields and operators as §3. They are validated by the analytics parser and stored canonically; every public query enforces them using the saved `match` mode.
+- `match`: optional `all` (default) or `any`; it only combines the `filters` conditions. Existing shares and omitted values use `all`, invalid values return `400`, and callers cannot override the saved mode.
 - `expiresAt`: optional Unix milliseconds, strictly in the future (stored as Unix milliseconds).
 - `password`: optional; 8 to 1024 bytes (the dashboard password policy). Stored as a PBKDF2-SHA256 hash. Empty or omitted means no password.
 - Response: `201` with the share object plus one-time `token` and `link` (`http(s)://<host>/#/share/<token>`). The plaintext token and full URL are returned only here and from rotate; they cannot be retrieved again.
@@ -1232,6 +1461,7 @@ Metadata response; it never contains the token/hash or admin fields:
   "websiteName": "Example",
   "timezone": "Asia/Shanghai",
   "filters": ["path:eq:/pricing"],
+  "match": "all",
   "hasPassword": true,
   "expiresAt": 1736586400000
 }
@@ -1244,14 +1474,14 @@ Password flow:
 3. Wrong password: `401` code `invalid_password`. Empty password: `400`. Unlocking a link without a password: `400` code `password_not_required`.
 4. Failed unlocks are throttled per client IP like dashboard logins: after 5 failures that IP receives `429` with `Retry-After` and is blocked for 15 minutes (using a limiter separate from dashboard login).
 
-Public analytics query parameters: `startAt`/`endAt` (Unix milliseconds; default the last 24 hours; `endAt > startAt`; range at most 5 years), `unit` (`hour`, `day`, `week` or `month`), `compare=prev`, and `search` (at most 200 characters). The share's saved filters are always ANDed in; a caller-supplied `filter` parameter is rejected with `400` (`filter is fixed by the share link`) so the scope cannot be widened. `compare` only accepts `prev`. Buckets use the website timezone.
+Public analytics query parameters: `startAt`/`endAt` (Unix milliseconds; default the last 24 hours; `endAt > startAt`; range at most 5 years), `unit` (`hour`, `day`, `week` or `month`), `compare=prev|yoy`, and `search` (at most 200 characters). The share's saved filters are always enforced with the saved `match`; a caller-supplied `filter` or `match` parameter is rejected with `400` (`filter is fixed by the share link` / `match is fixed by the share link`) so the scope cannot be widened. Invalid `compare` values return `400`. Buckets use the website timezone.
 
-Responses use the same aggregate shapes as §3.1–§3.3. Public `metrics` accepts only aggregate metric types (`path`, `entry`, `exit`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`, `device`, `screen`, `language`, `hostname`, `event`, `tag` and `utm_*`), with `limit` 1–100 and `offset >= 0`; unknown types or out-of-range paging return `400`. Responses contain aggregate values, counts and visitors only — no event/session rows, `sessionId`, `props`, IP data or export. Successful public access records `last_used_at` on the link (at most one write per link per minute; the first use is always recorded).
+Responses use the same aggregate shapes as §3.1–§3.3 (`compare=prev|yoy` follows the §3.1 comparison window rules). Public `metrics` accepts only aggregate metric types (`path`, `entry`, `exit`, `referrer`, `channel`, `country`, `region`, `city`, `browser`, `os`, `device`, `screen`, `language`, `hostname`, `event`, `tag`, `utm_*`, `gclid`, `fbclid`, `msclkid`, `ttclid`, `li_fat_id` and `twclid`), with `limit` 1–100 and `offset >= 0`; unknown types or out-of-range paging return `400`. Responses contain aggregate values, counts and visitors only — no event/session rows, `sessionId`, `props`, IP data or export; the public prefix does not provide `visitors`, `ai`, `properties` or `properties/analysis`. Successful public access records `last_used_at` on the link (at most one write per link per minute; the first use is always recorded).
 
 ## 7. Caching and performance
 
-- Successful `stats`, `pageviews`, `metrics`, `vitals`, and `overview` responses are cached in memory for **30 seconds**. The key is the full path plus query string. Website create/update/delete/reset operations flush the cache; other writes do not.
-- `events`, `sessions`, `realtime`, and `export` are not cached.
+- Successful `stats`, `pageviews`, `metrics`, `vitals`, `overview`, `ai` and `properties/analysis` responses are cached in memory for **30 seconds**. The key is the full path plus query string. Website create/update/delete/reset and single-session delete operations flush the cache; other writes do not.
+- `events`, `sessions`, `visitors`, `realtime`, `export` and `export/aggregate` are not cached (visitor profiles contain cross-session detail and paging and always read the latest data).
 - `events` and `sessions` use keyset cursors (`nextCursor` / `cursor`) instead of `OFFSET` on cursor pages; `page` remains as a legacy offset compatibility mode. On a 1,000,000-event / 365-day fixture `make bench-large` measured an event first page at ~56 ms, a deep keyset cursor page at ~53 ms, and the same deep page via legacy `offset` at ~125 ms. Session list aggregation over the whole range dominates at this size (~1.6 s for both keyset and offset), so the cursor mainly avoids the additional offset scan.
 - `explain` regression tests assert both keyset list plans use `idx_event_site_time` and contain no `SCAN event`/`SCAN session`.
 - Target: 30-day range with ~10k events, P95 under 400 ms.
@@ -1268,15 +1498,15 @@ A saved segment is a named filter set, either tied to one website (`websiteId`) 
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/segments?websiteId={id}` | Returns the site's segments plus global segments; omit `websiteId` for global segments only. |
-| `POST` | `/api/segments` | Body `{"name","websiteId"?,"filters":["field:op:value", ...]}`. Returns `201`. |
-| `PATCH` | `/api/segments/{segmentId}` | Partial `{"name"?,"filters"?}`. |
+| `POST` | `/api/segments` | Body `{"name","websiteId"?,"filters":["field:op:value", ...],"match"?}`. Returns `201`. |
+| `PATCH` | `/api/segments/{segmentId}` | Partial `{"name"?,"filters"?,"match"?}`, at least one field. |
 | `DELETE` | `/api/segments/{segmentId}` | `204`. |
 
-Filters use the same canonical grammar and limits as share links (up to 10 filters). Segment names are unique case-insensitively within their scope; duplicates return `409`. Invalid filters or names return `400`.
+Filters use the same canonical grammar and limits as share links (up to 10 filters); `match` is `all` (default) or `any` and invalid values return `400`, while existing segments default to `all`. Segment names are unique case-insensitively within their scope; duplicates return `409`. Invalid filters, names or `match` values return `400`.
 
 ### 8.2 Event annotations and chart comparison
 
-`GET /api/websites/{id}/pageviews` and the overview `pageviews` field accept `compare=prev`. When set, they include a `comparison` `SeriesResult` with the previous equal-length period (the same time shift used by `stats` comparison), so the trend chart overlay and KPI deltas describe the same two windows.
+`GET /api/websites/{id}/pageviews` and the overview `pageviews` field accept `compare=prev|yoy`. When set, they include a `comparison` `SeriesResult` for the same comparison window as `stats` (following the §3.1 rules), so the trend chart overlay and KPI deltas describe the same two windows. Invalid `compare` values return `400`.
 
 Annotation endpoints:
 

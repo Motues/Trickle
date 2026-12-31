@@ -148,7 +148,7 @@ curl -fsS -H "Authorization: Bearer $TRICKLE_METRICS_TOKEN" http://127.0.0.1:300
 
 ### `TRICKLE_QUERY_PARAMS` 与 `TRICKLE_QUERY_PARAM_ALLOWLIST`
 
-这两个变量决定事件入库时 `url_query` 字段保留什么。它们只影响页面 URL 的查询串，不影响 `url_path`、页面标题、来源路径或自定义事件属性。既有的 `utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term` 归因列始终从原始 URL 解析，与这里的策略无关。
+这两个变量决定事件入库时 `url_query` 字段保留什么。它们只影响页面 URL 的查询串，不影响 `url_path`、页面标题、来源路径或自定义事件属性。归因标记始终从原始 URL 解析，与这里的策略无关：既有的 `utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term` 归因列，六个广告点击 ID `gclid`、`fbclid`、`msclkid`、`ttclid`、`li_fat_id`、`twclid`，以及 AI 检测输入 `googsrc`、`oppref`。数据库只保存派生结果（入口 UTM、入口点击 ID 与派生出的 `ai_provider`、`ai_channel`、`ai_detection`），不保存原始的 `googsrc` 或 `oppref` 值。`strip` 或白名单只会移除 `url_query` 中的这些参数，不会关闭 UTM、点击 ID 或 AI 归因；`redact` 永不遮蔽 `utm_*`。广告点击 ID 即使查询串被 strip 仍会写入自己的归因列，因此不要把敏感信息放进形似点击 ID 的参数值中。
 
 - `all`（默认）：原样保存原始查询串，与引入策略前的行为一致，便于升级兼容。代价是密码重置 token、OAuth `code`、邮件跟踪参数等也会进入数据库，并出现在事件列表、详情、API 和 CSV 导出中。公网实例建议改为 `redact` 或 `strip`。
 - `redact`：解析查询串，把常见敏感参数的值替换为固定占位符 `redacted`，保留键名、参数顺序和重复参数。参数名匹配不区分大小写，并忽略 `_`、`-`、`.` 的差异（例如 `access_token`、`access-token`、`accessToken` 等价），同时识别 `token[]` 这类数组后缀。覆盖的常见名称包括 `token`、`access_token`、`refresh_token`、`id_token`、`code`、`password`、`passwd`、`secret`、`key`、`api_key`、`auth`、`session`、`sessionid`、`sid`、`signature`、`sig`、`otp`、`nonce`、`jwt`、`csrf` 等，以及以 `token`、`password`、`secret`、`key`、`signature`、`sig`、`sessionid` 等结尾的名称。`utm_*` 参数永不遮蔽。
@@ -173,7 +173,7 @@ environment:
   TRICKLE_QUERY_PARAM_ALLOWLIST: utm_source,utm_medium,utm_campaign,page,ref
 ```
 
-策略在事件入库前生效，只影响之后采集的事件；已有历史数据、导出和备份不会回填或清理。如需处理历史数据，请在停写后手动清理 `event.url_query` 或重建数据库。详见[埋点](tracking.md)。
+策略在事件入库前生效，只影响之后采集的事件；已有历史数据、导出和备份不会回填或清理。如需处理历史数据，请在停写后手动清理 `event.url_query` 或重建数据库。升级到包含 AI 归因与广告点击 ID 的迁移时会为历史访问补算一次派生标记，但只使用数据库中仍然保留的 referrer、UTM、点击 ID 列与 `url_query`；此前已被 `strip`/遮蔽掉或从未保存的值不会被恢复，也不会伪造标记。详见[埋点](tracking.md)。
 
 ### `TRICKLE_GEOIP_DB` 与 `TRICKLE_GEOIP_EMBEDDED`
 

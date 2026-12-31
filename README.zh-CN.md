@@ -36,7 +36,7 @@
 - **资源占用小。** SQLite WAL + 单写协程 + 批量提交，没有常驻的额外服务；设计目标是几十 MB 内存，默认 SQLite 页缓存上限为 32 MiB，可用 `TRICKLE_DB_CACHE_MIB`、`TRICKLE_DB_READ_CACHE_MIB`、`TRICKLE_DB_READ_CONNS` 调整。实际占用取决于流量、缓存和数据库大小。
 - **兼容 Umami 采集协议。** 复用 vendored Umami v3.5.1 tracker，实现 `/api/send` 和 `/api/batch`。
 - **站点 ID 可省略。** 站点配置了域名后，可以不写 `data-website-id`，由服务端按页面 hostname 识别站点。
-- **够用的仪表盘。** 概览 KPI、趋势图、可缩放平移的平面全球访客地图、实时访客、页面/来源/渠道/国家/地区/城市/设备、事件、会话、筛选、CSV 导出、账户设置和深色主题。
+- **够用的仪表盘。** 概览 KPI 带迷你趋势线，支持上一周期/去年同期对比与同窗口趋势叠加、趋势图柱点击固定数值并缩放到该时间段、可缩放平移的平面全球访客地图、实时访客、页面/来源/渠道/国家/地区/城市/设备、事件、支持隐私删除的单个会话删除、支持 URL 查询串/标题/Distinct ID/事件与会话属性及 OR 模式的筛选器、按 Distinct ID 关联的访客档案、保存分段、UTM 与 AI 流量报告（含广告点击 ID 标签）、入口页/退出页/屏幕/语言/主机名报告、类型化事件属性分析、事件明细与聚合 CSV 导出、12/24 小时制偏好、账户设置和深色主题。
 - **自带国家数据。** 国家级 GeoIP 数据库（DB-IP Lite，CC BY 4.0）编译进二进制，地图开箱可用；需要地区/城市时在“系统设置”里一键下载城市库（已是最新版本时不会重复下载，中断的下载支持断点续传；也可拖拽上传离线文件或挂 `TRICKLE_GEOIP_DB`），或启用 IPinfo / ip-api 在线解析（默认关闭）。访客地图带九段线与南海诸岛标注。
 - **部署省心。** 多架构 Docker 镜像、Compose 示例、启动时自动迁移、退出时优雅停机并排空写入队列。
 
@@ -140,7 +140,7 @@ SPA、自定义事件、域名规则、CSP 和排查方法见[埋点文档](docs
 ![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
 ```
 
-徽章支持 `metric=pageviews|visitors`、`period=today|24h|7d|30d` 以及可选的 `label`。令牌管理 API、徽章参数、缓存、限流与错误码见 [HTTP API](docs/zh-CN/api.md) 第 5 节。请把徽章 URL 当作机密；如果泄露，请立即轮换或撤销对应令牌。
+徽章支持 `metric=pageviews|visitors`、`period=today|24h|7d|30d` 以及可选的 `label`。脚本可直接按 [docs/openapi.yaml](docs/openapi.yaml) 的 OpenAPI 3.1 契约调用只读 API，仓库也提供生成的 Go 客户端 `client/`；令牌管理 API、徽章参数、缓存、限流与错误码见 [HTTP API](docs/zh-CN/api.md) 第 5 节。请把徽章 URL 当作机密；如果泄露，请立即轮换或撤销对应令牌。
 
 ## 配置
 

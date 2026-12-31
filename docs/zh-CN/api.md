@@ -472,19 +472,25 @@ X-Trickle-Client: dashboard
 | `startAt` / `endAt` | Unix 毫秒，缺省为最近 24 小时 |
 | `unit` | `hour` / `day` / `week` / `month`；缺省按范围自动选择 |
 | `filter` | 可重复，格式 `field:op:value`，最多 10 条 |
-| `compare` | `prev` 时 `stats` 返回上一等长周期 |
+| `match` | `all`（默认）或 `any`；仅控制 `filter` 条件之间的 AND/OR，时间、站点、搜索与其他条件仍为 AND |
+| `compare` | `prev` 或 `yoy`，分别对比上一周期和去年同期；省略时不返回对比 |
 
 `filter` 的 `op`：
 
 - `eq` / `neq`：精确匹配。
 - `contains`：`LIKE %value%`，对值做转义。
+- `not_contains`：`NOT LIKE %value%`，对值做转义。
 - `in`：逗号分隔，最多 20 个值。
 
-可用 `field`（白名单，其它值返回 `400`）：
+可用 `field`（白名单，其它值或非法 `match` 返回 `400`）：
 
-`path`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、`event`、`tag`、`utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term`。
+- 事件与会话：`path`、`query`（事件 `url_query`）、`title`（事件 `page_title`）、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、`event`、`tag`、`utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term`、`gclid`、`fbclid`、`msclkid`、`ttclid`、`li_fat_id`、`twclid`、`distinct_id`（会话 `distinct_id`）。
+- 访问入口/退出页：`entry_page`、`exit_page` 匹配访问首个/最后一个页面浏览（与 `metrics` 的 `entry`/`exit` 算法一致，忽略自定义事件与性能事件）。`entry`/`exit` 本身仍不能作为筛选字段（返回 `400`）。
+- AI 流量：`ai_provider`、`ai_channel`、`ai_detection`；非 AI 访问为空字符串。
+- 广告点击 ID：`gclid`（Google Ads）、`fbclid`（Meta Ads）、`msclkid`（Microsoft Advertising）、`ttclid`（TikTok Ads）、`li_fat_id`（LinkedIn Ads）与 `twclid`（X Ads）。筛选与指标使用访问入口点击 ID（缺失时回退到事件自身的值），因此同一次访问的后续页面浏览仍匹配落地页的点击 ID。这些值始终从原始 URL 派生，不受 `TRICKLE_QUERY_PARAMS` 影响；指标中空值显示为 `(not set)`。点击 ID 不改变渠道分类。
+- 自定义事件属性 `prop.<key>` 与会话属性 `sprop.<key>`（读取会话的 `props` JSON）。嵌套写法如 `filter=prop.meta.tier:eq:gold` 或 `filter=sprop.plan:eq:pro`。最多 3 层，用点分隔；每层 1–40 个字母、数字或下划线，非法路径返回 `400`。属性通过 SQLite JSON 函数读取，并在上述白名单校验后安全嵌入 SQL。
 
-自定义事件属性可用 `prop.<key>` 过滤（例如 `filter=prop.plan:eq:pro`，嵌套写法 `filter=prop.meta.tier:eq:gold`）。最多 3 层，用点分隔；每层 1–40 个字母、数字或下划线，非法路径返回 `400`。属性通过 SQLite JSON 函数读取，并在上述白名单校验后安全嵌入 SQL；该过滤适用于统计、指标、事件、会话与导出。
+这些字段与 `match` 在 `stats`、`pageviews`、`metrics`、`events`、`sessions`、`vitals`、`overview`、`/properties`、`/properties/analysis`、`/ai`、`/visitors` 和导出中语义一致；需要会话列的字段会自动关联 `session`。`match=any` 只把 `filter` 条件包成 OR 组，不会放宽站点、时间、搜索或其它固定约束。
 
 示例：
 
@@ -493,6 +499,8 @@ X-Trickle-Client: dashboard
 ```
 
 约束：`endAt > startAt`，最大范围 5 年；非法参数返回 `400`。
+
+性能说明：站点与时间条件始终保留，事件表可按 `(website_id, created_at)` 索引先缩小候选集；`path`、`query`、`title`、`distinct_id`、`utm_*`、点击 ID 与 AI 标记是普通列比较。`prop.*`/`sprop.*` 使用 `json_extract`，JSON 没有索引，需要逐候选行计算；`entry_page`/`exit_page` 通过访问内首/末页面浏览的相关子查询计算，访客量很大时成本随候选事件数增长。`match=any` 只是在同一 SQL 中把最多 10 个条件拼成 OR 组，不增加查询次数；没有可用的筛选索引时性能取决于站点与时间范围先筛出的行数，建议同时限定时间范围。`stats`、`pageviews`、`metrics`、`vitals`、`overview`、`ai`、`properties/analysis` 的响应还会缓存 30 秒。
 
 ### 3.1 `GET /api/websites/{id}/stats`
 
@@ -510,6 +518,12 @@ X-Trickle-Client: dashboard
     "bounces": 300,
     "totaltime": 40000
   },
+  "comparisonRange": {
+    "startAt": 1736413600000,
+    "endAt": 1736500000000,
+    "unit": "day",
+    "timezone": "Asia/Shanghai"
+  },
   "range": {
     "startAt": 1736500000000,
     "endAt": 1736586400000,
@@ -520,7 +534,16 @@ X-Trickle-Client: dashboard
 ```
 
 - `totaltime` 单位为秒；平均停留时长为 `totaltime / visits`。
-- 未带 `compare=prev` 时 `comparison` 为 `null`。
+- 未带 `compare`（或为空）时 `comparison` 与 `comparisonRange` 均省略/为 `null`；`compare=prev` 或 `compare=yoy` 时两者都存在，`comparisonRange` 描述实际用于对比的窗口。非法 `compare` 返回 `400`。
+
+对比窗口规则（`prev` 与 `yoy` 共用，`/pageviews` 和 `/overview` 与 `/stats` 完全一致）：
+
+- **进行中判定**：`endAt` 与服务器当前时间相差不超过 **5 分钟**（含前后）时视为进行中；否则按历史范围处理。
+- **历史 `compare=prev`**：保持原有行为，取紧邻的等长窗口 `[start - (end - start), start)`。
+- **历史 `compare=yoy`**：把 `start` 与 `end` 分别按站点时区的本地日期回退一年，保留本地时分秒；2 月 29 日归到 2 月 28 日。
+- **进行中 `compare=prev`**：若 `start` 是站点时区的本地日/月/年边界，对比窗口从上一个本地日/月/年起算；任意自定义区间仍用 `start - duration` 等长平移。结束时间为对比开始加“已过时长向下取整到整小时”的结果；已过时长不足 1 小时时保留实际时长。
+- **进行中 `compare=yoy`**：开始时间为本地日期回退一年（2 月 29 日归 2 月 28 日），结束时间同样为开始时间加向下取整到整小时的已过时长（不足 1 小时取实际时长）。
+- 对比窗口的聚合、排序与分桶使用站点时区；`pageviews` 的 `comparison` 是 `SeriesResult`，自带用于对比的 `range`，`overview` 中 KPI 与趋势共用同一 `compare` 窗口。
 
 ### 3.2 `GET /api/websites/{id}/pageviews`
 
@@ -557,13 +580,14 @@ X-Trickle-Client: dashboard
 | `entry` | 访问入口页 | `/` |
 | `exit` | 访问退出页 | `/checkout` |
 | `referrer` | 来源域名 | `google.com` |
-| `channel` | 渠道分类 | `Organic Search` |
+| `channel` | 渠道分类 | `Organic Search`、`LLM`、`Paid Search` |
 | `country` / `region` / `city` | 地区 | `CN` / `Beijing` |
 | `browser` / `os` / `device` / `screen` / `language` | 客户端 | `Chrome` |
 | `hostname` | 主机名 | `example.com` |
 | `event` | 自定义事件名 | `signup` |
 | `tag` | 事件标签 | `docs` |
 | `utm_source` / `utm_medium` / `utm_campaign` / `utm_content` / `utm_term` | UTM | `newsletter` |
+| `gclid` / `fbclid` / `msclkid` / `ttclid` / `li_fat_id` / `twclid` | 广告点击 ID（访问入口归因） | `test-click` |
 | `prop.<key>` | 自定义事件属性值（最多 3 层路径） | `pro` |
 
 响应：
@@ -582,7 +606,8 @@ X-Trickle-Client: dashboard
 - `visitors` 是去重访客数。
 - 空值统一显示为 `(not set)`；没有外部来源的访问，`referrer` 显示 `(direct)`。
 - `referrer`、`channel` 以及 `referrer` 筛选使用访问的进入来源，同一访问内的后续站内页面沿用进入时的来源。
-- `entry`/`exit` 不能作为 `filter` 字段（返回 `400`）。
+- 渠道新增 `LLM`：只包含 AI 助手（`AI assistant`）带来的访问；AI 搜索（`AI search`）仍归 `Organic Search`，付费 AI（`Paid AI`）在没有付费媒介规则时归 `Paid Search`。无标记的访问仍归 `Direct`。
+- `entry`/`exit` 不能作为 `filter` 字段（返回 `400`）；需要按入口页/退出页筛选时使用 §3 的 `entry_page`/`exit_page`，两者语义与 `entry`/`exit` 指标一致。
 
 ### 3.4 `GET /api/websites/{id}/events`
 
@@ -609,6 +634,12 @@ X-Trickle-Client: dashboard
       "utmCampaign": "",
       "utmContent": "",
       "utmTerm": "",
+      "gclid": "",
+      "fbclid": "",
+      "msclkid": "",
+      "ttclid": "",
+      "li_fat_id": "",
+      "twclid": "",
       "eventName": "",
       "tag": "",
       "props": "{}",
@@ -636,6 +667,7 @@ X-Trickle-Client: dashboard
 - `props` 是 JSON 字符串，前端自行解析。
 - 性能字段可能为 `null`。
 - `referrerDomain` 和 `referrerPath` 使用访问的进入来源，因此同一访问内的站内后续页面也会保留进入时的来源。
+- `gclid` 等点击 ID 字段是本次事件 URL 上的原始值；空字符串表示该 URL 未携带该点击 ID。报表使用的访问入口点击 ID 不会在事件对象中重复返回。
 - 只有还有下一页时才返回 `nextCursor`；它是不透明字符串，不应自行解析。非法游标返回 `400`。
 
 属性浏览：`GET /api/websites/{id}/properties?event=signup`（附带公共范围/筛选参数）返回某个自定义事件的属性键与 Top 值。`event` 必填（为空返回 `400`），`limit` 默认 20、最多 50 个键，每个键最多 10 个值：
@@ -737,6 +769,22 @@ X-Trickle-Client: dashboard
 - `events` 按时间升序，最多 1000 条。
 - 会话不属于该站点时返回 `404`。
 
+### 3.6.1 `DELETE /api/websites/{id}/sessions/{sessionId}`
+
+为隐私删除请求永久删除一个访客会话。这是管理员写操作：需要仪表盘会话 Cookie、`X-Trickle-Client: dashboard`，以及存在时的同源 `Origin`。只读 API 令牌会被拒绝并返回 `401`。
+
+删除在单个事务内完成：删除该会话的全部事件与浏览器错误（不受查询时间范围限制）、会话行、不再被任何事件引用的访问 `visit_source` 行，以及最后一条错误已被删除的 `error_issue` 状态。同一 distinct ID 的其他会话和其他站点不受影响。删除前服务端会刷新摄入队列，避免已接收事件在删除后落库；刷新超时返回 `503 ingest queue unavailable` 且不删除任何数据。同一浏览器之后继续访问会产生新数据。
+
+`200 OK` 返回级联计数：
+
+```json
+{"eventsDeleted":4,"errorsDeleted":1,"visitSourcesDeleted":2,"errorIssuesDeleted":1}
+```
+
+- 未知会话或属于其他站点的会话返回 `404`，不删除任何内容。
+- 部分读接口响应缓存 30 秒；删除成功会立即清空响应缓存。统计由剩余行实时计算，因此删除提交后访客数、访问数、页面浏览、跳出率与平均时长立即下降（公开分享页同步）。不保留历史 UV 快照。
+- 这是事务内的硬删除，不是立即的取证级擦除：SQLite 空闲页、WAL 与备份可能短期保留旧字节，接口不会执行 `VACUUM`。
+
 ### 3.7 `GET /api/websites/{id}/realtime`
 
 查询参数：`minutes`（1–60，默认 5）。
@@ -771,11 +819,34 @@ Server-Sent Events 端点，认证/只读 scope 与 `minutes` 参数同 §3.7。
 
 ```text
 created_at,date,url_path,url_query,page_title,referrer_domain,country,region,city,
-browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,props
+browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,props,
+gclid,fbclid,msclkid,ttclid,li_fat_id,twclid
 ```
 
 - `date` 是站点时区的 RFC3339 时间。
 - 流式输出，不设行数上限。
+
+### 3.8.1 `GET /api/websites/{id}/export/aggregate`
+
+按当前筛选流式导出聚合 CSV，而不是事件明细。查询参数：公共范围/筛选/`search` 参数，加上 `report`（`overview` 或 `metrics`，必填；其他值返回 `400`）。
+
+- `report=overview` 导出当前范围 5 项 KPI 与概览 10 个维度各自的 Top 10。支持 `compare=prev|yoy`；不传时 `previous`/`change` 为空。列：
+
+```text
+section,key,value,count,visitors,previous,change,unit
+```
+
+  KPI 行 `section=kpi`，`key` 为 `pageviews`、`visitors`、`visits`、`bounceRate`、`avgDuration`，`unit` 为 `count`、`ratio`、`seconds`，有对比数据时填充 `previous`/`change`。`bounceRate = visits > 0 ? bounces / visits : 0`（比例，4 位小数）；`avgDuration` 为秒（4 位小数）；`change` 为相对上一周期的百分比（2 位小数）。维度行 `section=dimension`，`key` 为 `path`、`referrer`、`browser`、`os`、`device`、`country`、`region`、`city`、`channel`、`event`，`value` 为行标签，`count`/`visitors` 为数值；`country` 也只取 Top 10。文本单元格已做公式注入防护，文件以 UTF-8 BOM 开头。
+
+- `report=metrics` 必填 `type`（与 `GET /api/websites/{id}/metrics` 相同，包括 `prop.*` 与六个点击 ID）。导出当前筛选、`match` 与 `search` 下的**全部**匹配行，忽略 `limit`/`offset`；按 count 降序、value 升序排列。列：
+
+```text
+dimension,value,count,visitors
+```
+
+  `dimension` 重复请求的 type，`value` 已做公式注入防护；`search` 按与 `/metrics` 相同的“维度值 LIKE”语义过滤。
+
+- 成功返回 `text/csv; charset=utf-8`（UTF-8 BOM）、`Content-Disposition: attachment`、`Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`；文件名为 `trickle-<websiteID 前缀>-overview.csv` 或 `trickle-<websiteID 前缀>-metrics.csv`。所有校验在写响应头之前完成，非法范围、筛选、compare、report 或 type 返回 JSON `400`；写入阶段失败会中止连接，避免产生截断但看似成功的 CSV。只读令牌与仪表盘会话均可调用。
 
 ### 3.9 `GET /api/websites/{id}/vitals`
 
@@ -879,6 +950,9 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
     "series": [{"t": 1736500000000, "pageviews": 10, "sessions": 4}],
     "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
   },
+  "kpiSeries": [
+    {"t": 1736500000000, "pageviews": 10, "visitors": 4, "visits": 5, "bounces": 2, "totaltime": 360}
+  ],
   "metrics": {
     "path": [{"value": "/", "count": 100, "visitors": 50}],
     "referrer": [],
@@ -897,11 +971,150 @@ browser,os,device,screen,language,event_type,event_name,tag,session_id,visit_id,
 }
 ```
 
-- `stats` 与同一查询下的 `GET /stats` 完全一致；带 `compare=prev` 时包含 `comparison`。
+- `stats` 与同一查询下的 `GET /stats` 完全一致；带 `compare=prev|yoy` 时包含 `comparison` 与 `comparisonRange`。
 - `pageviews` 与 `GET /pageviews` 完全一致。
+- `kpiSeries` 是五项 KPI sparkline 的零填充分桶序列（每桶一个点，范围/筛选/`search` 与 `stats` 一致）：pageviews、visitors、visits、bounces、totaltime，定义与 `stats` 相同，但只统计该桶内的事件。它不带对比数据；每个桶独立计算，跨桶的访问会在各桶分别计入该访问在该桶内的时长。
 - `metrics` 始终包含概览的十个维度（`path`、`referrer`、`browser`、`os`、`device`、`country`、`region`、`city`、`channel`、`event`），每个只取前 10；`search` 的过滤语义与 `/metrics` 相同。
 - `countries` 是完整国家列表（`limit=100`，与 `/metrics?type=country` 行一致）。地图使用这份数据，国家卡片复用其前 10 行，因此国家维度只查询一次。
 - `events`、`sessions`、`realtime` 没有对应的组合形式。
+
+### 3.11 `GET /api/websites/{id}/visitors`
+
+按站点内一个 `distinct_id` 聚合只读访客视角。它只关联同一站点内的会话，不合并 `session` 行，也不改变 UV、访问或原会话接口的口径；空 `distinct_id` 不建立档案。
+
+查询参数：公共范围/筛选参数（`filters` 与 `match` 作用于关联会话和合并时间线）、`search`（事件搜索）、`distinctId`（必填，去除首尾空白后最多 200 字节，空值或超长返回 `400`），以及独立分页：
+
+| 参数 | 说明 |
+|---|---|
+| `page` / `pageSize` | 关联会话分页；`page` 默认 1，`pageSize` 默认 20、最大 100 |
+| `timelinePage` / `timelinePageSize` | 合并活动时间线分页；`timelinePage` 默认 1，`timelinePageSize` 默认 20、最大 100 |
+
+```json
+{
+  "distinctId": "user-1234",
+  "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"},
+  "totals": {
+    "sessions": 2,
+    "visits": 3,
+    "pageviews": 8,
+    "events": 2,
+    "firstSeen": 1736500000,
+    "lastSeen": 1736580000
+  },
+  "sessions": [
+    {
+      "id": "abc...", "browser": "Chrome", "os": "Windows", "device": "desktop",
+      "screen": "1920x1080", "language": "zh-CN", "country": "CN", "region": "Beijing", "city": "Beijing",
+      "distinctId": "user-1234", "props": "{}", "createdAt": 1736500000, "lastAt": 1736503600,
+      "pageviews": 3, "events": 1, "visits": 2, "duration": 3600
+    }
+  ],
+  "sessionPage": 1,
+  "sessionPageSize": 20,
+  "sessionTotal": 2,
+  "timeline": [
+    {
+      "id": 42, "websiteId": "...", "sessionId": "abc...", "visitId": "v1...",
+      "createdAt": 1736503600, "eventType": 1, "urlPath": "/pricing", "urlQuery": "",
+      "pageTitle": "Pricing", "hostname": "example.com", "referrerPath": "", "referrerDomain": "chatgpt.com",
+      "utmSource": "", "utmMedium": "", "utmCampaign": "", "utmContent": "", "utmTerm": "",
+      "eventName": "", "tag": "", "props": "{}", "lcp": null, "inp": null, "cls": null, "fcp": null, "ttfb": null
+    }
+  ],
+  "timelinePage": 1,
+  "timelinePageSize": 20,
+  "timelineTotal": 10
+}
+```
+
+- `sessions` 与 §3.5 的会话行同构，按最后活动时间倒序；`sessionTotal` 是有事件的关联会话数。
+- `timeline` 合并所有关联会话的事件（包含页面浏览、自定义事件与性能事件），按 `(createdAt, id)` 倒序；`timelineTotal` 是范围内全部事件数。
+- `totals`：`sessions` 为去重会话数，`visits` 为去重访问数，`pageviews` 为页面浏览事件数，`events` 为其他事件数，`firstSeen`/`lastSeen` 为事件时间（Unix 秒）。
+- `distinctId` 永远作为外层 AND 约束生效，不能通过 `match=any` 或其它筛选扩大范围；未识别（空 distinct ID）的会话不会出现。
+- 响应不缓存。读取可用管理员会话或只读 API 令牌（仍受站点范围约束）。`distinct_id` 由站点提供，建议使用内部 ID 或哈希，不要发送邮箱、手机号等直接标识。
+
+### 3.12 `GET /api/websites/{id}/ai`
+
+返回 AI 流量报告：AI 访客、AI 访问、占比、跳出率、平均访问时长，以及按提供商、入口页、AI 渠道和检测方式拆分的明细。
+
+查询参数：公共范围/筛选参数（含 `search`）与 `limit`（每个拆分返回的行数，默认 10、最大 100；越界值按边界处理）。
+
+```json
+{
+  "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"},
+  "totals": {
+    "aiVisitors": 40,
+    "aiVisits": 55,
+    "allVisits": 500,
+    "aiBounces": 20,
+    "aiTotalTime": 13200,
+    "shareOfVisits": 0.11,
+    "bounceRate": 0.36363636363636365,
+    "avgDuration": 240
+  },
+  "series": [
+    {"t": 1736500000000, "visits": 5, "allVisits": 60}
+  ],
+  "providers": [
+    {"value": "ChatGPT", "visits": 30, "visitors": 22, "share": 0.5454545454545454}
+  ],
+  "entryPages": [
+    {"value": "/pricing", "visits": 12, "visitors": 10, "share": 0.21818181818181817}
+  ],
+  "channels": [
+    {"value": "AI assistant", "visits": 40, "visitors": 30, "share": 0.7272727272727273}
+  ],
+  "detections": [
+    {"value": "referrer", "visits": 35, "visitors": 26, "share": 0.6363636363636364}
+  ]
+}
+```
+
+- 计数单位是访问：每个 `(sessionId, visitId)` 只计一次，且只统计范围内至少有一个页面浏览的访问；每个访问的 AI 标记来自该访问入口事件的派生结果。
+- `aiVisitors` 是产生 AI 访问的去重会话数；`allVisits` 是同一筛选范围内的全部访问数；`aiBounces` 是仅有一个页面浏览且没有自定义事件的 AI 访问数；`aiTotalTime` 是 AI 访问内首末事件时间差之和（秒）。
+- `shareOfVisits = aiVisits / allVisits`，`bounceRate = aiBounces / aiVisits`，`avgDuration = aiTotalTime / aiVisits`（秒）。分母为 0 时对应比率为 0。
+- `series` 按访问起始时间在站点时区内的桶聚合，`t` 为桶起点（Unix 毫秒），没有数据的桶补 0；`visits` 是 AI 访问数，`allVisits` 是全部访问数。
+- 四个拆分数组按访问数降序、值升序排列，最多 `limit` 行；`share` 是该值占全部 AI 访问的比例。入口页取访问内首个页面浏览的 `url_path`，空值记为 `(not set)`。
+- 检测规则在服务端维护（13 个提供商，大小写不敏感的域名子域匹配与精确 UTM 匹配）：入口外部 referrer 命中 AI 提供商时以 referrer 为准（与 UTM 同一提供商记 `referrer_utm`，与另一 AI 提供商冲突记 `conflicting_utm`，均不改变提供商）；没有 AI referrer 时，`googsrc=ai-*` 记 `google_tag`（提供商 `Google`），非空 `oppref` 记 `ad_reference`（提供商 `ChatGPT`），无外部 referrer 且 `utm_source` 命中时记 `utm_source`。不满足条件的访问不计入 AI。
+- AI 渠道：`AI assistant`（助手类来源）、`AI search`（Google AI 点击）、`Paid AI`（付费媒介或 `oppref` 广告）；主渠道报表另按 §3.3 归入 `LLM`/`Organic Search`/`Paid Search`。
+- `ai_provider`、`ai_channel`、`ai_detection` 来自入口 UTM 与检测标记；`utm_*`、`googsrc`、`oppref` 从原始 URL 派生，具体派生规则见[配置文档](configuration.md#trickle_query_params-与-trickle_query_param_allowlist)与[埋点文档](tracking.md#隐私边界与查询串)。
+- 响应缓存 30 秒；公开分享不暴露 AI 报告、访客档案或属性分析端点。
+
+### 3.13 `GET /api/websites/{id}/properties/analysis`
+
+对某个自定义事件的一个属性键做详细分析：出现次数、覆盖访客、类型、值的 Top 100 与其他值汇总、数值摘要和零填充趋势。属性值分布与 §3.4 的 `GET /properties` 保持一致。
+
+查询参数：公共范围/筛选参数（含 `search`、`match`、`unit` 覆盖分桶粒度）、`event`（必填，去除首尾空白后最多 200 字节）、`key`（必填，原始键名不 trim、最多 255 字节）、`limit`（Top 值数量，默认与最大均为 100；非正数按默认、超过上限按 100 处理）。缺少 `event`/`key`、`key` 超长、非法 `unit` 或 `limit` 非整数返回 `400`。
+
+```json
+{
+  "event": "purchase",
+  "key": "amount",
+  "count": 5,
+  "visitors": 4,
+  "type": "number",
+  "typeCounts": {"integer": 3, "real": 1, "text": 1},
+  "values": [
+    {"value": "20", "count": 2, "visitors": 2},
+    {"value": "10", "count": 1, "visitors": 1}
+  ],
+  "other": {"count": 0, "visitors": 0},
+  "numeric": {"min": 5.5, "max": 20, "avg": 11.833333333333334, "sum": 35.5, "samples": 4, "nonNumeric": 1},
+  "series": [
+    {"t": 1736500000000, "count": 3}
+  ],
+  "unit": "day",
+  "range": {"startAt": 1736500000000, "endAt": 1736586400000, "unit": "day", "timezone": "Asia/Shanghai"}
+}
+```
+
+- 只统计 `event_type = 2`（自定义事件）、`props` 为合法 JSON 对象且不是空对象 `{}` 的事件；事件名与属性键按字面匹配，所有参数都以绑定参数传入 SQL。
+- `count` 是携带该键的事件数，`visitors` 是这些事件的去重会话数。`values` 按 `count DESC, value ASC` 排序，使用与 `/properties` 相同的显示值：JSON null 为 `(not set)`，布尔为 `1`/`0`，数组/对象为序列化 JSON 文本。
+- `other` 是超出 `limit` 的其余不同值的汇总：`count` 为这些事件数，`visitors` 为这些事件的去重会话数；未截断时为 0。始终满足 `count = Σvalues[].count + other.count`。
+- `type` 为 `string`、`number`、`boolean`、`date`、`array`、`object`、`mixed` 或 `unknown`。SQLite 原始类型聚合在 `typeCounts`（`text`、`integer`、`real`、`true`、`false`、`array`、`object`、`null`）；`integer`/`real` 归 `number`，文本匹配 ISO 日期/时间样式归 `date`（否则 `string`），出现多个类别为 `mixed`，只有 null 为 `unknown`。日期样式要求长度 10–40、`YYYY-MM-DD` 前缀且 `strftime` 可解析，拒绝非法日期与尾部垃圾。
+- `numeric` 仅在至少有一个数值样本（`integer`/`real`）时返回；`samples` 是数值样本数，`nonNumeric = count - samples`（包含 null、文本、布尔、数组与对象），`min`/`max`/`avg`/`sum` 只基于数值样本。
+- `series` 按站点时区与 `unit` 分桶，`t` 为 Unix 毫秒，空桶补 0。
+- 查询计划：事件条件可命中 `(website_id, event_name, created_at)` 的部分索引；JSON 属性没有索引，`json_each` 需要按候选事件行展开，成本与候选事件数 × 每事件键数成正比，Top 值之外有剩余值时额外扫描一次。响应缓存 30 秒。
 
 ## 4. 采集与健康检查
 
@@ -1105,17 +1318,30 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
 - `GET /api/websites`——限定站点的令牌只会看到自己的站点
 - `GET /api/websites/{id}`
 - `GET /api/websites/{id}/stats`
+- `GET /api/websites/{id}/overview`
 - `GET /api/websites/{id}/pageviews`
 - `GET /api/websites/{id}/metrics`
+- `GET /api/websites/{id}/vitals`
+- `GET /api/websites/{id}/ai`
 - `GET /api/websites/{id}/events`
 - `GET /api/websites/{id}/sessions`
 - `GET /api/websites/{id}/sessions/{sessionId}`
+- `GET /api/websites/{id}/visitors`
 - `GET /api/websites/{id}/realtime`
+- `GET /api/websites/{id}/realtime/stream`
+- `GET /api/websites/{id}/properties`
+- `GET /api/websites/{id}/properties/analysis`
 - `GET /api/websites/{id}/export`
+- `GET /api/websites/{id}/export/aggregate`
+- `GET /api/websites/{id}/annotations`
+- `GET /api/websites/{id}/errors`
+- `GET /api/websites/{id}/errors/{fingerprint}`
 
 响应体与 Cookie 登录时完全一致。有效的会话 Cookie 仍可用于任何端点；请求同时带有有效 Cookie 和令牌时，使用 Cookie 对应的管理员身份。
 
 其余端点仍然只允许管理员会话：除公开的状态、登录、登出外，`/api/auth/*`、`/api/settings/*`、`/api/tokens*` 以及所有写方法（`POST`、`PATCH`、`PUT`、`DELETE`）对仅带 Bearer 令牌的请求返回 `401`。公开采集端点 `/api/send` 与 `/api/batch` 保持公开，不使用令牌。限定站点的令牌访问其他站点 ID 时返回 `404`，与访问不存在的站点相同，避免探测其他站点是否存在。缺失、格式错误、未知、已撤销或已过期的令牌统一返回 `401 {"error":{"code":"401","message":"unauthorized"}}`。
+
+只读 HTTP 接口同时提供 OpenAPI 3.1 契约 `docs/openapi.yaml` 与 Go 薄客户端 `client/`（导入路径 `github.com/Motues/trickle/client`）。客户端接收 BaseURL 与只读令牌，为每个只读端点提供一个方法，并让 CSV/SSE 响应保持流式读取；它不覆盖本文档中其余仅管理员/会话可用的写接口。
 
 ### 5.3 徽章端点
 
@@ -1176,6 +1402,7 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
   "name": "Weekly report",
   "prefix": "trickle_sh_AbCdEf12",
   "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "match": "all",
   "expiresAt": 1736586400000,
   "hasPassword": true,
   "createdAt": 1736500000000,
@@ -1192,13 +1419,15 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
 {
   "name": "Weekly report",
   "filters": ["path:eq:/pricing", "country:in:CN,US"],
+  "match": "all",
   "expiresAt": 1736586400000,
   "password": "at-least-8-bytes"
 }
 ```
 
 - `name`：必填，去除首尾空白，最长 100 字节。
-- `filters`：可选，最多 10 条 `field:op:value`，字段与操作符同 §3。由分析解析器校验后按规范形式存储，并在每次公开查询中以 AND 强制应用。
+- `filters`：可选，最多 10 条 `field:op:value`，字段与操作符同 §3。由分析解析器校验后按规范形式存储，并在每次公开查询中按保存的 `match` 模式强制应用。
+- `match`：可选，`all`（默认）或 `any`，只影响 `filters` 条件之间的组合；旧分享与省略值按 `all` 处理，非法值返回 `400`。调用方不能覆盖保存的 `match`。
 - `expiresAt`：可选 Unix 毫秒，必须严格晚于当前时间（数据库以 Unix 毫秒保存）。
 - `password`：可选，8–1024 字节（与改密规则一致），以 PBKDF2-SHA256 哈希保存；留空或省略表示无密码。
 - 响应：`201`，返回分享对象以及一次性的 `token` 与 `link`（`http(s)://<host>/#/share/<token>`）。明文令牌和完整 URL 仅在创建和轮换响应中出现一次，之后无法再次获取。
@@ -1232,6 +1461,7 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
   "websiteName": "Example",
   "timezone": "Asia/Shanghai",
   "filters": ["path:eq:/pricing"],
+  "match": "all",
   "hasPassword": true,
   "expiresAt": 1736586400000
 }
@@ -1244,14 +1474,14 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
 3. 密码错误返回 `401` 错误码 `invalid_password`；空密码返回 `400`；对无密码链接调用解锁返回 `400` 错误码 `password_not_required`。
 4. 解锁失败按客户端 IP 限流（与登录同类的独立限流器）：同一 IP 连续失败 5 次后被封锁 15 分钟，期间返回 `429` 和 `Retry-After`。
 
-公开分析查询参数：`startAt`/`endAt`（Unix 毫秒，默认最近 24 小时，要求 `endAt > startAt`，范围最多 5 年）、`unit`（`hour`/`day`/`week`/`month`）、`compare=prev`、`search`（最多 200 个字符）。分享保存的筛选条件始终以 AND 生效；调用方传入的 `filter` 参数会被直接拒绝（`400`，`filter is fixed by the share link`），无法扩大范围；`compare` 只接受 `prev`。分桶按站点时区计算。
+公开分析查询参数：`startAt`/`endAt`（Unix 毫秒，默认最近 24 小时，要求 `endAt > startAt`，范围最多 5 年）、`unit`（`hour`/`day`/`week`/`month`）、`compare=prev|yoy`、`search`（最多 200 个字符）。分享保存的筛选条件始终按保存的 `match` 生效；调用方传入的 `filter` 或 `match` 参数会被直接拒绝（`400`，`filter is fixed by the share link` / `match is fixed by the share link`），无法扩大范围；非法 `compare` 返回 `400`。分桶按站点时区计算。
 
-响应结构与 §3.1–§3.3 的聚合结构一致。公开 `metrics` 只接受聚合维度类型（`path`、`entry`、`exit`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、`event`、`tag` 以及 `utm_*`），`limit` 范围 1–100，`offset >= 0`；未知类型或越界分页返回 `400`。响应只包含聚合值、计数与访客数，不包含事件/会话明细、`sessionId`、`props`、IP 信息或导出。成功公开访问会更新链接的 `last_used_at`（每个链接每分钟最多写入一次；首次使用必定记录）。
+响应结构与 §3.1–§3.3 的聚合结构一致（`compare=prev|yoy` 遵循 §3.1 的对比窗口规则）。公开 `metrics` 只接受聚合维度类型（`path`、`entry`、`exit`、`referrer`、`channel`、`country`、`region`、`city`、`browser`、`os`、`device`、`screen`、`language`、`hostname`、`event`、`tag`、`utm_*`、`gclid`、`fbclid`、`msclkid`、`ttclid`、`li_fat_id` 与 `twclid`），`limit` 范围 1–100，`offset >= 0`；未知类型或越界分页返回 `400`。响应只包含聚合值、计数与访客数，不包含事件/会话明细、`sessionId`、`props`、IP 信息或导出；公开前缀不提供 `visitors`、`ai`、`properties`、`properties/analysis` 等扩展端点。成功公开访问会更新链接的 `last_used_at`（每个链接每分钟最多写入一次；首次使用必定记录）。
 
 ## 7. 缓存与性能
 
-- `stats` / `pageviews` / `metrics` / `vitals` / `overview` 的 200 响应在内存中缓存 **30 秒**，key 为完整路径 + 查询串。站点创建/修改/删除/重置会清空缓存，其它写入不会主动失效。
-- `events` / `sessions` / `realtime` / `export` 不缓存。
+- `stats` / `pageviews` / `metrics` / `vitals` / `overview` / `ai` / `properties/analysis` 的 200 响应在内存中缓存 **30 秒**，key 为完整路径 + 查询串。站点创建/修改/删除/重置与单会话删除会清空缓存，其它写入不会主动失效。
+- `events` / `sessions` / `visitors` / `realtime` / `export` / `export/aggregate` 不缓存（访客档案包含跨会话明细与分页，始终读取最新数据）。
 - `events` 和 `sessions` 的游标页使用 keyset（`nextCursor` / `cursor`）而不是 `OFFSET`；`page` 继续作为旧的 offset 兼容模式。在 100 万事件 / 365 天的基准数据上运行 `make bench-large`：事件首页约 56 ms，keyset 深页约 53 ms，同样深度的旧 `offset` 页约 125 ms。此规模下会话列表对全范围事件的聚合占主导（keyset 与 offset 均约 1.6 s），游标主要省去额外的 offset 扫描。
 - EXPLAIN QUERY PLAN 回归测试断言两种游标列表查询都使用 `idx_event_site_time`，且不出现 `SCAN event` / `SCAN session`。
 - 目标：30 天范围、1 万事件量级，P95 < 400 ms。
@@ -1268,15 +1498,15 @@ curl -H 'Authorization: Bearer trickle_ro_...' \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/segments?websiteId={id}` | 返回站点分段 + 全局分段；省略 `websiteId` 只返回全局分段。 |
-| `POST` | `/api/segments` | 请求体 `{"name","websiteId"?,"filters":["field:op:value", ...]}`，返回 `201`。 |
-| `PATCH` | `/api/segments/{segmentId}` | 局部更新 `{"name"?,"filters"?}`。 |
+| `POST` | `/api/segments` | 请求体 `{"name","websiteId"?,"filters":["field:op:value", ...],"match"?}`，返回 `201`。 |
+| `PATCH` | `/api/segments/{segmentId}` | 局部更新 `{"name"?,"filters"?,"match"?}`，至少提供一项。 |
 | `DELETE` | `/api/segments/{segmentId}` | 返回 `204`。 |
 
-筛选条件语法与分享链接相同（最多 10 条）。同一作用域内分段名称大小写不敏感唯一，重复返回 `409`；非法名称或筛选返回 `400`。
+筛选条件语法与分享链接相同（最多 10 条），`match` 为 `all`（默认）或 `any`，非法值返回 `400`；旧分段默认 `all`。同一作用域内分段名称大小写不敏感唯一，重复返回 `409`；非法名称、筛选或 `match` 返回 `400`。
 
 ### 8.2 事件注释与趋势对比
 
-`GET /api/websites/{id}/pageviews` 与 overview 的 `pageviews` 字段支持 `compare=prev`；返回的 `comparison` 是上一个等长周期的 `SeriesResult`（与 `stats` 的对比使用同一时间平移），因此趋势图叠加与 KPI 环比描述相同的两个窗口。
+`GET /api/websites/{id}/pageviews` 与 overview 的 `pageviews` 字段支持 `compare=prev|yoy`；返回的 `comparison` 是同一对比窗口的 `SeriesResult`（与 `stats` 使用相同的 §3.1 对比规则），因此趋势图叠加与 KPI 对比描述相同的两个窗口。非法 `compare` 返回 `400`。
 
 注释接口：
 

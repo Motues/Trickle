@@ -36,7 +36,7 @@ Trickle is built for personal sites and small teams that want useful traffic ana
 - **Small footprint.** SQLite in WAL mode with a single writer, batched inserts, and no background services. It is designed to run in tens of megabytes; the default SQLite page-cache budget is 32 MiB and is tunable with `TRICKLE_DB_CACHE_MIB`, `TRICKLE_DB_READ_CACHE_MIB` and `TRICKLE_DB_READ_CONNS`. Exact usage depends on traffic, cache, and the size of the database.
 - **Umami-compatible collection.** Reuses the vendored Umami v3.5.1 tracker and implements its `/api/send` and `/api/batch` protocols.
 - **Optional website IDs.** `data-website-id` can be omitted when the site has a domain configured; Trickle resolves the website from the page hostname.
-- **Practical dashboard.** Overview KPIs, trend chart, a flat visitor world map with zoom and pan, realtime visitors, pages/referrers/channels/countries/regions/cities/devices, events, sessions, filters, CSV export, account settings, and a dark theme.
+- **Practical dashboard.** Overview KPIs with sparklines, previous-period or year-over-year comparison and a matching trend overlay, clickable bars that pin values and zoom into a bucket, a flat visitor world map with zoom and pan, realtime visitors, pages/referrers/channels/countries/regions/cities/devices, events, sessions with privacy-preserving single-session deletion, a filter builder with URL query/title/distinct ID/event and session properties and OR mode, visitor profiles linked by distinct ID, saved segments, UTM and AI traffic reports (plus ad click ID tabs), entry/exit/screen/language/hostname reports, typed event-property analysis, event and aggregate CSV exports, a 12/24-hour preference, account settings, and a dark theme.
 - **Country data included.** A country-level GeoIP database (DB-IP Lite, CC BY 4.0) is compiled into the binary, so the map works without mounting anything. For region and city detail download a city database from **System settings**, which skips the download when the newest release is already mounted and resumes interrupted transfers; drop an offline file instead, mount `TRICKLE_GEOIP_DB`, or enable IPinfo / ip-api (off by default). The visitor map ships with the nine-dash line and the South China Sea island groups marked.
 - **Boring deployment.** Multi-arch Docker images, a Compose example, automatic migrations on startup, and graceful shutdown with queue draining.
 
@@ -140,7 +140,7 @@ Use the token as `Authorization: Bearer trickle_ro_...` for scripts, or embed a 
 ![Pageviews](https://analytics.example.com/badge/<website-id>.svg?token=trickle_ro_...)
 ```
 
-The badge supports `metric=pageviews|visitors`, `period=today|24h|7d|30d`, and an optional `label`. See [HTTP API](docs/en/api.md) §5 for the token management API, badge parameters, caching, rate limits, and error codes. Treat badge URLs as secrets and rotate or revoke a token if one leaks.
+The badge supports `metric=pageviews|visitors`, `period=today|24h|7d|30d`, and an optional `label`. For scripts, the read-only API is described by [docs/openapi.yaml](docs/openapi.yaml) and has a generated Go client in `client/`; see [HTTP API](docs/en/api.md) §5 for the token management API, badge parameters, caching, rate limits, and error codes. Treat badge URLs as secrets and rotate or revoke a token if one leaks.
 
 ## Configuration
 

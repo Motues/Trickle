@@ -35,10 +35,13 @@ internal/importer/  offline Umami/Plausible export importer (dry-run, dedup, res
 internal/webhook/   signed outbound webhook delivery and summary/alert scheduler
 internal/auth/      PBKDF2 passwords, signed cookies, first-run admin
 internal/httpapi/   routes, CORS/CSRF, collection and management APIs, SPA
+client/             generated thin Go client for the read-only HTTP API
+docs/openapi.yaml   OpenAPI 3.1 contract for the read-only HTTP API
 migrations/         embedded goose SQL migrations
 tracker/            vendored Umami tracker sources and embedded bundle
 web/                Vue 3 + Vite dashboard
 e2e/                browser end-to-end tests (build tag: e2e)
 scripts/dev.mjs     API + Vite development runner
+scripts/openapigen/ local OpenAPI-to-Go client generator (separate Go module)
 scripts/package-release.sh  Linux/Windows release archive builder
 ```
