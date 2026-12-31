@@ -124,17 +124,36 @@ func (s *Service) Pageviews(ctx context.Context, q Query) (*SeriesResult, error)
 // Stats(compare=true), so the chart overlay and the KPI deltas describe the
 // same two windows.
 func (s *Service) PageviewsWithCompare(ctx context.Context, q Query, compare bool) (*SeriesResult, error) {
+	mode := CompareNone
+	if compare {
+		mode = ComparePrevious
+	}
+	return s.PageviewsMode(ctx, q, mode)
+}
+
+// PageviewsMode is Pageviews plus the comparison window selected by mode.
+func (s *Service) PageviewsMode(ctx context.Context, q Query, mode CompareMode) (*SeriesResult, error) {
+	return s.pageviewsCompareAt(ctx, q, mode, s.now())
+}
+
+func (s *Service) pageviewsCompareAt(ctx context.Context, q Query, mode CompareMode, now time.Time) (*SeriesResult, error) {
+	if err := validateCompareMode(mode); err != nil {
+		return nil, err
+	}
 	current, normalized, err := s.pageviewsOne(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	if !compare {
+	if mode == CompareNone {
 		return current, nil
 	}
-	duration := normalized.End - normalized.Start
+	start, end, err := comparisonWindow(normalized, mode, now)
+	if err != nil {
+		return nil, err
+	}
 	previous := normalized
-	previous.Start = normalized.Start - duration
-	previous.End = normalized.End - duration
+	previous.Start = start
+	previous.End = end
 	comparison, _, err := s.pageviewsOne(ctx, previous)
 	if err != nil {
 		return nil, err
@@ -207,6 +226,12 @@ func (s *Service) pageviewsOne(ctx context.Context, q Query) (*SeriesResult, Que
 // O(log n) deep, so SQLite's expression-depth limit is not reached even at
 // maxBuckets, and no join against a boundary table is needed.
 func (l *bucketLayout) bucketExpr() (string, []any) {
+	return l.bucketExprFor("e.created_at")
+}
+
+// bucketExprFor builds the same parameterized CASE expression for a trusted
+// timestamp column (for example v.t0 in the AI traffic report).
+func (l *bucketLayout) bucketExprFor(column string) (string, []any) {
 	if len(l.starts) <= 1 {
 		return "0", nil
 	}
@@ -220,7 +245,7 @@ func (l *bucketLayout) bucketExpr() (string, []any) {
 		}
 		mid := lo + (hi-lo)/2
 		args = append(args, l.starts[mid])
-		b.WriteString("CASE WHEN e.created_at < ? THEN ")
+		b.WriteString("CASE WHEN " + column + " < ? THEN ")
 		write(lo, mid)
 		b.WriteString(" ELSE ")
 		write(mid, hi)

@@ -62,7 +62,8 @@ func (s *Service) PrepareExport(ctx context.Context, q Query, eq ExportQuery) (*
 	query := `SELECT e.created_at, e.url_path, e.url_query, e.page_title,
 		` + attributedReferrerDomainSQL + ` AS referrer_domain,
 			s.country, s.region, s.city, s.browser, s.os, s.device, s.screen, s.language,
-			e.event_type, e.event_name, e.tag, e.session_id, e.visit_id, e.props
+			e.event_type, e.event_name, e.tag, e.session_id, e.visit_id, e.props,
+			e.gclid, e.fbclid, e.msclkid, e.ttclid, e.li_fat_id, e.twclid
 		FROM event e
 		JOIN session s ON s.id = e.session_id AND s.website_id = e.website_id
 		WHERE ` + w.sql() + `
@@ -99,6 +100,7 @@ func (p *ExportPlan) Stream(dst io.Writer) error {
 		"created_at", "date", "url_path", "url_query", "page_title", "referrer_domain",
 		"country", "region", "city", "browser", "os", "device", "screen", "language",
 		"event_type", "event_name", "tag", "session_id", "visit_id", "props",
+		"gclid", "fbclid", "msclkid", "ttclid", "li_fat_id", "twclid",
 	}
 	if err := cw.Write(header); err != nil {
 		return fmt.Errorf("analytics: export header: %w", err)
@@ -113,11 +115,14 @@ func (p *ExportPlan) Stream(dst io.Writer) error {
 			country, region, city, browser, osName       string
 			device, screen, language                     string
 			eventName, tag, sessionID, visitID, props    string
+			gclid, fbclid, msclkid, ttclid, liFatID      string
+			twclid                                       string
 		)
 		if err := rows.Scan(
 			&createdAt, &urlPath, &urlQuery, &pageTitle, &referrerDomain,
 			&country, &region, &city, &browser, &osName, &device, &screen, &language,
 			&eventType, &eventName, &tag, &sessionID, &visitID, &props,
+			&gclid, &fbclid, &msclkid, &ttclid, &liFatID, &twclid,
 		); err != nil {
 			return fmt.Errorf("analytics: scan export: %w", err)
 		}
@@ -142,6 +147,12 @@ func (p *ExportPlan) Stream(dst io.Writer) error {
 		record[17] = csvSafe(sessionID)
 		record[18] = csvSafe(visitID)
 		record[19] = csvSafe(props)
+		record[20] = csvSafe(gclid)
+		record[21] = csvSafe(fbclid)
+		record[22] = csvSafe(msclkid)
+		record[23] = csvSafe(ttclid)
+		record[24] = csvSafe(liFatID)
+		record[25] = csvSafe(twclid)
 
 		if err := cw.Write(record); err != nil {
 			return fmt.Errorf("analytics: export row: %w", err)

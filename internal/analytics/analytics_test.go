@@ -605,8 +605,17 @@ func TestExportCSV(t *testing.T) {
 	if len(records) != 9 {
 		t.Fatalf("rows = %d, want 9 (header + 8)", len(records))
 	}
-	if len(records[0]) != 20 {
-		t.Fatalf("columns = %d, want 20", len(records[0]))
+	if len(records[0]) != 26 {
+		t.Fatalf("columns = %d, want 26", len(records[0]))
+	}
+	wantHeader := []string{"created_at", "date", "url_path", "url_query", "page_title", "referrer_domain",
+		"country", "region", "city", "browser", "os", "device", "screen", "language",
+		"event_type", "event_name", "tag", "session_id", "visit_id", "props",
+		"gclid", "fbclid", "msclkid", "ttclid", "li_fat_id", "twclid"}
+	for i, name := range wantHeader {
+		if records[0][i] != name {
+			t.Fatalf("header[%d] = %q, want %q", i, records[0][i], name)
+		}
 	}
 	// Chronological order: the first event is the 09:00 /blog page view.
 	if records[1][2] != "/blog" || records[1][14] != "pageview" {

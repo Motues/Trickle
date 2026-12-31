@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // OverviewMetricTypes is the fixed set of dimension breakdowns returned by
@@ -33,8 +34,12 @@ const (
 // holds every type in OverviewMetricTypes; country is also available in full
 // (up to 100 rows) in Countries, and Metrics["country"] is its top ten.
 type OverviewResult struct {
-	Stats     *Stats                   `json:"stats"`
-	Pageviews *SeriesResult            `json:"pageviews"`
+	Stats     *Stats        `json:"stats"`
+	Pageviews *SeriesResult `json:"pageviews"`
+	// KpiSeries powers the overview KPI sparklines: one point per bucket with
+	// pageviews, visitors, visits, bounces and totaltime. It uses the same
+	// range, filters and search as Stats and Pageviews, and no comparison.
+	KpiSeries []KpiSeriesPoint         `json:"kpiSeries"`
 	Metrics   map[string][]MetricValue `json:"metrics"`
 	Countries []MetricValue            `json:"countries"`
 }
@@ -44,8 +49,25 @@ type OverviewResult struct {
 // country dimension is fetched once: the map gets the full list while the
 // ranking card reuses its first ten rows.
 func (s *Service) Overview(ctx context.Context, q Query, compare bool) (*OverviewResult, error) {
+	mode := CompareNone
+	if compare {
+		mode = ComparePrevious
+	}
+	return s.OverviewMode(ctx, q, mode)
+}
+
+// OverviewMode is Overview with the comparison window selected by mode. The
+// clock is captured once so KPI and trend windows cannot drift apart.
+func (s *Service) OverviewMode(ctx context.Context, q Query, mode CompareMode) (*OverviewResult, error) {
+	return s.overviewAt(ctx, q, mode, s.now())
+}
+
+func (s *Service) overviewAt(ctx context.Context, q Query, mode CompareMode, now time.Time) (*OverviewResult, error) {
 	q, err := q.normalized()
 	if err != nil {
+		return nil, err
+	}
+	if err := validateCompareMode(mode); err != nil {
 		return nil, err
 	}
 
@@ -84,18 +106,25 @@ func (s *Service) Overview(ctx context.Context, q Query, compare bool) (*Overvie
 	}
 
 	run(func() (func(), error) {
-		stats, err := s.Stats(ctx, q, compare)
+		stats, err := s.statsAt(ctx, q, mode, now)
 		if err != nil {
 			return nil, err
 		}
 		return func() { out.Stats = stats }, nil
 	})
 	run(func() (func(), error) {
-		pageviews, err := s.PageviewsWithCompare(ctx, q, compare)
+		pageviews, err := s.pageviewsCompareAt(ctx, q, mode, now)
 		if err != nil {
 			return nil, err
 		}
 		return func() { out.Pageviews = pageviews }, nil
+	})
+	run(func() (func(), error) {
+		series, err := s.kpiSeries(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		return func() { out.KpiSeries = series }, nil
 	})
 
 	for _, typ := range OverviewMetricTypes {

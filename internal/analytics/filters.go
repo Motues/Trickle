@@ -15,11 +15,38 @@ import (
 const attributedReferrerDomainSQL = `COALESCE(NULLIF(e.entry_referrer_domain, ''), e.referrer_domain)`
 const attributedReferrerPathSQL = `COALESCE(NULLIF(e.entry_referrer_path, ''), e.referrer_path)`
 
+// Ad click IDs use the same entry attribution rule: the visit's entry click ID
+// is attached to every pageview of the visit, falling back to the event's raw
+// value for historical rows that predate the entry_* backfill.
+const (
+	gclidAttrSQL   = `COALESCE(NULLIF(e.entry_gclid, ''), e.gclid)`
+	fbclidAttrSQL  = `COALESCE(NULLIF(e.entry_fbclid, ''), e.fbclid)`
+	msclkidAttrSQL = `COALESCE(NULLIF(e.entry_msclkid, ''), e.msclkid)`
+	ttclidAttrSQL  = `COALESCE(NULLIF(e.entry_ttclid, ''), e.ttclid)`
+	liFatIDAttrSQL = `COALESCE(NULLIF(e.entry_li_fat_id, ''), e.li_fat_id)`
+	twclidAttrSQL  = `COALESCE(NULLIF(e.entry_twclid, ''), e.twclid)`
+)
+
+// Entry/exit page predicates follow the visit's first/last pageview, matching
+// the entry/exit metric definitions. They are exposed under distinct filter
+// names so the legacy `entry`/`exit` filter rejection stays intact.
+const entryPageFilterSQL = `COALESCE((SELECT e2.url_path FROM event e2
+	WHERE e2.website_id = e.website_id AND e2.visit_id = e.visit_id
+	  AND e2.event_type NOT IN (2, 5)
+	ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1), '')`
+const exitPageFilterSQL = `COALESCE((SELECT e2.url_path FROM event e2
+	WHERE e2.website_id = e.website_id AND e2.visit_id = e.visit_id
+	  AND e2.event_type NOT IN (2, 5)
+	ORDER BY e2.created_at DESC, e2.id DESC LIMIT 1), '')`
+
 const channelSQL = `CASE
-	WHEN ` + attributedReferrerDomainSQL + ` = '' AND e.utm_source = '' AND e.utm_medium = '' THEN 'Direct'
+	WHEN e.ai_channel = 'AI search' THEN 'Organic Search'
 	WHEN lower(e.utm_medium) IN ('cpc','ppc','paid','paidsearch','paid-search','sem','paid_search') THEN 'Paid Search'
 	WHEN lower(e.utm_medium) IN ('display','banner','interstitial','cpm') THEN 'Display'
 	WHEN lower(e.utm_medium) IN ('paid-social','paidsocial','paid_social') THEN 'Paid Social'
+	WHEN e.ai_channel = 'Paid AI' THEN 'Paid Search'
+	WHEN e.ai_channel = 'AI assistant' THEN 'LLM'
+	WHEN ` + attributedReferrerDomainSQL + ` = '' AND e.utm_source = '' AND e.utm_medium = '' THEN 'Direct'
 	WHEN lower(e.utm_medium) = 'email' OR lower(e.utm_medium) = 'newsletter'
 		OR instr(lower(` + attributedReferrerDomainSQL + `), 'mail.') = 1
 		OR instr(lower(` + attributedReferrerDomainSQL + `), 'mailchimp') > 0
@@ -56,6 +83,10 @@ type field struct {
 
 var filterFields = map[string]field{
 	"path":         {expr: "e.url_path"},
+	"entry_page":   {expr: entryPageFilterSQL},
+	"exit_page":    {expr: exitPageFilterSQL},
+	"query":        {expr: "e.url_query"},
+	"title":        {expr: "e.page_title"},
 	"referrer":     {expr: attributedReferrerDomainSQL},
 	"channel":      {expr: channelSQL},
 	"country":      {expr: "s.country", session: true},
@@ -74,6 +105,16 @@ var filterFields = map[string]field{
 	"utm_campaign": {expr: "e.utm_campaign"},
 	"utm_content":  {expr: "e.utm_content"},
 	"utm_term":     {expr: "e.utm_term"},
+	"distinct_id":  {expr: "s.distinct_id", session: true},
+	"ai_provider":  {expr: "e.ai_provider"},
+	"ai_channel":   {expr: "e.ai_channel"},
+	"ai_detection": {expr: "e.ai_detection"},
+	"gclid":        {expr: gclidAttrSQL},
+	"fbclid":       {expr: fbclidAttrSQL},
+	"msclkid":      {expr: msclkidAttrSQL},
+	"ttclid":       {expr: ttclidAttrSQL},
+	"li_fat_id":    {expr: liFatIDAttrSQL},
+	"twclid":       {expr: twclidAttrSQL},
 }
 
 func (f Filter) validate() error {
@@ -81,7 +122,7 @@ func (f Filter) validate() error {
 		return err
 	}
 	switch f.Op {
-	case "eq", "neq", "contains":
+	case "eq", "neq", "contains", "not_contains":
 		if len(f.Value) > 500 {
 			return fmt.Errorf("%w: filter value is longer than 500 characters", ErrInvalid)
 		}
@@ -145,8 +186,16 @@ func likePattern(v string) string {
 }
 
 // clauses builds SQL predicates for the filters, returning whether any of them
-// need the session join.
-func filterClauses(filters []Filter) (clauses []string, args []any, needsSession bool, err error) {
+// need the session join. With match=any the individual predicates are wrapped
+// in one OR group so the surrounding site/time/search predicates keep AND.
+func filterClauses(filters []Filter, match string) (clauses []string, args []any, needsSession bool, err error) {
+	if match == "" {
+		match = FilterMatchAll
+	}
+	if match != FilterMatchAll && match != FilterMatchAny {
+		return nil, nil, false, fmt.Errorf("%w: match must be all or any", ErrInvalid)
+	}
+	var group []string
 	for _, f := range filters {
 		expr, session, fieldErr := filterFieldExpr(f.Field)
 		if fieldErr != nil {
@@ -157,13 +206,16 @@ func filterClauses(filters []Filter) (clauses []string, args []any, needsSession
 		}
 		switch f.Op {
 		case "eq":
-			clauses = append(clauses, expr+" = ?")
+			group = append(group, expr+" = ?")
 			args = append(args, displayValue(f.Value))
 		case "neq":
-			clauses = append(clauses, expr+" <> ?")
+			group = append(group, expr+" <> ?")
 			args = append(args, displayValue(f.Value))
 		case "contains":
-			clauses = append(clauses, expr+` LIKE ? ESCAPE '\'`)
+			group = append(group, expr+` LIKE ? ESCAPE '\'`)
+			args = append(args, likePattern(f.Value))
+		case "not_contains":
+			group = append(group, expr+` NOT LIKE ? ESCAPE '\'`)
 			args = append(args, likePattern(f.Value))
 		case "in":
 			values := splitInValues(f.Value)
@@ -172,11 +224,18 @@ func filterClauses(filters []Filter) (clauses []string, args []any, needsSession
 				placeholders[i] = "?"
 				args = append(args, displayValue(v))
 			}
-			clauses = append(clauses, expr+" IN ("+strings.Join(placeholders, ", ")+")")
+			group = append(group, expr+" IN ("+strings.Join(placeholders, ", ")+")")
 		default:
 			return nil, nil, false, fmt.Errorf("%w: unknown filter operator %q", ErrInvalid, f.Op)
 		}
 	}
+	if len(group) == 0 {
+		return nil, args, needsSession, nil
+	}
+	if match == FilterMatchAny {
+		return []string{"(" + strings.Join(group, " OR ") + ")"}, args, needsSession, nil
+	}
+	clauses = group
 	return clauses, args, needsSession, nil
 }
 
@@ -193,6 +252,13 @@ func filterFieldExpr(name string) (expr string, session bool, err error) {
 		}
 		return `COALESCE(CAST(json_extract(e.props, '` + path + `') AS TEXT), '')`, false, nil
 	}
+	if strings.HasPrefix(name, "sprop.") {
+		path, ok := sessionPropJSONPath(name)
+		if !ok {
+			return "", false, fmt.Errorf("%w: invalid session property filter %q (use sprop.<key> with letters, digits or underscore, up to 3 levels)", ErrInvalid, name)
+		}
+		return `COALESCE(CAST(json_extract(s.props, '` + path + `') AS TEXT), '')`, true, nil
+	}
 	if name == "entry" || name == "exit" {
 		return "", false, fmt.Errorf("%w: %q cannot be used as a filter", ErrInvalid, name)
 	}
@@ -203,14 +269,22 @@ func filterFieldExpr(name string) (expr string, session bool, err error) {
 // path. Only bounded alphanumeric/underscore segments are accepted so the path
 // can never escape the JSON string literal or reach nested data unexpectedly.
 func propJSONPath(field string) (string, bool) {
+	return jsonPropertyPath(field, "prop.")
+}
+
+func sessionPropJSONPath(field string) (string, bool) {
+	return jsonPropertyPath(field, "sprop.")
+}
+
+func jsonPropertyPath(field, prefix string) (string, bool) {
 	const (
 		maxSegments = 3
 		maxSegment  = 40
 	)
-	if !strings.HasPrefix(field, "prop.") {
+	if !strings.HasPrefix(field, prefix) {
 		return "", false
 	}
-	rest := strings.TrimPrefix(field, "prop.")
+	rest := strings.TrimPrefix(field, prefix)
 	if rest == "" || len(rest) > maxSegments*(maxSegment+1) {
 		return "", false
 	}
@@ -296,7 +370,7 @@ func (q Query) baseWhere() (*where, bool, error) {
 	w.add("e.created_at >= ?", q.Start)
 	w.add("e.created_at < ?", q.End)
 
-	clauses, args, needsSession, err := filterClauses(q.Filters)
+	clauses, args, needsSession, err := filterClauses(q.Filters, q.Match)
 	if err != nil {
 		return nil, false, err
 	}

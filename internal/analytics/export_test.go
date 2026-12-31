@@ -45,6 +45,12 @@ func TestExportNeutralizesFormulaCells(t *testing.T) {
 		EventName:      "=cmd",
 		Tag:            "@sum",
 		Props:          `{"x":"=1+1"}`,
+		Gclid:          "=cmd",
+		Fbclid:         "+1",
+		Msclkid:        "@SUM(A1)",
+		Ttclid:         "-2+2",
+		LiFatID:        "  =cmd",
+		Twclid:         "plain-id",
 	}}
 	if err := st.WriteBatch(ctx, sessions, events); err != nil {
 		t.Fatalf("WriteBatch: %v", err)
@@ -82,6 +88,15 @@ func TestExportNeutralizesFormulaCells(t *testing.T) {
 	// Normal paths must not be mangled.
 	if row[2] != "/=/cmd|calc" {
 		t.Errorf("url_path = %q, want it unchanged", row[2])
+	}
+	// The appended raw click ID columns are neutralised the same way.
+	for _, idx := range []int{20, 21, 22, 23, 24} {
+		if !strings.HasPrefix(row[idx], "'") {
+			t.Errorf("click id column %d = %q, want a leading apostrophe", idx, row[idx])
+		}
+	}
+	if row[25] != "plain-id" {
+		t.Errorf("twclid = %q, want plain-id", row[25])
 	}
 }
 

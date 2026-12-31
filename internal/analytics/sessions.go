@@ -217,6 +217,7 @@ func (s *Service) Session(ctx context.Context, websiteID, sessionID string) (*Se
 		        `+attributedReferrerPathSQL+` AS referrer_path,
 		        `+attributedReferrerDomainSQL+` AS referrer_domain,
 		        e.utm_source, e.utm_medium, e.utm_campaign, e.utm_content, e.utm_term,
+		        e.gclid, e.fbclid, e.msclkid, e.ttclid, e.li_fat_id, e.twclid,
 		        e.event_name, e.tag, e.props, e.lcp, e.inp, e.cls, e.fcp, e.ttfb
 		 FROM event e
 		 WHERE e.website_id = ? AND e.session_id = ?

@@ -61,6 +61,20 @@ func TestOverviewMatchesDedicatedEndpoints(t *testing.T) {
 			if !reflect.DeepEqual(got.Pageviews, wantSeries) {
 				t.Fatalf("pageviews = %+v, want %+v", got.Pageviews, wantSeries)
 			}
+			if len(got.KpiSeries) != len(wantSeries.Series) {
+				t.Fatalf("kpiSeries points = %d, want %d", len(got.KpiSeries), len(wantSeries.Series))
+			}
+			var seriesTotals Totals
+			for _, p := range got.KpiSeries {
+				seriesTotals.Pageviews += p.Pageviews
+				seriesTotals.Visits += p.Visits
+				seriesTotals.Bounces += p.Bounces
+				seriesTotals.TotalTime += p.TotalTime
+			}
+			if seriesTotals.Pageviews != got.Stats.Pageviews || seriesTotals.Visits != got.Stats.Visits ||
+				seriesTotals.Bounces != got.Stats.Bounces || seriesTotals.TotalTime != got.Stats.TotalTime {
+				t.Errorf("kpiSeries totals = %+v, stats = %+v", seriesTotals, got.Stats.Totals)
+			}
 
 			if len(got.Metrics) != len(OverviewMetricTypes) {
 				t.Fatalf("metrics keys = %d, want %d", len(got.Metrics), len(OverviewMetricTypes))
@@ -190,8 +204,8 @@ func TestOverviewCountryQueryIsNotDuplicated(t *testing.T) {
 	if totalBefore != 2+1+len(OverviewMetricTypes)+1 {
 		t.Fatalf("baseline queries = %d, expected 14", totalBefore)
 	}
-	if totalAfter != 1+1+len(OverviewMetricTypes) {
-		t.Errorf("overview queries = %d, want %d", totalAfter, 1+1+len(OverviewMetricTypes))
+	if totalAfter != 1+1+1+len(OverviewMetricTypes) {
+		t.Errorf("overview queries = %d, want %d", totalAfter, 1+1+1+len(OverviewMetricTypes))
 	}
 	if totalAfter >= totalBefore {
 		t.Errorf("overview queries = %d, want fewer than the old page's %d", totalAfter, totalBefore)

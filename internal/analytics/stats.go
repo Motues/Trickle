@@ -3,21 +3,40 @@ package analytics
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // Stats is the overview response.
 type Stats struct {
 	Totals
-	// Comparison is null unless the caller asked for compare=prev.
-	Comparison *Totals   `json:"comparison"`
-	Range      RangeInfo `json:"range"`
+	// Comparison is null unless the caller asked for compare=prev|yoy.
+	Comparison      *Totals    `json:"comparison"`
+	ComparisonRange *RangeInfo `json:"comparisonRange,omitempty"`
+	Range           RangeInfo  `json:"range"`
 }
 
 // Stats computes the five headline metrics for the range, optionally alongside
 // the immediately preceding period of equal length.
 func (s *Service) Stats(ctx context.Context, q Query, compare bool) (*Stats, error) {
+	mode := CompareNone
+	if compare {
+		mode = ComparePrevious
+	}
+	return s.StatsMode(ctx, q, mode)
+}
+
+// StatsMode computes the headline metrics and the comparison window selected
+// by mode.
+func (s *Service) StatsMode(ctx context.Context, q Query, mode CompareMode) (*Stats, error) {
+	return s.statsAt(ctx, q, mode, s.now())
+}
+
+func (s *Service) statsAt(ctx context.Context, q Query, mode CompareMode, now time.Time) (*Stats, error) {
 	q, err := q.normalized()
 	if err != nil {
+		return nil, err
+	}
+	if err := validateCompareMode(mode); err != nil {
 		return nil, err
 	}
 
@@ -27,16 +46,21 @@ func (s *Service) Stats(ctx context.Context, q Query, compare bool) (*Stats, err
 	}
 
 	out := &Stats{Totals: current, Range: q.RangeInfo()}
-	if compare {
-		duration := q.End - q.Start
+	if mode != CompareNone {
+		start, end, err := comparisonWindow(q, mode, now)
+		if err != nil {
+			return nil, err
+		}
 		previous := q
-		previous.Start = q.Start - duration
-		previous.End = q.End - duration
+		previous.Start = start
+		previous.End = end
 		prev, err := s.totals(ctx, previous)
 		if err != nil {
 			return nil, err
 		}
 		out.Comparison = &prev
+		info := previous.RangeInfo()
+		out.ComparisonRange = &info
 	}
 	return out, nil
 }

@@ -87,6 +87,18 @@ func metricSpec(typ string) (metricDef, error) {
 		return metricDef{expr: `COALESCE(NULLIF(e.utm_content, ''), '(not set)')`}, nil
 	case "utm_term":
 		return metricDef{expr: `COALESCE(NULLIF(e.utm_term, ''), '(not set)')`}, nil
+	case "gclid":
+		return metricDef{expr: `COALESCE(NULLIF(` + gclidAttrSQL + `, ''), '(not set)')`}, nil
+	case "fbclid":
+		return metricDef{expr: `COALESCE(NULLIF(` + fbclidAttrSQL + `, ''), '(not set)')`}, nil
+	case "msclkid":
+		return metricDef{expr: `COALESCE(NULLIF(` + msclkidAttrSQL + `, ''), '(not set)')`}, nil
+	case "ttclid":
+		return metricDef{expr: `COALESCE(NULLIF(` + ttclidAttrSQL + `, ''), '(not set)')`}, nil
+	case "li_fat_id":
+		return metricDef{expr: `COALESCE(NULLIF(` + liFatIDAttrSQL + `, ''), '(not set)')`}, nil
+	case "twclid":
+		return metricDef{expr: `COALESCE(NULLIF(` + twclidAttrSQL + `, ''), '(not set)')`}, nil
 	default:
 		return metricDef{}, fmt.Errorf("%w: unknown metric type %q", ErrInvalid, typ)
 	}

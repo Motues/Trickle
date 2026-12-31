@@ -109,6 +109,7 @@ func (s *Service) Events(ctx context.Context, q Query, eq EventsQuery) (*EventsP
 			` + attributedReferrerPathSQL + ` AS referrer_path,
 			` + attributedReferrerDomainSQL + ` AS referrer_domain,
 			e.utm_source, e.utm_medium, e.utm_campaign, e.utm_content, e.utm_term,
+			e.gclid, e.fbclid, e.msclkid, e.ttclid, e.li_fat_id, e.twclid,
 			e.event_name, e.tag, e.props, e.lcp, e.inp, e.cls, e.fcp, e.ttfb
 		FROM event e` + join + `
 		WHERE ` + w.sql() + `
@@ -163,6 +164,7 @@ func scanEvent(rows *sql.Rows) (store.Event, error) {
 		&e.URLPath, &e.URLQuery, &e.PageTitle, &e.Hostname,
 		&e.ReferrerPath, &e.ReferrerDomain,
 		&e.UTMSource, &e.UTMMedium, &e.UTMCampaign, &e.UTMContent, &e.UTMTerm,
+		&e.Gclid, &e.Fbclid, &e.Msclkid, &e.Ttclid, &e.LiFatID, &e.Twclid,
 		&e.EventName, &e.Tag, &e.Props,
 		&lcp, &inp, &cls, &fcp, &ttfb,
 	)

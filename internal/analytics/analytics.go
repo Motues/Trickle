@@ -71,7 +71,17 @@ type Query struct {
 	// columns depend on the endpoint.
 	Filters []Filter
 	Search  string
+	// Match combines the filter conditions with AND (all) or OR (any). Site,
+	// time, search and every other condition still combine with AND. Empty
+	// defaults to all for compatibility with existing callers.
+	Match string
 }
+
+// Filter match modes.
+const (
+	FilterMatchAll = "all"
+	FilterMatchAny = "any"
+)
 
 // RangeInfo is echoed in responses so the frontend can label charts.
 type RangeInfo struct {
@@ -120,6 +130,14 @@ func (q Query) normalized() (Query, error) {
 	}
 	if len(q.Filters) > 10 {
 		return q, fmt.Errorf("%w: too many filters (max 10)", ErrInvalid)
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Match)) {
+	case "", FilterMatchAll:
+		q.Match = FilterMatchAll
+	case FilterMatchAny:
+		q.Match = FilterMatchAny
+	default:
+		return q, fmt.Errorf("%w: match must be all or any", ErrInvalid)
 	}
 	for i := range q.Filters {
 		if err := q.Filters[i].validate(); err != nil {
