@@ -54,6 +54,15 @@ If your change touches the tracker, rebuild it and commit the generated script:
 make tracker
 ```
 
+The read-only HTTP contract lives in `docs/openapi.yaml` and its Go client in `client/`. Regenerate the committed client and verify the contract after changing it:
+
+```bash
+make openapi-client
+make openapi-check
+```
+
+`make openapi-check` also compares the documented paths with the `readRoutes` registered in `internal/httpapi/server.go`.
+
 If it touches the Dockerfile or Compose file, build the image and check the health endpoint. The image embeds `web/dist` instead of building the dashboard itself, so build the dashboard first (`make docker` does both):
 
 ```bash

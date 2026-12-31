@@ -1,0 +1,1723 @@
+openapi: 3.1.0
+info:
+  title: Trickle read-only API
+  version: 0.1.0
+  description: >-
+    Read-only HTTP contract for Trickle analytics. It covers the endpoints that
+    accept a dashboard session cookie or a read-only API token
+    (Authorization: Bearer trickle_ro_...), plus the token-authenticated badge
+    endpoint. Management writes, authentication flows, token management, share
+    management, session deletion, MCP and collection endpoints are intentionally
+    out of scope. JSON errors always use
+    {"error":{"code":"...","message":"..."},"requestId":"..."} and every
+    read-only route also supports HEAD. Request timestamps and response ranges
+    are Unix milliseconds; event createdAt values are Unix seconds.
+servers:
+  - url: http://localhost:3000
+    description: Local Trickle instance (replace with your deployment URL)
+tags:
+  - name: Websites
+  - name: Analytics
+  - name: Events
+  - name: Sessions
+  - name: Visitors
+  - name: Realtime
+  - name: Properties
+  - name: Export
+  - name: Annotations
+  - name: Errors
+  - name: Badge
+x-trickle-read-only: true
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+paths:
+  /api/websites:
+    get:
+      operationId: listWebsites
+      summary: List websites
+      description: >-
+        Lists live websites with today's pageviews and visitors. A
+        website-scoped read-only token only sees its own website.
+      tags: [Websites]
+      x-trickle-read-only: true
+      responses:
+        '200':
+          description: Websites with today's counters.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WebsiteListResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getWebsite
+      summary: Get one website
+      description: Returns one live website. A scoped token receives 404 for any other website ID.
+      tags: [Websites]
+      x-trickle-read-only: true
+      responses:
+        '200':
+          description: The website.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Website'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/ai:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getAITraffic
+      summary: Get the AI traffic report
+      description: >-
+        Returns AI visitors, AI visits, share of visits, bounce rate, average
+        visit duration and breakdowns by provider, entry page, AI channel and
+        detection method. Responses are cached for 30 seconds.
+      tags: [Analytics]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: limit
+          in: query
+          description: Rows per breakdown (default 10, max 100; out-of-range values are clamped).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The AI traffic report.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AITrafficResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/annotations:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: listAnnotations
+      summary: List timeline annotations
+      description: >-
+        Lists annotations for the website. When both startAt and endAt are
+        omitted every annotation is returned; otherwise the same last-24-hours
+        defaults as the analytics endpoints apply.
+      tags: [Annotations]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+      responses:
+        '200':
+          description: The annotations ordered by time.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnnotationListResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/errors:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: listErrors
+      summary: List browser error groups
+      description: >-
+        Browser error overview. When error monitoring is disabled the response
+        is an empty ErrorsResponse (empty groups, series and dimensions).
+      tags: [Errors]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: fingerprint
+          in: query
+          description: Restrict to one error fingerprint.
+          schema: {type: string}
+        - name: release
+          in: query
+          description: Restrict to one release value.
+          schema: {type: string}
+        - name: page
+          in: query
+          description: Restrict to one page value.
+          schema: {type: string}
+        - name: browser
+          in: query
+          description: Restrict to one browser value.
+          schema: {type: string}
+        - name: environment
+          in: query
+          description: Restrict to one environment value.
+          schema: {type: string}
+        - name: status
+          in: query
+          description: Restrict to one triage status.
+          schema: {$ref: '#/components/schemas/ErrorStatus'}
+        - name: limit
+          in: query
+          description: Maximum number of groups (default 20).
+          schema: {type: integer, format: int64}
+        - name: offset
+          in: query
+          description: Group offset (default 0).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The error overview.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/errors/{fingerprint}:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+      - $ref: '#/components/parameters/Fingerprint'
+    get:
+      operationId: getErrorDetail
+      summary: Get one browser error group
+      description: >-
+        Returns the error group, its filtered trend and occurrences. Returns 404
+        when error monitoring is disabled or the fingerprint has no stored
+        occurrences.
+      tags: [Errors]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+      responses:
+        '200':
+          description: The error group detail.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorDetailResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/events:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: listEvents
+      summary: List events
+      description: >-
+        Paginated event log, newest first. Pass the response's nextCursor as
+        cursor to fetch the next page; cursor takes precedence over page.
+      tags: [Events]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: page
+          in: query
+          description: 1-based page number (default 1, legacy offset mode).
+          schema: {type: integer, format: int64}
+        - name: pageSize
+          in: query
+          description: Rows per page (default 50, max 200).
+          schema: {type: integer, format: int64}
+        - name: cursor
+          in: query
+          description: Opaque keyset cursor from a previous response.
+          schema: {type: string}
+        - name: event
+          in: query
+          description: Exact custom event name.
+          schema: {type: string}
+        - name: type
+          in: query
+          description: Event type filter (default all).
+          schema: {$ref: '#/components/schemas/EventTypeFilter'}
+      responses:
+        '200':
+          description: One page of events.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EventsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/export:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: exportEvents
+      summary: Export event rows as CSV
+      description: >-
+        Streams event rows as UTF-8 CSV with a leading BOM, no row limit and a
+        30-minute write budget. Headers and rows are only written after every
+        query parameter has been validated, so an invalid request is a JSON 4xx
+        rather than a truncated CSV. A mid-stream failure aborts the connection.
+      tags: [Export]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: type
+          in: query
+          description: Event type filter (default all).
+          schema: {$ref: '#/components/schemas/ExportType'}
+        - name: event
+          in: query
+          description: Exact custom event name.
+          schema: {type: string}
+      responses:
+        '200':
+          description: >-
+            CSV stream. The first bytes are the UTF-8 BOM (EF BB BF), followed
+            by the header row and event rows. Columns: created_at, date,
+            url_path, url_query, page_title, referrer_domain, country, region,
+            city, browser, os, device, screen, language, event_type, event_name,
+            tag, session_id, visit_id, props, gclid, fbclid, msclkid, ttclid,
+            li_fat_id, twclid.
+          headers:
+            Content-Type:
+              description: 'text/csv; charset=utf-8'
+              schema: {type: string}
+            Content-Disposition:
+              description: 'attachment; filename="trickle-<first 8 characters of websiteID>.csv"'
+              schema: {type: string}
+            Cache-Control:
+              description: 'no-store'
+              schema: {type: string}
+            X-Content-Type-Options:
+              description: 'nosniff'
+              schema: {type: string}
+          content:
+            text/csv:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      x-trickle-csv-columns:
+        - created_at
+        - date
+        - url_path
+        - url_query
+        - page_title
+        - referrer_domain
+        - country
+        - region
+        - city
+        - browser
+        - os
+        - device
+        - screen
+        - language
+        - event_type
+        - event_name
+        - tag
+        - session_id
+        - visit_id
+        - props
+        - gclid
+        - fbclid
+        - msclkid
+        - ttclid
+        - li_fat_id
+        - twclid
+  /api/websites/{websiteID}/export/aggregate:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: exportAggregate
+      summary: Export an aggregated report as CSV
+      description: >-
+        Streams an aggregate CSV export for the current filters. report=overview
+        exports KPI rows plus the ten dimension Top-10 lists (compare=prev|yoy
+        adds previous values and percentage change); report=metrics exports every
+        row of one metric dimension (type is required, limit/offset are ignored).
+        CSV columns: report=overview has section, key, value, count, visitors,
+        previous, change, unit; report=metrics has dimension, value, count,
+        visitors. The response starts with a UTF-8 BOM. All validation happens
+        before any CSV header is written, so errors are JSON.
+      tags: [Export]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: report
+          in: query
+          required: true
+          description: Aggregate report to export.
+          schema: {$ref: '#/components/schemas/AggregateReport'}
+        - name: type
+          in: query
+          description: Required when report=metrics; one of the MetricType values. Ignored for report=overview.
+          schema: {$ref: '#/components/schemas/MetricType'}
+        - name: compare
+          in: query
+          description: Comparison window for report=overview. Ignored for report=metrics.
+          schema: {$ref: '#/components/schemas/CompareMode'}
+      responses:
+        '200':
+          description: >-
+            CSV stream with a leading UTF-8 BOM. Content-Type is text/csv;
+            charset=utf-8; Content-Disposition is attachment; filename=
+            "trickle-<first 8 characters of websiteID>-<report>.csv"; Cache-Control is no-store.
+          headers:
+            Content-Type:
+              description: 'text/csv; charset=utf-8'
+              schema: {type: string}
+            Content-Disposition:
+              description: 'attachment; filename="trickle-<first 8 characters of websiteID>-<report>.csv"'
+              schema: {type: string}
+            Cache-Control:
+              description: 'no-store'
+              schema: {type: string}
+            X-Content-Type-Options:
+              description: 'nosniff'
+              schema: {type: string}
+          content:
+            text/csv:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      x-trickle-csv-columns:
+        overview: [section, key, value, count, visitors, previous, change, unit]
+        metrics: [dimension, value, count, visitors]
+  /api/websites/{websiteID}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getMetrics
+      summary: Get a dimension breakdown
+      description: >-
+        Returns the top values of one dimension ordered by count. Fixed
+        dimension types include the six advertising click IDs (gclid, fbclid,
+        msclkid, ttclid, li_fat_id, twclid) alongside the traffic, client,
+        geography and UTM dimensions; prop.<key> ranks a custom event property.
+        Responses are cached for 30 seconds.
+      tags: [Analytics]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: type
+          in: query
+          required: true
+          x-go-name: metricType
+          description: Dimension to rank; a fixed MetricType value or prop.<key> (dot path up to 3 levels).
+          schema: {$ref: '#/components/schemas/MetricType'}
+        - name: limit
+          in: query
+          description: Maximum rows (default 20, max 100).
+          schema: {type: integer, format: int64}
+        - name: offset
+          in: query
+          description: Row offset (default 0).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The dimension values.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MetricsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/overview:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getOverview
+      summary: Get the dashboard overview
+      description: >-
+        The dashboard overview in one response: stats (with comparison when
+        compare is set), the pageviews series, ten top-10 dimension breakdowns
+        and the full country list (up to 100 rows) for the map. Responses are
+        cached for 30 seconds.
+      tags: [Analytics]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Compare'
+      responses:
+        '200':
+          description: The combined overview payload.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OverviewResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/pageviews:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getPageviews
+      summary: Get the pageviews time series
+      description: >-
+        Returns continuous, zero-filled buckets for the range. t is the bucket
+        start in Unix milliseconds. compare adds the comparison window as a
+        nested PageviewsResponse in comparison.
+      tags: [Analytics]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Compare'
+      responses:
+        '200':
+          description: The pageviews series.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PageviewsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/properties:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: listEventProperties
+      summary: List custom event property keys
+      description: >-
+        Returns the property keys and top values for one custom event. event is
+        required; limit bounds the number of keys (default 20, max 50) and each
+        key includes at most 10 values.
+      tags: [Properties]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: event
+          in: query
+          required: true
+          description: Custom event name.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: Maximum number of property keys (default 20, max 50).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Property keys with top values.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EventPropertiesResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/properties/analysis:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getPropertyAnalysis
+      summary: Analyze one event property key
+      description: >-
+        Detailed analysis of one property key of one custom event: occurrence
+        count, distinct visitors, type, top 100 values plus an Other aggregate,
+        numeric summary and zero-filled trend. event and key are required; the
+        key is matched verbatim (not trimmed). Responses are cached for 30
+        seconds.
+      tags: [Properties]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: event
+          in: query
+          required: true
+          description: Custom event name (trimmed, at most 200 bytes).
+          schema: {type: string}
+        - name: key
+          in: query
+          required: true
+          description: Property key, matched verbatim (at most 255 bytes).
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: Top-value count (default and max 100; non-positive uses the default).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The property analysis.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PropertyAnalysisResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/realtime:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getRealtime
+      summary: Get the realtime snapshot
+      description: >-
+        Counts cover the last minutes value (default 5, range 1-60). series
+        always contains the last 30 one-minute buckets, zero-filled; pages,
+        referrers and countries each return the top 5.
+      tags: [Realtime]
+      x-trickle-read-only: true
+      parameters:
+        - name: minutes
+          in: query
+          description: Lookback window in minutes (1-60, default 5).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The realtime snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RealtimeResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/realtime/stream:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: streamRealtime
+      summary: Stream realtime snapshots over SSE
+      description: >-
+        Server-Sent Events stream with the same authentication and minutes
+        parameter as GET /realtime. It sends retry: 3000 followed by an event:
+        realtime frame whose data is the RealtimeResponse JSON immediately and
+        then every 5 seconds. Response headers include Content-Type:
+        text/event-stream; charset=utf-8, Cache-Control: no-cache and
+        X-Accel-Buffering: no. Bad parameters are still a JSON 4xx before the
+        stream starts.
+      tags: [Realtime]
+      x-trickle-read-only: true
+      parameters:
+        - name: minutes
+          in: query
+          description: Lookback window in minutes (1-60, default 5).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: >-
+            SSE stream. Frames use event: realtime and data: <RealtimeResponse
+            JSON>, separated by blank lines; the first frame is preceded by
+            retry: 3000.
+          headers:
+            Content-Type:
+              description: 'text/event-stream; charset=utf-8'
+              schema: {type: string}
+            Cache-Control:
+              description: 'no-cache'
+              schema: {type: string}
+            X-Accel-Buffering:
+              description: 'no'
+              schema: {type: string}
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+      x-trickle-sse-event: realtime
+  /api/websites/{websiteID}/sessions:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: listSessions
+      summary: List sessions
+      description: >-
+        Lists visitors that produced events in the range, most recent activity
+        first. cursor follows the session list order (lastAt, session id) and
+        takes precedence over page.
+      tags: [Sessions]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: page
+          in: query
+          description: 1-based page number (default 1).
+          schema: {type: integer, format: int64}
+        - name: pageSize
+          in: query
+          description: Rows per page (default 20, max 100).
+          schema: {type: integer, format: int64}
+        - name: cursor
+          in: query
+          description: Opaque keyset cursor from a previous response.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of sessions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/sessions/{sessionID}:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: getSession
+      summary: Get one session
+      description: >-
+        Returns the session, its visits and its events ordered by time ascending
+        (at most 1000). A session that does not belong to the website returns
+        404.
+      tags: [Sessions]
+      x-trickle-read-only: true
+      responses:
+        '200':
+          description: The session detail.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/stats:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getStats
+      summary: Get headline stats
+      description: >-
+        Returns pageviews, visitors, visits, bounces and totaltime (seconds)
+        for the range. With compare, comparison holds the comparison window
+        totals and comparisonRange describes that window. Responses are cached
+        for 30 seconds.
+      tags: [Analytics]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Compare'
+      responses:
+        '200':
+          description: The headline stats.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StatsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/vitals:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getVitals
+      summary: Get Core Web Vitals aggregates
+      description: >-
+        Aggregates over performance events in the range. limit bounds the pages
+        returned (default 10, max 50) and minSamples the minimum samples for a
+        page to be listed (default 5, max 1000).
+      tags: [Analytics]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: limit
+          in: query
+          description: Number of pages returned (default 10, max 50).
+          schema: {type: integer, format: int64}
+        - name: minSamples
+          in: query
+          description: Minimum performance samples for a page to be listed (default 5, max 1000).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The Core Web Vitals aggregates.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VitalsResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/websites/{websiteID}/visitors:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getVisitorProfile
+      summary: Get one visitor profile
+      description: >-
+        Read-only cross-session profile aggregated by one website-scoped
+        distinctId (required). Sessions and the merged timeline are paginated
+        independently.
+      tags: [Visitors]
+      x-trickle-read-only: true
+      parameters:
+        - $ref: '#/components/parameters/StartAt'
+        - $ref: '#/components/parameters/EndAt'
+        - $ref: '#/components/parameters/Unit'
+        - $ref: '#/components/parameters/Filter'
+        - $ref: '#/components/parameters/Match'
+        - $ref: '#/components/parameters/Search'
+        - name: distinctId
+          in: query
+          required: true
+          x-go-name: distinctID
+          description: Website-scoped distinct ID (trimmed, at most 200 bytes).
+          schema: {type: string}
+        - name: page
+          in: query
+          description: Linked-session page (default 1).
+          schema: {type: integer, format: int64}
+        - name: pageSize
+          in: query
+          description: Linked-session page size (default 20, max 100).
+          schema: {type: integer, format: int64}
+        - name: timelinePage
+          in: query
+          description: Timeline page (default 1).
+          schema: {type: integer, format: int64}
+        - name: timelinePageSize
+          in: query
+          description: Timeline page size (default 20, max 100).
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The visitor profile.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VisitorProfile'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /badge/{websiteID}.svg:
+    parameters:
+      - $ref: '#/components/parameters/WebsiteID'
+    get:
+      operationId: getBadge
+      summary: Get a website status badge SVG
+      description: >-
+        Returns an SVG status badge. No dashboard session is accepted; a
+        read-only token that allows the website is required, either as
+        Authorization: Bearer or (for README embeds) as the token query
+        parameter. The Authorization header wins when both are present.
+      tags: [Badge]
+      x-trickle-read-only: true
+      security:
+        - bearerAuth: []
+        - badgeToken: []
+      parameters:
+        - name: metric
+          in: query
+          description: Metric shown on the badge (default pageviews).
+          schema: {$ref: '#/components/schemas/BadgeMetric'}
+        - name: period
+          in: query
+          description: Time window (default today).
+          schema: {$ref: '#/components/schemas/BadgePeriod'}
+        - name: label
+          in: query
+          description: Optional custom label (up to 64 characters).
+          schema: {type: string, maxLength: 64}
+        - name: token
+          in: query
+          description: Read-only API token for README embeds; Authorization header wins when both are present.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The SVG badge. Cache-Control is public, max-age=60 and Vary is Authorization.
+          headers:
+            Content-Type:
+              description: 'image/svg+xml; charset=utf-8'
+              schema: {type: string}
+            Cache-Control:
+              description: 'public, max-age=60'
+              schema: {type: string}
+            Vary:
+              description: 'Authorization'
+              schema: {type: string}
+            X-Content-Type-Options:
+              description: 'nosniff'
+              schema: {type: string}
+          content:
+            image/svg+xml:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '500': {$ref: '#/components/responses/InternalError'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: trickle_ro_<token>
+      description: >-
+        Read-only API token created in the dashboard under API tokens. Tokens
+        look like trickle_ro_<43 base64url chars>, are scoped to one website or
+        all websites, and only authorize GET/HEAD on the read-only routes.
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: trickle_session
+      description: >-
+        Dashboard session cookie (HttpOnly, SameSite=Lax). Read-only routes
+        accept a valid administrator session in place of a token; response
+        bodies are identical.
+    badgeToken:
+      type: apiKey
+      in: query
+      name: token
+      description: >-
+        Read-only API token supplied as the token query parameter for README
+        badge embeds. The Authorization header wins when both are present.
+  parameters:
+    WebsiteID:
+      name: websiteID
+      in: path
+      required: true
+      description: Website ID.
+      schema: {type: string}
+    SessionID:
+      name: sessionID
+      in: path
+      required: true
+      description: Session ID.
+      schema: {type: string}
+    Fingerprint:
+      name: fingerprint
+      in: path
+      required: true
+      description: Error fingerprint.
+      schema: {type: string}
+    StartAt:
+      name: startAt
+      in: query
+      required: false
+      description: >-
+        Range start in Unix milliseconds (values below 1e12 are treated as
+        seconds). Defaults to endAt minus 24 hours.
+      schema: {type: integer, format: int64}
+    EndAt:
+      name: endAt
+      in: query
+      required: false
+      description: Range end in Unix milliseconds (exclusive). Defaults to now.
+      schema: {type: integer, format: int64}
+    Unit:
+      name: unit
+      in: query
+      required: false
+      description: Bucket size for time series. Chosen from the range when omitted.
+      schema: {$ref: '#/components/schemas/Unit'}
+    Filter:
+      name: filter
+      in: query
+      required: false
+      description: >-
+        Repeatable filter expression field:op:value (up to 10). Allowed fields
+        are enumerated by FilterField and include the six click IDs; operators
+        are enumerated by FilterOp. Use match to combine conditions.
+      style: form
+      explode: true
+      schema:
+        type: array
+        maxItems: 10
+        items: {type: string}
+    Match:
+      name: match
+      in: query
+      required: false
+      description: >-
+        How filter conditions combine (default all). Time, website, search and
+        other constraints always combine with AND.
+      schema: {$ref: '#/components/schemas/FilterMatch'}
+    Search:
+      name: search
+      in: query
+      required: false
+      description: Free-text search; the matched columns are described per endpoint.
+      schema: {type: string}
+    Compare:
+      name: compare
+      in: query
+      required: false
+      description: >-
+        Comparison window: prev (previous period) or yoy (same period last
+        year). Omit to disable comparison.
+      schema: {$ref: '#/components/schemas/CompareMode'}
+  responses:
+    BadRequest:
+      description: Invalid query parameter or request.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    Unauthorized:
+      description: Missing, malformed, unknown, revoked or expired credentials.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    Forbidden:
+      description: >-
+        Authenticated but not allowed. With a dashboard session, error code
+        password_change_required means the account must change its password
+        first; the badge endpoint returns 403 when the token is scoped to a
+        different website.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    NotFound:
+      description: >-
+        Website, session, error fingerprint or other resource not found. A
+        website-scoped token receives 404 for out-of-scope websites so it
+        cannot probe which websites exist.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    TooManyRequests:
+      description: Badge per-IP rate limit exceeded; Retry-After holds the wait in seconds.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+  schemas:
+    AIBreakdown:
+      type: object
+      required: [value, visits, visitors, share]
+      properties:
+        value: {type: string}
+        visits: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+        share: {type: number, description: Share of all AI visits (0..1).}
+    AISeriesPoint:
+      type: object
+      required: [t, visits, allVisits]
+      properties:
+        t: {type: integer, format: int64, description: Bucket start in Unix milliseconds.}
+        visits: {type: integer, format: int64, description: AI visits in the bucket.}
+        allVisits: {type: integer, format: int64, description: All visits in the bucket.}
+    AITotals:
+      type: object
+      required: [aiVisitors, aiVisits, allVisits, aiBounces, aiTotalTime, shareOfVisits, bounceRate, avgDuration]
+      properties:
+        aiVisitors: {type: integer, format: int64}
+        aiVisits: {type: integer, format: int64}
+        allVisits: {type: integer, format: int64}
+        aiBounces: {type: integer, format: int64}
+        aiTotalTime: {type: integer, format: int64, description: Sum of first-to-last event time inside AI visits in seconds.}
+        shareOfVisits: {type: number, description: AI visits / all visits (0..1).}
+        bounceRate: {type: number, description: AI bounces / AI visits (0..1).}
+        avgDuration: {type: number, description: Average seconds per AI visit.}
+    AITrafficResponse:
+      type: object
+      required: [range, totals, series, providers, entryPages, channels, detections]
+      properties:
+        range: {$ref: '#/components/schemas/RangeInfo'}
+        totals: {$ref: '#/components/schemas/AITotals'}
+        series:
+          type: array
+          items: {$ref: '#/components/schemas/AISeriesPoint'}
+        providers:
+          type: array
+          items: {$ref: '#/components/schemas/AIBreakdown'}
+        entryPages:
+          type: array
+          items: {$ref: '#/components/schemas/AIBreakdown'}
+        channels:
+          type: array
+          items: {$ref: '#/components/schemas/AIBreakdown'}
+        detections:
+          type: array
+          items: {$ref: '#/components/schemas/AIBreakdown'}
+    AggregateReport:
+      type: string
+      description: Aggregate report to export.
+      enum: [overview, metrics]
+    AnnotationCategory:
+      type: string
+      description: Annotation category.
+      enum: [deployment, release, marketing, other]
+    Annotation:
+      type: object
+      required: [id, websiteId, title, description, category, at, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        websiteId: {type: string}
+        title: {type: string}
+        description: {type: string}
+        category: {$ref: '#/components/schemas/AnnotationCategory'}
+        at: {type: integer, format: int64, description: Annotation time in Unix milliseconds.}
+        createdAt: {type: integer, format: int64, description: Unix milliseconds.}
+        updatedAt: {type: integer, format: int64, description: Unix milliseconds.}
+    AnnotationListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/Annotation'}
+    BadgeMetric:
+      type: string
+      description: Metric shown on the badge.
+      enum: [pageviews, visitors]
+    BadgePeriod:
+      type: string
+      description: Badge time window.
+      enum: [today, 24h, 7d, 30d]
+    CompareMode:
+      type: string
+      description: Comparison window selector.
+      enum: [prev, yoy]
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string, description: Machine-readable error code; usually the HTTP status as a string.}
+        message: {type: string}
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: {$ref: '#/components/schemas/ErrorBody'}
+        requestId: {type: string, description: Mirrors the X-Request-ID response header.}
+    ErrorDimension:
+      type: object
+      required: [value, count, sessions]
+      properties:
+        value: {type: string}
+        count: {type: integer, format: int64}
+        sessions: {type: integer, format: int64}
+    ErrorTrendPoint:
+      type: object
+      required: [t, count]
+      properties:
+        t: {type: integer, format: int64, description: Bucket start in Unix milliseconds.}
+        count: {type: integer, format: int64}
+    ErrorStatus:
+      type: string
+      description: Error triage status.
+      enum: [unresolved, resolved, ignored]
+    ErrorGroup:
+      type: object
+      required: [fingerprint, name, message, status, release, page, count, sessions, firstSeen, lastSeen]
+      properties:
+        fingerprint: {type: string}
+        name: {type: string}
+        message: {type: string}
+        status: {$ref: '#/components/schemas/ErrorStatus'}
+        release: {type: string}
+        page: {type: string}
+        count: {type: integer, format: int64}
+        sessions: {type: integer, format: int64}
+        firstSeen: {type: integer, format: int64, description: Unix milliseconds.}
+        lastSeen: {type: integer, format: int64, description: Unix milliseconds.}
+    ErrorOccurrence:
+      type: object
+      required: [id, sessionId, createdAt, page, release, environment, browser, os, device, country, message, stack, handled, tags]
+      properties:
+        id: {type: integer, format: int64}
+        sessionId: {type: string}
+        createdAt: {type: integer, format: int64, description: Unix milliseconds.}
+        page: {type: string}
+        release: {type: string}
+        environment: {type: string}
+        browser: {type: string}
+        os: {type: string}
+        device: {type: string}
+        country: {type: string}
+        message: {type: string}
+        stack: {type: string}
+        handled: {type: boolean}
+        tags: {type: string}
+    ErrorsResponse:
+      type: object
+      required: [range, total, sessions, groups, series, releases, pages, browsers, environments]
+      properties:
+        range: {$ref: '#/components/schemas/RangeInfo'}
+        total: {type: integer, format: int64}
+        sessions: {type: integer, format: int64}
+        groups:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorGroup'}
+        series:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorTrendPoint'}
+        releases:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorDimension'}
+        pages:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorDimension'}
+        browsers:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorDimension'}
+        environments:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorDimension'}
+    ErrorDetailResponse:
+      type: object
+      required: [range, group, series, occurrences]
+      properties:
+        range: {$ref: '#/components/schemas/RangeInfo'}
+        group: {$ref: '#/components/schemas/ErrorGroup'}
+        series:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorTrendPoint'}
+        occurrences:
+          type: array
+          items: {$ref: '#/components/schemas/ErrorOccurrence'}
+    EventRecord:
+      type: object
+      description: >-
+        One event row. createdAt is Unix seconds; lcp, inp, cls, fcp and ttfb are
+        nullable numbers; the six click ID fields are derived from the original
+        URL and are empty strings when absent.
+      required: [id, websiteId, sessionId, visitId, createdAt, eventType, urlPath, urlQuery, pageTitle, hostname, referrerPath, referrerDomain, utmSource, utmMedium, utmCampaign, utmContent, utmTerm, eventName, tag, props, lcp, inp, cls, fcp, ttfb, gclid, fbclid, msclkid, ttclid, li_fat_id, twclid]
+      properties:
+        id: {type: integer, format: int64}
+        websiteId: {type: string}
+        sessionId: {type: string}
+        visitId: {type: string}
+        createdAt: {type: integer, format: int64, description: Unix seconds.}
+        eventType: {type: integer, description: '1 pageview, 2 custom event, 5 performance.'}
+        urlPath: {type: string}
+        urlQuery: {type: string}
+        pageTitle: {type: string}
+        hostname: {type: string}
+        referrerPath: {type: string}
+        referrerDomain: {type: string}
+        utmSource: {type: string}
+        utmMedium: {type: string}
+        utmCampaign: {type: string}
+        utmContent: {type: string}
+        utmTerm: {type: string}
+        eventName: {type: string}
+        tag: {type: string}
+        props: {type: string, description: JSON object serialized as a string.}
+        lcp: {type: [number, 'null']}
+        inp: {type: [number, 'null']}
+        cls: {type: [number, 'null']}
+        fcp: {type: [number, 'null']}
+        ttfb: {type: [number, 'null']}
+        gclid: {type: string, description: Google Ads click ID; empty when absent.}
+        fbclid: {type: string, description: Meta click ID; empty when absent.}
+        msclkid: {type: string, description: Microsoft Ads click ID; empty when absent.}
+        ttclid: {type: string, description: TikTok Ads click ID; empty when absent.}
+        li_fat_id: {type: string, description: LinkedIn click ID; empty when absent.}
+        twclid: {type: string, description: X/Twitter click ID; empty when absent.}
+    EventsResponse:
+      type: object
+      required: [data, page, pageSize, total, range]
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/EventRecord'}
+        page: {type: integer}
+        pageSize: {type: integer}
+        total: {type: integer, format: int64}
+        nextCursor: {type: string, description: Opaque keyset cursor for the next page; absent on the last page.}
+        range: {$ref: '#/components/schemas/RangeInfo'}
+    EventPropertiesResponse:
+      type: object
+      required: [event, keys]
+      properties:
+        event: {type: string}
+        keys:
+          type: array
+          items: {$ref: '#/components/schemas/PropertyKey'}
+    EventTypeFilter:
+      type: string
+      description: Event type filter for the events list.
+      enum: [all, pageview, custom, performance]
+    ExportType:
+      type: string
+      description: Event type filter for CSV export (all exports every type).
+      enum: [all, pageview, custom, performance]
+    FilterMatch:
+      type: string
+      description: How filter conditions combine.
+      enum: [all, any]
+    FilterOp:
+      type: string
+      description: Filter operator used in field:op:value.
+      enum: [eq, neq, contains, not_contains, in]
+    MetricType:
+      description: >-
+        Metric dimension. Fixed values include the six advertising click IDs
+        (gclid, fbclid, msclkid, ttclid, li_fat_id, twclid). prop.<key> ranks a
+        custom event property (dot path up to 3 levels; each level 1-40 letters,
+        digits or underscore).
+      oneOf:
+        - type: string
+          enum: [path, entry, exit, referrer, channel, country, region, city, browser, os, device, screen, language, hostname, event, tag, utm_source, utm_medium, utm_campaign, utm_content, utm_term, gclid, fbclid, msclkid, ttclid, li_fat_id, twclid]
+        - type: string
+          pattern: '^prop\.[A-Za-z0-9_]{1,40}(\.[A-Za-z0-9_]{1,40}){0,2}$'
+    FilterField:
+      description: >-
+        Allowed filter field names (the field part of field:op:value). Fixed
+        fields include the six advertising click IDs; prop.<key> and
+        sprop.<key> accept dot paths up to 3 levels.
+      oneOf:
+        - type: string
+          enum: [path, entry_page, exit_page, query, title, referrer, channel, country, region, city, browser, os, device, screen, language, hostname, event, tag, utm_source, utm_medium, utm_campaign, utm_content, utm_term, distinct_id, ai_provider, ai_channel, ai_detection, gclid, fbclid, msclkid, ttclid, li_fat_id, twclid]
+        - type: string
+          pattern: '^prop\.[A-Za-z0-9_]{1,40}(\.[A-Za-z0-9_]{1,40}){0,2}$'
+        - type: string
+          pattern: '^sprop\.[A-Za-z0-9_]{1,40}(\.[A-Za-z0-9_]{1,40}){0,2}$'
+    MetricValue:
+      type: object
+      required: [value, count, visitors]
+      properties:
+        value: {type: string}
+        count: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+    MetricsResponse:
+      type: object
+      required: [type, values]
+      properties:
+        type: {$ref: '#/components/schemas/MetricType'}
+        values:
+          type: array
+          items: {$ref: '#/components/schemas/MetricValue'}
+    OverviewResponse:
+      type: object
+      required: [stats, pageviews, kpiSeries, metrics, countries]
+      properties:
+        stats: {$ref: '#/components/schemas/StatsResponse'}
+        pageviews: {$ref: '#/components/schemas/PageviewsResponse'}
+        kpiSeries:
+          type: array
+          description: Zero-filled per-bucket KPI sparkline series computed from the same range, filters and search as stats; it has no comparison.
+          items: {$ref: '#/components/schemas/KpiSeriesPoint'}
+        metrics:
+          type: object
+          description: Top-10 values keyed by overview dimension (path, referrer, browser, os, device, country, region, city, channel, event).
+          additionalProperties:
+            type: array
+            items: {$ref: '#/components/schemas/MetricValue'}
+        countries:
+          type: array
+          items: {$ref: '#/components/schemas/MetricValue'}
+    PageviewsResponse:
+      type: object
+      required: [unit, series, range]
+      properties:
+        unit: {$ref: '#/components/schemas/Unit'}
+        series:
+          type: array
+          items: {$ref: '#/components/schemas/SeriesPoint'}
+        comparison:
+          oneOf:
+            - $ref: '#/components/schemas/PageviewsResponse'
+            - type: 'null'
+        range: {$ref: '#/components/schemas/RangeInfo'}
+    PropertyType:
+      type: string
+      description: Collapsed value type of one event property key.
+      enum: [string, number, boolean, date, array, object, mixed, unknown]
+    PropertyValue:
+      type: object
+      required: [value, count, visitors]
+      properties:
+        value: {type: string}
+        count: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+    PropertyKey:
+      type: object
+      required: [key, count, visitors, values]
+      properties:
+        key: {type: string}
+        count: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+        values:
+          type: array
+          items: {$ref: '#/components/schemas/PropertyValue'}
+    PropertyOther:
+      type: object
+      required: [count, visitors]
+      properties:
+        count: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+    PropertyNumeric:
+      type: object
+      required: [min, max, avg, sum, samples, nonNumeric]
+      properties:
+        min: {type: number}
+        max: {type: number}
+        avg: {type: number}
+        sum: {type: number}
+        samples: {type: integer, format: int64}
+        nonNumeric: {type: integer, format: int64}
+    PropertySeriesPoint:
+      type: object
+      required: [t, count]
+      properties:
+        t: {type: integer, format: int64, description: Bucket start in Unix milliseconds.}
+        count: {type: integer, format: int64}
+    PropertyAnalysisResponse:
+      type: object
+      required: [event, key, count, visitors, type, typeCounts, values, other, series, unit, range]
+      properties:
+        event: {type: string}
+        key: {type: string}
+        count: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+        type: {$ref: '#/components/schemas/PropertyType'}
+        typeCounts:
+          type: object
+          description: Raw SQLite/JSON type counts keyed by type name.
+          additionalProperties: {type: integer, format: int64}
+        values:
+          type: array
+          items: {$ref: '#/components/schemas/PropertyValue'}
+        other: {$ref: '#/components/schemas/PropertyOther'}
+        numeric: {$ref: '#/components/schemas/PropertyNumeric'}
+        series:
+          type: array
+          items: {$ref: '#/components/schemas/PropertySeriesPoint'}
+        unit: {$ref: '#/components/schemas/Unit'}
+        range: {$ref: '#/components/schemas/RangeInfo'}
+    RangeInfo:
+      type: object
+      required: [startAt, endAt, unit, timezone]
+      properties:
+        startAt: {type: integer, format: int64, description: Unix milliseconds.}
+        endAt: {type: integer, format: int64, description: Unix milliseconds.}
+        unit: {$ref: '#/components/schemas/Unit'}
+        timezone: {type: string}
+    RealtimeResponse:
+      type: object
+      required: [visitors, pageviews, series, pages, referrers, countries, updatedAt]
+      properties:
+        visitors: {type: integer, format: int64}
+        pageviews: {type: integer, format: int64}
+        series:
+          type: array
+          items: {$ref: '#/components/schemas/SeriesPoint'}
+        pages:
+          type: array
+          items: {$ref: '#/components/schemas/MetricValue'}
+        referrers:
+          type: array
+          items: {$ref: '#/components/schemas/MetricValue'}
+        countries:
+          type: array
+          items: {$ref: '#/components/schemas/MetricValue'}
+        updatedAt: {type: integer, format: int64, description: Unix milliseconds.}
+    SessionRow:
+      type: object
+      required: [id, browser, os, device, screen, language, country, region, city, distinctId, props, createdAt, lastAt, pageviews, events, visits, duration]
+      properties:
+        id: {type: string}
+        browser: {type: string}
+        os: {type: string}
+        device: {type: string}
+        screen: {type: string}
+        language: {type: string}
+        country: {type: string}
+        region: {type: string}
+        city: {type: string}
+        distinctId: {type: string}
+        props: {type: string}
+        createdAt: {type: integer, format: int64, description: Unix seconds.}
+        lastAt: {type: integer, format: int64, description: Unix seconds.}
+        pageviews: {type: integer, format: int64}
+        events: {type: integer, format: int64}
+        visits: {type: integer, format: int64}
+        duration: {type: integer, format: int64, description: Seconds.}
+    SessionsResponse:
+      type: object
+      required: [data, page, pageSize, total, range]
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/SessionRow'}
+        page: {type: integer}
+        pageSize: {type: integer}
+        total: {type: integer, format: int64}
+        nextCursor: {type: string, description: Opaque keyset cursor for the next page; absent on the last page.}
+        range: {$ref: '#/components/schemas/RangeInfo'}
+    SessionEntity:
+      type: object
+      required: [id, websiteId, browser, os, device, screen, language, country, region, city, distinctId, props, createdAt]
+      properties:
+        id: {type: string}
+        websiteId: {type: string}
+        browser: {type: string}
+        os: {type: string}
+        device: {type: string}
+        screen: {type: string}
+        language: {type: string}
+        country: {type: string}
+        region: {type: string}
+        city: {type: string}
+        distinctId: {type: string}
+        props: {type: string}
+        createdAt: {type: integer, format: int64, description: Unix seconds.}
+    VisitRecord:
+      type: object
+      required: [id, startAt, endAt, pageviews, events, entry, exit]
+      properties:
+        id: {type: string}
+        startAt: {type: integer, format: int64, description: Unix seconds.}
+        endAt: {type: integer, format: int64, description: Unix seconds.}
+        pageviews: {type: integer, format: int64}
+        events: {type: integer, format: int64}
+        entry: {type: string}
+        exit: {type: string}
+    SessionDetail:
+      type: object
+      required: [session, visits, events]
+      properties:
+        session: {$ref: '#/components/schemas/SessionEntity'}
+        visits:
+          type: array
+          items: {$ref: '#/components/schemas/VisitRecord'}
+        events:
+          type: array
+          items: {$ref: '#/components/schemas/EventRecord'}
+    SeriesPoint:
+      type: object
+      required: [t, pageviews, sessions]
+      properties:
+        t: {type: integer, format: int64, description: Bucket start in Unix milliseconds.}
+        pageviews: {type: integer, format: int64}
+        sessions: {type: integer, format: int64}
+    KpiSeriesPoint:
+      type: object
+      required: [t, pageviews, visitors, visits, bounces, totaltime]
+      properties:
+        t: {type: integer, format: int64, description: Bucket start in Unix milliseconds.}
+        pageviews: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+        visits: {type: integer, format: int64}
+        bounces: {type: integer, format: int64}
+        totaltime: {type: integer, format: int64, description: Total visit duration within the bucket in seconds.}
+    StatsTotals:
+      type: object
+      required: [pageviews, visitors, visits, bounces, totaltime]
+      properties:
+        pageviews: {type: integer, format: int64}
+        visitors: {type: integer, format: int64}
+        visits: {type: integer, format: int64}
+        bounces: {type: integer, format: int64}
+        totaltime: {type: integer, format: int64, description: Total visit duration in seconds.}
+    StatsResponse:
+      allOf:
+        - $ref: '#/components/schemas/StatsTotals'
+        - type: object
+          required: [comparison, range]
+          properties:
+            comparison:
+              oneOf:
+                - $ref: '#/components/schemas/StatsTotals'
+                - type: 'null'
+            comparisonRange:
+              $ref: '#/components/schemas/RangeInfo'
+            range:
+              $ref: '#/components/schemas/RangeInfo'
+    Unit:
+      type: string
+      description: Time-series bucket size.
+      enum: [hour, day, week, month]
+    VisitorTotals:
+      type: object
+      required: [sessions, visits, pageviews, events, firstSeen, lastSeen]
+      properties:
+        sessions: {type: integer, format: int64}
+        visits: {type: integer, format: int64}
+        pageviews: {type: integer, format: int64}
+        events: {type: integer, format: int64}
+        firstSeen: {type: integer, format: int64, description: Unix seconds.}
+        lastSeen: {type: integer, format: int64, description: Unix seconds.}
+    VisitorProfile:
+      type: object
+      required: [distinctId, range, totals, sessions, sessionPage, sessionPageSize, sessionTotal, timeline, timelinePage, timelinePageSize, timelineTotal]
+      properties:
+        distinctId: {type: string}
+        range: {$ref: '#/components/schemas/RangeInfo'}
+        totals: {$ref: '#/components/schemas/VisitorTotals'}
+        sessions:
+          type: array
+          items: {$ref: '#/components/schemas/SessionRow'}
+        sessionPage: {type: integer}
+        sessionPageSize: {type: integer}
+        sessionTotal: {type: integer, format: int64}
+        timeline:
+          type: array
+          items: {$ref: '#/components/schemas/EventRecord'}
+        timelinePage: {type: integer}
+        timelinePageSize: {type: integer}
+        timelineTotal: {type: integer, format: int64}
+    VitalRating:
+      type: string
+      description: Core Web Vitals rating.
+      enum: [good, needs-improvement, poor]
+    VitalStat:
+      type: object
+      required: [p75, samples, rating]
+      properties:
+        p75:
+          type: [number, 'null']
+          description: Nearest-rank 75th percentile; null when samples is 0.
+        samples: {type: integer, format: int64}
+        rating:
+          oneOf:
+            - $ref: '#/components/schemas/VitalRating'
+            - type: 'null'
+    VitalMetrics:
+      type: object
+      required: [lcp, inp, cls, fcp, ttfb]
+      properties:
+        lcp: {$ref: '#/components/schemas/VitalStat'}
+        inp: {$ref: '#/components/schemas/VitalStat'}
+        cls: {$ref: '#/components/schemas/VitalStat'}
+        fcp: {$ref: '#/components/schemas/VitalStat'}
+        ttfb: {$ref: '#/components/schemas/VitalStat'}
+    VitalGroup:
+      type: object
+      required: [value, samples, metrics]
+      properties:
+        value: {type: string}
+        samples: {type: integer, format: int64}
+        metrics: {$ref: '#/components/schemas/VitalMetrics'}
+    VitalsResponse:
+      type: object
+      required: [range, overall, pages, devices, browsers]
+      properties:
+        range: {$ref: '#/components/schemas/RangeInfo'}
+        overall: {$ref: '#/components/schemas/VitalMetrics'}
+        pages:
+          type: array
+          items: {$ref: '#/components/schemas/VitalGroup'}
+        devices:
+          type: array
+          items: {$ref: '#/components/schemas/VitalGroup'}
+        browsers:
+          type: array
+          items: {$ref: '#/components/schemas/VitalGroup'}
+    Website:
+      type: object
+      required: [id, name, domain, timezone, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        domain: {type: string}
+        timezone: {type: string}
+        createdAt: {type: integer, format: int64, description: Unix seconds.}
+        updatedAt: {type: integer, format: int64, description: Unix seconds.}
+        deletedAt:
+          type: [integer, 'null']
+          description: Unix seconds when the website was soft-deleted; absent for live websites.
+    WebsiteSummary:
+      allOf:
+        - $ref: '#/components/schemas/Website'
+        - type: object
+          required: [pageviews, visitors]
+          properties:
+            pageviews: {type: integer, format: int64, description: Pageviews today.}
+            visitors: {type: integer, format: int64, description: Visitors today.}
+    WebsiteListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/WebsiteSummary'}

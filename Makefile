@@ -5,7 +5,7 @@ IMAGE   ?= motues/trickle
 PNPM    ?= pnpm
 VERSION ?= dev
 
-.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker tracker-test e2e screenshots bench bench-large web-install web-build dashboard typecheck docker geoip world-map clean
+.PHONY: all build release dist test race vet fmt tidy run dev smoke tracker tracker-test e2e screenshots bench bench-large web-install web-build dashboard typecheck docker geoip world-map openapi-client openapi-check clean
 
 all: vet test build
 
@@ -101,6 +101,16 @@ geoip:
 ## world-map: regenerate web/src/assets/world-map.ts from Natural Earth data
 world-map:
 	node scripts/build-world-map.mjs
+
+## openapi-client: regenerate client/types.gen.go and client/client.gen.go from docs/openapi.yaml
+openapi-client:
+	cd scripts/openapigen && $(GO) run . -spec ../../docs/openapi.yaml -out ../../client
+
+## openapi-check: verify the committed OpenAPI client is up to date and run the contract tests
+openapi-check:
+	cd scripts/openapigen && $(GO) run . -spec ../../docs/openapi.yaml -out ../../client -check
+	$(GO) test ./client/... -count=1
+	$(GO) test ./internal/httpapi -run TestOpenAPIReadRouteCoverage -count=1
 
 clean:
 	$(GO) clean
