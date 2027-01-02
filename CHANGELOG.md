@@ -30,11 +30,16 @@ All notable changes to Trickle are documented here. The format follows [Keep a C
 - Changing `TRICKLE_SECRET` now also makes stored TOTP secrets undecryptable, so TOTP logins for accounts with 2FA enabled return `500` asking for a recovery code or an offline reset. Recovery codes keep working because they are stored as SHA-256 hashes, and `-reset-2fa <username>` is the offline unlock. Backups and restores must keep the same `TRICKLE_SECRET` (or rely on the auto-generated secret stored in the database) or 2FA stops working; the configuration and deployment guides document this.
 - Privacy boundaries for attribution are now explicit: `utm_*`, `googsrc` and `oppref` are always derived from the original URL even under `TRICKLE_QUERY_PARAMS=strip` or an allowlist, and only derived entry UTM and AI provider/channel/detection markers are stored (raw `googsrc`/`oppref` values are not). `redact` still never masks `utm_*`. The tracking and configuration guides document what is derived and stored, and the historical backfill rules.
 - Public share metadata includes the saved `match` mode, and `compare=prev|yoy` replaces the previous `compare=prev`-only allowlist while invalid values still return `400`. API, configuration and tracking documentation now cover the new filter fields and operators, comparison windows, reference channels, visitor profiles, report dimensions, property analysis, and migration effects.
+- The dashboard opens filters and saved segments from one Filters button in the site header. The popover combines the segment picker, save/rename/delete actions and the filter builder; active filters and the selected segment appear as chips below the site tabs, segment saving is disabled with a hint while no filter exists, and the overview CSV export moved into the header actions.
+- Native `<select>` and `datetime-local` inputs in the dashboard are replaced by the in-house select menu and date-time picker, covering annotations, filter rules, saved segments, share links and the API token expiry field.
 
 ### Fixed
 
 - Dashboard pagination controls wrap on narrow viewports, so the English Sessions and Events pages no longer overflow horizontally on phones.
 - Error retention cleanup removes `error_issue` status rows whose fingerprint has no remaining events, so a later recurrence starts as a new `unresolved` issue.
+- The site settings page no longer shows a stray divider above its first section.
+- The Vite development proxy preserves the browser's Host header, so API CSRF checks pass when the dashboard and API run on different local ports.
+- `golang.org/x/net` and `golang.org/x/crypto` were updated to pick up upstream security fixes.
 
 ## [0.1.5] - 2026-12-27
 
