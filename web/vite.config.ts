@@ -12,10 +12,13 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // Preserve the browser's Host header so the API's same-origin CSRF check
+    // compares it against the Origin the browser actually sent (Vite's string
+    // shorthand would turn on changeOrigin and rewrite Host to :3000).
     proxy: {
-      '/api': 'http://127.0.0.1:3000',
-      '/healthz': 'http://127.0.0.1:3000',
-      '/script.js': 'http://127.0.0.1:3000',
+      '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false },
+      '/healthz': { target: 'http://127.0.0.1:3000', changeOrigin: false },
+      '/script.js': { target: 'http://127.0.0.1:3000', changeOrigin: false },
     },
   },
   build: {
