@@ -1,8 +1,10 @@
 export const segmentsZh = {
   'segments.label': '已保存分段',
+  'segments.chipLabel': '分段',
   'segments.none': '不使用分段',
   'segments.globalSuffix': '（全局）',
   'segments.save': '保存当前筛选',
+  'segments.saveEmptyHint': '先添加筛选条件再保存',
   'segments.rename': '重命名',
   'segments.delete': '删除',
   'segments.nameLabel': '分段名称',

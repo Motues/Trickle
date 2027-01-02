@@ -5,7 +5,7 @@ import { t } from '../i18n'
 import type { MessageKey } from '../i18n'
 import { FILTER_FIELDS, filterFieldLabel } from '../lib/metrics'
 import { SHARE_FILTER_OPS, isFilterField } from '../lib/share'
-import FilterChips from './FilterChips.vue'
+import SelectMenu from './SelectMenu.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -81,62 +81,21 @@ function add(): void {
   emit('update:filters', [...props.filters, { field, op: selectedOp.value, value: trimmed }])
   value.value = ''
 }
-
-function removeFilter(index: number): void {
-  emit(
-    'update:filters',
-    props.filters.filter((_, position) => position !== index),
-  )
-}
-
-function clearFilters(): void {
-  emit('update:filters', [])
-}
 </script>
 
 <template>
   <div class="filter-builder">
-    <FilterChips :filters="filters" @remove="removeFilter" @clear="clearFilters" />
-
-    <fieldset v-if="filters.length > 1" class="filter-match">
-      <legend class="filter-label">{{ t('components.filters.matchLabel') }}</legend>
-      <div
-        class="filter-match-options"
-        role="group"
-        :aria-label="t('components.filters.matchLabel')"
-      >
-        <button
-          class="btn btn-sm"
-          :class="{ 'btn-primary': match === 'all' }"
-          type="button"
-          :aria-pressed="match === 'all'"
-          @click="emit('update:match', 'all')"
-        >
-          {{ t('components.filters.matchAll') }}
-        </button>
-        <button
-          class="btn btn-sm"
-          :class="{ 'btn-primary': match === 'any' }"
-          type="button"
-          :aria-pressed="match === 'any'"
-          @click="emit('update:match', 'any')"
-        >
-          {{ t('components.filters.matchAny') }}
-        </button>
-      </div>
-    </fieldset>
-
     <form class="filter-add" @submit.prevent="add">
       <span class="filter-label">{{ t('components.filterBuilder.addTitle') }}</span>
       <div class="filter-add-row">
-        <label class="sr-only" for="filter-builder-field">{{
-          t('components.filterBuilder.field')
-        }}</label>
-        <select id="filter-builder-field" v-model="selectedField" class="input filter-select">
-          <option v-for="option in fieldOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+        <SelectMenu
+          id="filter-builder-field"
+          v-model="selectedField"
+          class="filter-select"
+          size="sm"
+          :options="fieldOptions"
+          :aria-label="t('components.filterBuilder.field')"
+        />
         <label v-if="needsKey" class="sr-only" for="filter-builder-key">
           {{ t('components.filterBuilder.key') }}
         </label>
@@ -150,14 +109,14 @@ function clearFilters(): void {
           spellcheck="false"
           :placeholder="t('components.filterBuilder.keyPlaceholder')"
         />
-        <label class="sr-only" for="filter-builder-op">{{
-          t('components.filterBuilder.op')
-        }}</label>
-        <select id="filter-builder-op" v-model="selectedOp" class="input filter-op">
-          <option v-for="option in opOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+        <SelectMenu
+          id="filter-builder-op"
+          v-model="selectedOp"
+          class="filter-op"
+          size="sm"
+          :options="opOptions"
+          :aria-label="t('components.filterBuilder.op')"
+        />
         <label class="sr-only" for="filter-builder-value">{{
           t('components.filterBuilder.value')
         }}</label>
@@ -168,10 +127,40 @@ function clearFilters(): void {
           type="text"
           :placeholder="t('components.filterBuilder.valuePlaceholder')"
         />
-        <button class="btn btn-sm" type="submit">{{ t('components.filterBuilder.add') }}</button>
+        <button class="btn btn-sm filter-add-btn" type="submit">
+          {{ t('components.filterBuilder.add') }}
+        </button>
       </div>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     </form>
+
+    <fieldset v-if="filters.length > 1" class="filter-match">
+      <legend class="filter-label">{{ t('components.filters.matchLabel') }}</legend>
+      <div
+        class="filter-match-options"
+        role="group"
+        :aria-label="t('components.filters.matchLabel')"
+      >
+        <button
+          class="btn btn-sm filter-match-btn"
+          :class="{ 'btn-primary': match === 'all' }"
+          type="button"
+          :aria-pressed="match === 'all'"
+          @click="emit('update:match', 'all')"
+        >
+          {{ t('components.filters.matchAll') }}
+        </button>
+        <button
+          class="btn btn-sm filter-match-btn"
+          :class="{ 'btn-primary': match === 'any' }"
+          type="button"
+          :aria-pressed="match === 'any'"
+          @click="emit('update:match', 'any')"
+        >
+          {{ t('components.filters.matchAny') }}
+        </button>
+      </div>
+    </fieldset>
   </div>
 </template>
 
@@ -179,8 +168,66 @@ function clearFilters(): void {
 .filter-builder {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 0 0 12px;
+  gap: 10px;
+}
+
+.filter-add {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.filter-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.filter-select {
+  flex: 1 1 108px;
+  width: auto;
+  min-width: 0;
+}
+
+.filter-op {
+  flex: 0 1 94px;
+  width: auto;
+  min-width: 0;
+}
+
+.filter-key {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 0;
+}
+
+.filter-value {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 0;
+}
+
+.filter-key,
+.filter-value {
+  height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+.filter-select :deep(.select-trigger),
+.filter-op :deep(.select-trigger) {
+  height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+.filter-add-btn,
+.filter-match-btn {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
 }
 
 .filter-match {
@@ -202,44 +249,10 @@ function clearFilters(): void {
   gap: 4px;
 }
 
-.filter-add {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.filter-add-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.filter-select {
-  width: auto;
-  min-width: 130px;
-}
-
-.filter-op {
-  width: auto;
-  min-width: 110px;
-}
-
-.filter-key,
-.filter-value {
-  width: 150px;
-}
-
-.chip-op {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
 @media (max-width: 640px) {
   .filter-key,
   .filter-value {
-    width: 100%;
+    flex-basis: 100%;
   }
 }
 </style>

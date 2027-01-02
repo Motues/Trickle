@@ -235,6 +235,8 @@ async function handleLogout(): Promise<void> {
             <span v-if="currentSite?.domain" class="site-domain">{{ currentSite.domain }}</span>
           </div>
           <div class="site-head-actions">
+            <div id="site-head-filter-slot" class="site-head-filter-slot"></div>
+            <div id="site-head-export-slot" class="site-head-export-slot"></div>
             <DateRangePicker v-if="showRange" :timezone="siteTimezone" />
           </div>
         </header>
@@ -250,6 +252,8 @@ async function handleLogout(): Promise<void> {
             {{ t(item.labelKey) }}
           </a>
         </nav>
+
+        <div id="site-filter-bar-slot" class="site-filter-bar-slot"></div>
 
         <slot />
       </div>

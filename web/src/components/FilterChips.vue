@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Filter } from '../api/types'
 import { t } from '../i18n'
 import { countryFilterLabel } from '../lib/countries'
 import { filterFieldLabel } from '../lib/metrics'
 
-defineProps<{ filters: Filter[] }>()
+const props = withDefaults(
+  defineProps<{
+    filters: Filter[]
+    segmentName?: string
+  }>(),
+  { segmentName: '' },
+)
+
+const hasActive = computed(() => props.filters.length > 0 || props.segmentName !== '')
 
 const emit = defineEmits<{
   (e: 'remove', index: number): void
@@ -22,9 +31,13 @@ function opLabel(filter: Filter): string {
 </script>
 
 <template>
-  <div v-if="filters.length" class="filter-bar">
-    <span class="filter-label">{{ t('components.filters.label') }}</span>
+  <div v-if="hasActive" class="filter-bar">
+    <span class="filter-label">{{ t('components.filters.activeLabel') }}</span>
     <ul class="chip-list">
+      <li v-if="segmentName" class="chip chip-segment">
+        <span class="chip-field">{{ t('segments.chipLabel') }}</span>
+        <span class="chip-value">{{ segmentName }}</span>
+      </li>
       <li
         v-for="(filter, index) in filters"
         :key="`${filter.field}:${filter.op}:${filter.value}:${index}`"

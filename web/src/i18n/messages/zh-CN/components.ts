@@ -35,6 +35,8 @@ export const componentsZh = {
   'components.chart.previousYearVisitors': '去年同期访客',
   'components.chart.previousYearPageviews': '去年同期浏览量',
   'components.filters.label': '筛选',
+  'components.filters.panelTitle': '筛选与分段',
+  'components.filters.activeLabel': '筛选条件',
   'components.filters.remove': '移除筛选 {value}',
   'components.filters.op.eq': '等于',
   'components.filters.op.neq': '不等于',

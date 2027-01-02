@@ -1,8 +1,10 @@
 export const segmentsEn = {
   'segments.label': 'Saved segments',
+  'segments.chipLabel': 'Segment',
   'segments.none': 'No segment',
   'segments.globalSuffix': ' (global)',
   'segments.save': 'Save current filters',
+  'segments.saveEmptyHint': 'Add a filter before saving',
   'segments.rename': 'Rename',
   'segments.delete': 'Delete',
   'segments.nameLabel': 'Segment name',

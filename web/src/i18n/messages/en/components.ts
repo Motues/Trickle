@@ -41,6 +41,8 @@ export const componentsEn = {
   'components.chart.previousYearVisitors': 'Last year visitors',
   'components.chart.previousYearPageviews': 'Last year pageviews',
   'components.filters.label': 'Filters',
+  'components.filters.panelTitle': 'Filters and segments',
+  'components.filters.activeLabel': 'Active filters',
   'components.filters.remove': 'Remove filter {value}',
   'components.filters.op.eq': 'Equals',
   'components.filters.op.neq': 'Does not equal',

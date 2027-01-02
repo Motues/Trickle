@@ -11,10 +11,9 @@ import type {
 } from '../api/types'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
-import FilterBuilder from '../components/FilterBuilder.vue'
+import FilterPanel from '../components/FilterPanel.vue'
 import OverlayPanel from '../components/OverlayPanel.vue'
 import PaginationBar from '../components/PaginationBar.vue'
-import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { countryLabel } from '../lib/countries'
 import { errorMessage } from '../lib/errors'
@@ -460,10 +459,11 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
-      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
-      <FilterBuilder
+      <FilterPanel
+        :website-id="id"
         :filters="filters"
         :match="matchMode"
+        @apply="applySegment"
         @update:filters="updateFilters"
         @update:match="updateMatch"
       />

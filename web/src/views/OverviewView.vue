@@ -28,10 +28,9 @@ import { websites } from '../stores/websites'
 import ErrorState from '../components/ErrorState.vue'
 import AnnotationsPanel from '../components/AnnotationsPanel.vue'
 import ExportCsvLink from '../components/ExportCsvLink.vue'
-import FilterBuilder from '../components/FilterBuilder.vue'
+import FilterPanel from '../components/FilterPanel.vue'
 import KpiCard from '../components/KpiCard.vue'
 import MetricList from '../components/MetricList.vue'
-import SegmentBar from '../components/SegmentBar.vue'
 import TrendChart from '../components/TrendChart.vue'
 import WorldMap from '../components/WorldMap.vue'
 
@@ -305,9 +304,9 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
-      <div class="overview-actions">
+      <Teleport to="#site-head-export-slot">
         <ExportCsvLink :href="exportHref" />
-      </div>
+      </Teleport>
 
       <div v-if="showEmptyHint" class="notice">
         <div>
@@ -319,10 +318,11 @@ onBeforeUnmount(() => {
         </a>
       </div>
 
-      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
-      <FilterBuilder
+      <FilterPanel
+        :website-id="id"
         :filters="filters"
         :match="matchMode"
+        @apply="applySegment"
         @update:filters="updateFilters"
         @update:match="updateMatch"
       />
@@ -427,12 +427,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.overview-actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: 0 0 6px;
-}
-
 .compare-switch {
   display: flex;
   flex-wrap: wrap;

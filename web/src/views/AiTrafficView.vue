@@ -5,9 +5,8 @@ import type { AIBreakdown, AITrafficResponse, Filter, FilterField, FilterMatch }
 import AiBreakdownTable from '../components/AiBreakdownTable.vue'
 import AiTrendChart from '../components/AiTrendChart.vue'
 import ErrorState from '../components/ErrorState.vue'
-import FilterBuilder from '../components/FilterBuilder.vue'
+import FilterPanel from '../components/FilterPanel.vue'
 import KpiCard from '../components/KpiCard.vue'
-import SegmentBar from '../components/SegmentBar.vue'
 import { t } from '../i18n'
 import { errorMessage } from '../lib/errors'
 import { formatDuration, formatNumber, formatRatio } from '../lib/format'
@@ -191,10 +190,11 @@ onBeforeUnmount(() => {
         <p class="ai-description">{{ t('ai.description') }}</p>
       </header>
 
-      <SegmentBar :website-id="id" :filters="filters" :match="matchMode" @apply="applySegment" />
-      <FilterBuilder
+      <FilterPanel
+        :website-id="id"
         :filters="filters"
         :match="matchMode"
+        @apply="applySegment"
         @update:filters="updateFilters"
         @update:match="updateMatch"
       />
