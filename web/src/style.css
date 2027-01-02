@@ -3869,6 +3869,14 @@ html {
   max-width: 820px;
 }
 
+/* The site settings page starts directly with its first section instead of a
+   page heading, so the top divider would look like a stray line under the
+   tabs. Only dividers between sections are wanted. */
+.settings-page > .settings-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
 .settings-section {
   padding: 24px 0;
   border-top: 1px solid var(--border);
