@@ -337,10 +337,7 @@ describe('query strings', () => {
     expect(overview.searchParams.get('endAt')).toBe('200')
     expect(overview.searchParams.get('compare')).toBe('prev')
     expect(overview.searchParams.get('match')).toBe('any')
-    expect(overview.searchParams.getAll('filter')).toEqual([
-      'country:eq:CN',
-      'gclid:contains:abc',
-    ])
+    expect(overview.searchParams.getAll('filter')).toEqual(['country:eq:CN', 'gclid:contains:abc'])
     expect(overview.searchParams.has('type')).toBe(false)
     expect(overview.searchParams.has('search')).toBe(false)
     expect(overview.searchParams.has('unit')).toBe(false)

@@ -53,7 +53,13 @@ describe('kpiSparklineSeries', () => {
 
   it('sanitizes non-finite values to zero', () => {
     const series = kpiSparklineSeries([
-      bucket({ pageviews: Number.NaN, visitors: Number.POSITIVE_INFINITY, visits: 2, bounces: 1, totaltime: 20 }),
+      bucket({
+        pageviews: Number.NaN,
+        visitors: Number.POSITIVE_INFINITY,
+        visits: 2,
+        bounces: 1,
+        totaltime: 20,
+      }),
     ])
     expect(series.pageviews).toEqual([0])
     expect(series.visitors).toEqual([0])

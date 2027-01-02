@@ -33,9 +33,7 @@ const arrow = computed(() => {
 })
 
 const sparkline = computed(() => sparklineGeometry(props.sparkline))
-const sparklineLabel = computed(() =>
-  t('components.kpi.sparklineAria', { label: props.label }),
-)
+const sparklineLabel = computed(() => t('components.kpi.sparklineAria', { label: props.label }))
 </script>
 
 <template>

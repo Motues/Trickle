@@ -840,9 +840,12 @@ export const api = {
   },
   /** Deletes one session and its events, errors, and visit attribution (admin). */
   deleteSession(id: string, sessionId: string): Promise<SessionDeleteResult> {
-    return request<SessionDeleteResult>(sitePath(id, `/sessions/${encodeURIComponent(sessionId)}`), {
-      method: 'DELETE',
-    })
+    return request<SessionDeleteResult>(
+      sitePath(id, `/sessions/${encodeURIComponent(sessionId)}`),
+      {
+        method: 'DELETE',
+      },
+    )
   },
   realtime(id: string, minutes = 5, signal?: AbortSignal): Promise<RealtimeResponse> {
     return request<RealtimeResponse>(sitePath(id, '/realtime'), { query: { minutes }, signal })

@@ -48,7 +48,8 @@ export const sessionsEn = {
   'sessions.detailLoadFailed': 'Failed to load session details',
   'sessions.viewVisitor': 'View linked visitor',
   'sessions.dangerHeading': 'Danger zone',
-  'sessions.deleteNote': 'Permanently delete this session and its events, errors, and visit attribution.',
+  'sessions.deleteNote':
+    'Permanently delete this session and its events, errors, and visit attribution.',
   'sessions.deleteAction': 'Delete this session',
   'sessions.deleteTitle': 'Delete session?',
   'sessions.deleteConfirm':
