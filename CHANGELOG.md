@@ -4,6 +4,8 @@ All notable changes to Trickle are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.6] - 2027-01-02
+
 ### Added
 
 - Two-factor authentication for dashboard accounts: TOTP (RFC 6238, 6 digits, 30-second period, one step of clock skew) and 10 one-time recovery codes. Accounts can enroll with a QR code or manual secret, confirm enrollment, disable 2FA, and regenerate recovery codes through the `/api/auth/2fa` endpoints, and log in with a password plus a TOTP or recovery code at `POST /api/auth/login/2fa`. TOTP secrets are encrypted at rest with a key derived from `TRICKLE_SECRET`, TOTP steps cannot be replayed, and verification failures are throttled per account. Migration 14 adds `user_totp`, `user_recovery_code` and `auth_challenge`; enabling, disabling or regenerating recovery codes revokes the account's other sessions and refreshes the current browser's cookie.

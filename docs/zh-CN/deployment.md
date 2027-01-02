@@ -344,7 +344,7 @@ git push origin v0.1.0
 
 预发布标签（例如 `v0.2.0-rc.1`）会发布版本号和二进制压缩包，但不会移动 `latest` 或次版本标签，GitHub Release 也会标记为预发布。
 
-需要手动构建时，进入 **Actions → Release → Run workflow**。版本留空会发布 `sha-<short>` 且不创建 GitHub Release；填写 `0.1.5` 之类的版本则会一并发布该版本及其二进制压缩包。只有确认要提升该构建时才勾选 “Also update the latest tag”。
+需要手动构建时，进入 **Actions → Release → Run workflow**。版本留空会发布 `sha-<short>` 且不创建 GitHub Release；填写 `0.1.6` 之类的版本则会一并发布该版本及其二进制压缩包。只有确认要提升该构建时才勾选 “Also update the latest tag”。
 
 验证两个仓库：
 
